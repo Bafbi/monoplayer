@@ -22,8 +22,8 @@
 //
 // What this file does not carry: the tree. A guard that reads deploy/ keeps its own cases, and this
 // file reads no file at all. The block scalar above is a transcription, so a manifest that changed
-// shape would leave the case green: `block-scalar-bodies.test.js` reads the files themselves, and
-// that is where the copy is kept honest.
+// shape would leave this case green: `block-scalar-bodies.test.js` is the guard that reads the files,
+// and there a body line served as prose fails with the file and the line.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
@@ -69,9 +69,10 @@ const DOCUMENT = [
 ].join('\n')
 
 // The document deploy/driver/velocity.yaml writes at lines 24-41: a ConfigMap's `data`, one block
-// scalar under it, and the `---` that ends the document. The body is TOML, and four of its lines are
-// TOML comments: lines 30, 33, 34 and 40 of that file. #1002 was filed because this reader served
-// them as the manifest's prose, so this document is the tree's own shape and not one written here.
+// scalar under it, and the `---` that ends the document. The body is TOML, and its body lines include
+// TOML comments. #1002 was filed because this reader served them as the manifest's prose, so this
+// document is the tree's own shape and not one written here. `block-scalar-bodies.test.js` pins line
+// 30 of it.
 const VELOCITY = [
   'data:',
   '  # Velocity 4.3.1 default template (config-version 2.9, from PaperMC/Velocity',
@@ -183,11 +184,11 @@ cased('commentRuns', () => {
       '/server at startup; SYNC_SKIP_NEWER_IN_DESTINATION=false keeps it\n' +
       'deterministic across restarts.', 2, 5
   ]], 'a block scalar body is not prose: the reader finds the manifest comment above the key and stops, and the four hash lines of the body are the value')
-  // The chomping and indentation indicators belong to the same opener, so a body written with one is
-  // a value too. Nothing under deploy/ spells one today, and a walk that read only a bare bar would
-  // read this body as prose on the day a manifest wrote it.
-  assert.deepEqual(commentRuns('note: |\n  # body\nnote2: |-\n  # body\n'), [],
-    'a block scalar spelled with a chomping indicator is an opener too, and its body is a value')
+  // The indicators and a comment on the opener's line belong to the same opener, so a body written
+  // with either is a value too. Nothing under deploy/ spells one today, and a walk that read only a
+  // bare bar would read this body as prose on the day a manifest wrote it.
+  assert.deepEqual(commentRuns('note: |\n  # body\nnote2: |-\n  # body\nnote3: | # why\n  # body\n'), [],
+    'a block scalar spelled with a chomping indicator or an opener comment is an opener too, and its body is a value')
 
   // The one place the header and the walk differ, pinned rather than fixed. The header says a run's
   // lines are joined with the newline they stood on; a leading bare hash line contributes none,

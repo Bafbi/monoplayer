@@ -8,10 +8,12 @@
 // reader served them as the manifest's comment until #1002. Nothing swept that file, so nothing
 // noticed.
 //
-// The scan below is the oracle, and it is deliberately not the reader's own walk. A guard that asked
+// The scan below is a second opinion, and it does not import the reader's walk. A guard that asked
 // the reader where the bodies are would be green on a reader that reads every body as prose, which
-// is the bug this file exists for. So one rule lives here in eight lines, and the two disagreeing
-// fails the build instead of quietly editing a manifest.
+// is the bug this file exists for. It knows one shape less than the reader on purpose: the reader
+// also opens a body whose indicator carries an indentation digit or whose line ends in a comment,
+// and `manifest-reader.test.js` carries those two. A rule that grew in both places at once would
+// stop being a second opinion, so a shape added here is a shape added there in the same commit.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -23,14 +25,14 @@ import { commentRuns, withoutComments } from './manifest-reader.js'
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const DEPLOY = path.join(ROOT, 'deploy')
 
-// `key: |` or `key: >`, with the chomping and indentation indicators YAML allows after the
-// indicator, and nothing after it. A comment line is never an opener.
-const OPENER = /^(\s*)\S+:\s+[|>](?:[+-][1-9]?|[1-9][+-]?)?\s*$/
+// A key and its `|` or `>`, a chomping indicator allowed, and nothing after it. A comment line is
+// never an opener.
+const OPENER = /^(\s*)\S+:\s+[|>][+-]?\s*$/
 
 // One boolean per line: is this line inside a block scalar's body? The body starts at the first
-// non-blank line deeper than the key, and runs to the first non-blank line no deeper than that. A
+// non-blank line deeper than the key and runs to the first non-blank line no deeper than that. A
 // blank line inside it holds no text, so it is left out rather than marked.
-function bodyLines (lines) {
+function insideScalar (lines) {
   const body = new Array(lines.length).fill(false)
   for (let at = 0; at < lines.length; at += 1) {
     const opener = lines[at].trimStart().startsWith('#') ? null : OPENER.exec(lines[at])
@@ -58,27 +60,25 @@ const manifests = fs.readdirSync(DEPLOY, { recursive: true })
   .map(entry => path.join(DEPLOY, entry))
   .sort()
 
+const relative = file => path.relative(ROOT, file).split(path.sep).join('/')
+
 test('no manifest hands a block scalar body to a guard as prose', () => {
   assert.ok(manifests.length > 0, 'deploy/ holds a manifest, and this guard sweeps them')
-  let bodyCount = 0
 
   for (const file of manifests) {
-    const name = path.relative(ROOT, file).split(path.sep).join('/')
+    const name = relative(file)
     const text = fs.readFileSync(file, 'utf8')
     const lines = text.split('\n')
-    const body = bodyLines(lines)
-    const bodyLinesOf = body.flatMap((inside, at) => (inside ? [at + 1] : []))
-    bodyCount += bodyLinesOf.length
+    const body = insideScalar(lines)
 
     // No run of the manifest's prose may name a body line. `lineOf` is the source line of every
-    // character, so the check is the run the unread guard would have swept, not the run's first line.
+    // character, so this checks the run an unread guard would have swept, not the run's first line.
     for (const run of commentRuns(text)) {
-      for (const line of new Set(run.lineOf)) {
-        if (!body[line - 1]) continue
-        assert.fail(name + ':' + line + ' is a block scalar body line, and the reader served it as ' +
-          'the prose of the run at lines ' + run.first + '-' + run.last + ': ' +
-          JSON.stringify(run.text))
-      }
+      const taken = [...new Set(run.lineOf)].filter(line => body[line - 1])
+      if (taken.length === 0) continue
+      assert.fail(name + ':' + taken.join(',') + ' falls in a block scalar body, and the reader ' +
+        'served it as the prose of the run at lines ' + run.first + '-' + run.last + ': ' +
+        JSON.stringify(run.text))
     }
 
     // And no body line may be deleted, because a line dropped from the document is a value the
@@ -94,16 +94,16 @@ test('no manifest hands a block scalar body to a guard as prose', () => {
       if (kept[cursor] === lines[at]) cursor += 1
     }
     assert.equal(cursor, kept.length, name + ' reads back as a subsequence of its own lines')
-
-    // The guard says nothing about a manifest that writes no block scalar, so the sweep asserts it
-    // read at least one elsewhere: a run that finds none is a scan that stopped working.
-    if (bodyLinesOf.length > 0 && name.endsWith('velocity.yaml')) {
-      assert.ok(bodyLinesOf.includes(30),
-        'deploy/driver/velocity.yaml:30 is the body line #1002 was filed for, and this scan finds it')
-    }
   }
+})
 
-  assert.ok(bodyCount > 0,
-    'a manifest under deploy/ writes a block scalar body, and this guard reads at least one: ' +
-    'a tree with none is a scan to re-point, not a tree to pass')
+// The file #1002 was filed for, read here as well as above: a sweep that found no body anywhere
+// would pass the loop without reading one, and this is the body the ticket names.
+test('the scan finds the block scalar body that #1002 was filed for', () => {
+  const file = path.join(DEPLOY, 'driver', 'velocity.yaml')
+  const body = insideScalar(fs.readFileSync(file, 'utf8').split('\n'))
+  assert.ok(body[29],
+    'deploy/driver/velocity.yaml:30 is a line of the body under `velocity.toml: |`, and this scan finds it')
+  assert.ok(body.includes(true),
+    'a manifest under deploy/ writes a block scalar body, and this guard reads at least one: a tree with none is a scan to re-point, not a tree to pass')
 })
