@@ -27,3 +27,7 @@ resources:
   - service.yaml
   - role.yaml
   - rolebinding.yaml
+
+images:
+  - name: ghcr.io/bafbi/monoplayer
+    digest: sha256:304ce97de273fe24c44b3c554489005d2c32e2ad54c8e0c6f0cc5520d8b52b8d
