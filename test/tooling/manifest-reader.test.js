@@ -5,19 +5,25 @@
 // rule the header states, that a blank line does not end a run, went unexercised by every run the
 // manifests write.
 //
-// So each case below writes or shares a document written for it, and asserts the answer. The
-// documents carry the shapes the tree does not: a hash inside a quoted value, a hash that starts a
-// list item, a nested section, a block scalar whose body lines start with a hash, and two comment
-// paragraphs one blank line apart. Each case registers the export it reads, and the last case holds
-// what ran to the module's own export list, so a sixth export fails here instead of shipping
-// uncased, and a case that stopped running fails too (#885).
+// So each case below writes a document and asserts the answer. Three shapes are written here
+// because no manifest carries them: a hash that starts a list item, a key at two depths, and two
+// comment paragraphs one blank line apart. One is transcribed from the tree, because the reader was
+// green on it while the file said otherwise: the block scalar `deploy/driver/velocity.yaml` writes
+// under `velocity.toml`, whose body lines start with a hash (#1002). A shape the tree carries is the
+// one a reader is most likely to be wrong about, and a document invented here cannot show that.
+//
+// Each case registers the export it reads, and the last case holds what ran to the module's own
+// export list, so a sixth export fails here instead of shipping uncased, and a case that stopped
+// running fails too (#885).
 //
 // A row that pins a limit the header names, or a place where the header and the walk disagree, says
 // so where it stands. The one that is a walk to fix rather than a shape the reader lacks is filed,
 // not fixed here.
 //
 // What this file does not carry: the tree. A guard that reads deploy/ keeps its own cases, and this
-// file reads no file at all.
+// file reads no file at all. The block scalar above is a transcription, so a manifest that changed
+// shape would leave this case green: `block-scalar-bodies.test.js` is the guard that reads the files,
+// and there a body line served as prose fails with the file and the line.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
@@ -62,6 +68,34 @@ const DOCUMENT = [
   'motd: "<#09add3>Monoplayer Gate B"'
 ].join('\n')
 
+// An excerpt of the document deploy/driver/velocity.yaml writes: a ConfigMap's `data`, the comment
+// block above its `velocity.toml: |`, the first lines of the TOML body, and the `---` that ends that
+// document. The body lines here include TOML comments, and #1002 was filed because this reader served
+// them as the manifest's prose. So this is the tree's own shape, not one written here.
+// `block-scalar-bodies.test.js` finds that key in the file itself and fails when the first TOML
+// comment under it is read as prose.
+const VELOCITY = [
+  'data:',
+  '  # Velocity 4.3.1 default template (config-version 2.9, from PaperMC/Velocity',
+  '  # tag v4.3.1) with the M4 pins applied. itzg/mc-proxy syncs /config into',
+  '  # /server at startup; SYNC_SKIP_NEWER_IN_DESTINATION=false keeps it',
+  '  # deterministic across restarts.',
+  '  velocity.toml: |',
+  '    # Config version. Do not change this',
+  '    config-version = "2.9"',
+  '',
+  '    # the M4 pin: the proxy binds 25566 so the 25565-style client/port',
+  '    # numbers stay reserved for backends and Tailscale surfaces.',
+  '    bind = "0.0.0.0:25566"',
+  '',
+  '    motd = "<#09add3>Monoplayer Gate B - Velocity 4.3.1 b45 M4"',
+  '    show-max-players = 4',
+  '',
+  '    # The proxy authenticates players with Mojang (proxy online).',
+  '    online-mode = true',
+  '---'
+].join('\n')
+
 cased('isData', () => {
   for (const line of ['label: "#0a0a0a"', '- "#0a0a0a"', 'motd: "<#09add3>Monoplayer Gate B"']) {
     assert.ok(DOCUMENT.includes(line),
@@ -81,6 +115,26 @@ cased('withoutComments', () => {
   // value it expects to be alone is wrong on the day a manifest writes one.
   assert.equal(withoutComments('replicas: 1 # one pod'), 'replicas: 1 # one pod',
     'a trailing comment stays in the document: this reader finds a comment only at a line start')
+  // A block scalar's body is the value's, so a guard that drops comment lines keeps every one of
+  // them. The four hash lines here are TOML the proxy reads, and deleting them edits the ConfigMap
+  // the lane applies (#1002).
+  assert.deepEqual(withoutComments(VELOCITY).split('\n'), [
+    'data:',
+    '  velocity.toml: |',
+    '    # Config version. Do not change this',
+    '    config-version = "2.9"',
+    '',
+    '    # the M4 pin: the proxy binds 25566 so the 25565-style client/port',
+    '    # numbers stay reserved for backends and Tailscale surfaces.',
+    '    bind = "0.0.0.0:25566"',
+    '',
+    '    motd = "<#09add3>Monoplayer Gate B - Velocity 4.3.1 b45 M4"',
+    '    show-max-players = 4',
+    '',
+    '    # The proxy authenticates players with Mojang (proxy online).',
+    '    online-mode = true',
+    '---'
+  ], 'a block scalar body line starting with a hash is a value, so withoutComments keeps it and drops the comment above the key')
 })
 
 // One block of prose with a blank line inside it, then a data line, then a comment at an indent, then
@@ -97,15 +151,6 @@ const PROSE = [
   '  replicas: 1',
   'label: "#0a0a0a"',
   '# A run on the other side of a line that holds a hash in its value.'
-].join('\n')
-
-// A key whose value is a block scalar, with the body's own comment lines. The header names this as
-// the shape the reader cannot tell from prose, and #1002 carries the manifest that writes one.
-const BLOCK = [
-  'config: |',
-  '  # Config version. Do not change this',
-  '  bind = "0.0.0.0:25566"',
-  'next: value'
 ].join('\n')
 
 cased('commentRuns', () => {
@@ -131,11 +176,20 @@ cased('commentRuns', () => {
   assert.equal(block.lineOf[block.text.indexOf('\n')], 2,
     'the newline that ends line 1 is marked as the line that follows it')
 
-  // The limit the header names, pinned: a block scalar's body line that starts with a hash is a
-  // comment to this reader, because telling a value from prose needs a YAML reader.
-  assert.deepEqual(commentRuns(BLOCK).map(run => [run.text, run.first]), [
-    ['Config version. Do not change this', 2]
-  ], 'a hash at the start of a block scalar body line reads as a comment, so a document that writes one has prose it did not write')
+  // The shape #1002 was filed for, read from the tree rather than invented: one run, the comment
+  // block above the key, and nothing from the body. The body's hash lines are the value the proxy
+  // reads, and a sweep that took them for prose would be checking its claim against a TOML comment.
+  assert.deepEqual(commentRuns(VELOCITY).map(run => [run.text, run.first, run.last]), [[
+    'Velocity 4.3.1 default template (config-version 2.9, from PaperMC/Velocity\n' +
+      'tag v4.3.1) with the M4 pins applied. itzg/mc-proxy syncs /config into\n' +
+      '/server at startup; SYNC_SKIP_NEWER_IN_DESTINATION=false keeps it\n' +
+      'deterministic across restarts.', 2, 5
+  ]], 'a block scalar body is not prose: the reader finds the manifest comment above the key and stops, and the four hash lines of the body are the value')
+  // The indicators and a comment on the opener's line belong to the same opener, so a body written
+  // with either is a value too. Nothing under deploy/ spells one today, and a walk that read only a
+  // bare bar would read these bodies as prose on the day a manifest wrote one.
+  assert.deepEqual(commentRuns('note: |\n  # body\nnote2: |-\n  # body\nnote3: |2\n  # body\nnote4: | # why\n  # body\n'), [],
+    'a block scalar spelled with a chomping indicator, an indentation digit, or an opener comment is an opener too, and its body is a value')
 
   // The one place the header and the walk differ, pinned rather than fixed. The header says a run's
   // lines are joined with the newline they stood on; a leading bare hash line contributes none,
