@@ -68,11 +68,11 @@ const DOCUMENT = [
   'motd: "<#09add3>Monoplayer Gate B"'
 ].join('\n')
 
-// The document deploy/driver/velocity.yaml writes at lines 24-41: a ConfigMap's `data`, one block
-// scalar under it, and the `---` that ends the document. The body is TOML, and its body lines include
-// TOML comments. #1002 was filed because this reader served them as the manifest's prose, so this
-// document is the tree's own shape and not one written here. `block-scalar-bodies.test.js` pins line
-// 30 of it.
+// The document deploy/driver/velocity.yaml writes: a ConfigMap's `data`, the comment block above its
+// `velocity.toml: |`, the TOML body under it, and the `---` that ends the document. The body lines
+// include TOML comments. #1002 was filed because this reader served them as the manifest's prose, so
+// this document is the tree's own shape and not one written here. `block-scalar-bodies.test.js` finds
+// that key in the file and fails when the first TOML comment under it is read as prose.
 const VELOCITY = [
   'data:',
   '  # Velocity 4.3.1 default template (config-version 2.9, from PaperMC/Velocity',
@@ -186,9 +186,9 @@ cased('commentRuns', () => {
   ]], 'a block scalar body is not prose: the reader finds the manifest comment above the key and stops, and the four hash lines of the body are the value')
   // The indicators and a comment on the opener's line belong to the same opener, so a body written
   // with either is a value too. Nothing under deploy/ spells one today, and a walk that read only a
-  // bare bar would read this body as prose on the day a manifest wrote it.
-  assert.deepEqual(commentRuns('note: |\n  # body\nnote2: |-\n  # body\nnote3: | # why\n  # body\n'), [],
-    'a block scalar spelled with a chomping indicator or an opener comment is an opener too, and its body is a value')
+  // bare bar would read these bodies as prose on the day a manifest wrote one.
+  assert.deepEqual(commentRuns('note: |\n  # body\nnote2: |-\n  # body\nnote3: |2\n  # body\nnote4: | # why\n  # body\n'), [],
+    'a block scalar spelled with a chomping indicator, an indentation digit, or an opener comment is an opener too, and its body is a value')
 
   // The one place the header and the walk differ, pinned rather than fixed. The header says a run's
   // lines are joined with the newline they stood on; a leading bare hash line contributes none,

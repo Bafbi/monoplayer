@@ -10,10 +10,10 @@
 //
 // The scan below is a second opinion, and it does not import the reader's walk. A guard that asked
 // the reader where the bodies are would be green on a reader that reads every body as prose, which
-// is the bug this file exists for. It knows one shape less than the reader on purpose: the reader
-// also opens a body whose indicator carries an indentation digit or whose line ends in a comment,
-// and `manifest-reader.test.js` carries those two. A rule that grew in both places at once would
-// stop being a second opinion, so a shape added here is a shape added there in the same commit.
+// is the bug this file exists for. It reads fewer openers than the reader on purpose: the reader
+// also opens a body whose indicator carries an indentation digit, and one whose line ends in a
+// comment, and `manifest-reader.test.js` carries both. A rule that grew in both places at once
+// would stop being a second opinion.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -64,12 +64,14 @@ const relative = file => path.relative(ROOT, file).split(path.sep).join('/')
 
 test('no manifest hands a block scalar body to a guard as prose', () => {
   assert.ok(manifests.length > 0, 'deploy/ holds a manifest, and this guard sweeps them')
+  let read = 0
 
   for (const file of manifests) {
     const name = relative(file)
     const text = fs.readFileSync(file, 'utf8')
     const lines = text.split('\n')
     const body = insideScalar(lines)
+    read += body.filter(Boolean).length
 
     // No run of the manifest's prose may name a body line. `lineOf` is the source line of every
     // character, so this checks the run an unread guard would have swept, not the run's first line.
@@ -95,15 +97,24 @@ test('no manifest hands a block scalar body to a guard as prose', () => {
     }
     assert.equal(cursor, kept.length, name + ' reads back as a subsequence of its own lines')
   }
+
+  assert.ok(read > 0,
+    'a manifest under deploy/ writes a block scalar body, and this guard reads at least one: a tree with none is a scan to re-point, not a tree to pass')
 })
 
-// The file #1002 was filed for, read here as well as above: a sweep that found no body anywhere
-// would pass the loop without reading one, and this is the body the ticket names.
+// The file #1002 was filed for, read here as well as above. The key is found by its own text rather
+// than by a line number, because a line inserted above it would move the number and leave this case
+// green about a line it no longer means.
 test('the scan finds the block scalar body that #1002 was filed for', () => {
   const file = path.join(DEPLOY, 'driver', 'velocity.yaml')
-  const body = insideScalar(fs.readFileSync(file, 'utf8').split('\n'))
-  assert.ok(body[29],
-    'deploy/driver/velocity.yaml:30 is a line of the body under `velocity.toml: |`, and this scan finds it')
-  assert.ok(body.includes(true),
-    'a manifest under deploy/ writes a block scalar body, and this guard reads at least one: a tree with none is a scan to re-point, not a tree to pass')
+  const lines = fs.readFileSync(file, 'utf8').split('\n')
+  const key = lines.findIndex(line => line.trim() === 'velocity.toml: |')
+  assert.ok(key >= 0, 'deploy/driver/velocity.yaml writes `velocity.toml: |`, and this guard reads it')
+
+  const under = lines.slice(key + 1)
+  const comment = key + 1 + under.findIndex(line => line.trimStart().startsWith('#'))
+  assert.ok(under.some(line => line.trimStart().startsWith('#')),
+    'the body under `velocity.toml: |` carries a TOML comment, which is the line #1002 was filed for')
+  assert.ok(insideScalar(lines)[comment],
+    'deploy/driver/velocity.yaml:' + (comment + 1) + ' is a TOML comment inside the body, and this scan reads it as one')
 })
