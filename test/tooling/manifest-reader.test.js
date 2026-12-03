@@ -8,9 +8,9 @@
 // So each case below writes a document and asserts the answer. Three shapes are written here
 // because no manifest carries them: a hash that starts a list item, a key at two depths, and two
 // comment paragraphs one blank line apart. One is transcribed from the tree, because the reader was
-// green on it while the file said otherwise: the block scalar `deploy/driver/velocity.yaml` writes at
-// line 29, whose body lines start with a hash (#1002). A shape the tree carries is the one a reader
-// is most likely to be wrong about, and a document invented here cannot show that.
+// green on it while the file said otherwise: the block scalar `deploy/driver/velocity.yaml` writes
+// under `velocity.toml`, whose body lines start with a hash (#1002). A shape the tree carries is the
+// one a reader is most likely to be wrong about, and a document invented here cannot show that.
 //
 // Each case registers the export it reads, and the last case holds what ran to the module's own
 // export list, so a sixth export fails here instead of shipping uncased, and a case that stopped
@@ -68,11 +68,12 @@ const DOCUMENT = [
   'motd: "<#09add3>Monoplayer Gate B"'
 ].join('\n')
 
-// The document deploy/driver/velocity.yaml writes: a ConfigMap's `data`, the comment block above its
-// `velocity.toml: |`, the TOML body under it, and the `---` that ends the document. The body lines
-// include TOML comments. #1002 was filed because this reader served them as the manifest's prose, so
-// this document is the tree's own shape and not one written here. `block-scalar-bodies.test.js` finds
-// that key in the file and fails when the first TOML comment under it is read as prose.
+// An excerpt of the document deploy/driver/velocity.yaml writes: a ConfigMap's `data`, the comment
+// block above its `velocity.toml: |`, the first lines of the TOML body, and the `---` that ends that
+// document. The body lines here include TOML comments, and #1002 was filed because this reader served
+// them as the manifest's prose. So this is the tree's own shape, not one written here.
+// `block-scalar-bodies.test.js` finds that key in the file itself and fails when the first TOML
+// comment under it is read as prose.
 const VELOCITY = [
   'data:',
   '  # Velocity 4.3.1 default template (config-version 2.9, from PaperMC/Velocity',

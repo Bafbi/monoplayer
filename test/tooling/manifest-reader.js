@@ -21,8 +21,11 @@ export const isData = line => line.trim() !== '' && !line.trimStart().startsWith
 //
 // A key and its `|` or `>` open a body, and the lines after it indented deeper than that key are
 // the value. That is the rule `section` ends a body on, read forward, so no YAML reader is needed
-// to tell the two apart. Chomping and indentation indicators belong to the opener and change
-// nothing here, and neither does a comment on the opener's own line. A body is opaque, so the walk
+// to tell the two apart. Chomping changes nothing here, and a comment on the opener's own line is
+// part of the opener. An indentation indicator is not read at all: the walk takes the body's indent
+// from its first content line, which is the same number for a document that writes the indicator
+// correctly, so a mismatch between the two means a document YAML rejects, not one this walk reads
+// wrong. A body is opaque, so the walk
 // jumps past it: a line in it that looks like another key is still the value's text.
 function scalarBodies (lines) {
   const body = new Array(lines.length).fill(false)
