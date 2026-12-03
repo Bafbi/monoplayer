@@ -12,15 +12,51 @@
 // files that import this module are the list.
 
 // The one line policy both guards share: a blank line is nothing, and a comment is not
-// data.
+// data. It is one line's answer, so it cannot see a block scalar: four spaces of indent then a
+// hash is a comment to this function and a value to the manifest when a `key: |` stands above it.
+// A caller that has the document asks `withoutComments` or `commentRuns` instead (`#1002`).
 export const isData = line => line.trim() !== '' && !line.trimStart().startsWith('#')
+
+// The lines of a document that stand inside a block scalar's body, one boolean per line.
+//
+// A key and its `|` or `>` open a body, and the lines after it indented deeper than that key are
+// the value. That is the rule `section` ends a body on, read forward, so no YAML reader is needed
+// to tell the two apart. Chomping and indentation indicators belong to the opener and change
+// nothing here. A body is opaque, so the walk jumps past it: a line in it that looks like another
+// key is still the value's text.
+function scalarBodies (lines) {
+  const body = new Array(lines.length).fill(false)
+  for (let at = 0; at < lines.length; at += 1) {
+    if (lines[at].trimStart().startsWith('#')) continue
+    const opener = /^(\s*)\S+:\s+[|>](?:[+-][1-9]?|[1-9][+-]?)?\s*$/.exec(lines[at])
+    if (opener === null) continue
+    const keyIndent = opener[1].length
+    let indent = null
+    let index = at + 1
+    for (; index < lines.length; index += 1) {
+      if (lines[index].trim() === '') continue
+      const lead = lines[index].length - lines[index].trimStart().length
+      if (indent === null) {
+        if (lead <= keyIndent) break
+        indent = lead
+      }
+      if (lead < indent) break
+      body[index] = true
+    }
+    at = index - 1
+  }
+  return body
+}
 
 // A document with its comments gone. A Service that says in prose "there is no tunnel here
 // and there must never be one" is not a Service that publishes one, and a guard that cannot
-// tell the two apart would make the comment the load-bearing part.
-export const withoutComments = text => text.split('\n')
-  .filter(line => !line.trimStart().startsWith('#'))
-  .join('\n')
+// tell the two apart would make the comment the load-bearing part. A block scalar's body line
+// stays whatever it starts with, because that line is the value.
+export const withoutComments = text => {
+  const lines = text.split('\n')
+  const body = scalarBodies(lines)
+  return lines.filter((line, at) => body[at] || !line.trimStart().startsWith('#')).join('\n')
+}
 
 // The comment runs of a document, in source order, each one as one text and with the source line
 // each of its characters is on. `section` reads the lines under a key. This reads the prose, because
@@ -34,6 +70,10 @@ export const withoutComments = text => text.split('\n')
 // - A blank line does not end a run, and a `#` at any indent continues it. A block a manifest splits
 //   into paragraphs is one run, because a reader takes it for one block and a fact in any of its
 //   paragraphs is the same fact.
+// - A block scalar's body is the value's, so its lines are neither a run's first line nor a run's
+//   continuation. `deploy/driver/velocity.yaml` writes one: its body is TOML, and twelve of its
+//   lines are TOML comments. Reading those as this document's prose made the reader disagree with
+//   the file about what the file says, which is what `#1002` was filed for.
 // - Lines are joined with the newline they stood on, and the `#` marker is stripped. A word split
 //   across two lines would read as two words. No manifest here splits one.
 //
@@ -56,9 +96,11 @@ export const withoutComments = text => text.split('\n')
 // `#`-only line, because a pointer's claim is the paragraph it is written in. This one keeps the
 // block, because the claim is the value's and the block is what a reader reads for the value.
 //
-// What it does not handle: a block scalar whose content lines start with `#` and stands directly
-// under a key serves its body as prose. Telling the two apart needs a YAML reader this repo does not
-// have, and #1002 carries the manifest that writes the shape.
+// What it does not handle: a quoted value that wraps onto the next line, and a `#` line inside
+// such a value, are read one line at a time. Telling those apart needs a YAML reader this repo does
+// not have. No manifest here wraps a quoted value, and this file names no file as carrying one,
+// because a sentence about the tree goes stale and the sweep in `block-scalar-bodies.test.js` is
+// where the tree's answer is checked.
 //
 // A trailing comment is left in place too. `replicas: 1 # one pod` is data to every export here,
 // because none of them reads past a line's first character. `rules` refuses such a line rather than
@@ -68,13 +110,14 @@ export const withoutComments = text => text.split('\n')
 // guard that sweeps a document asserts it found a run.
 export function commentRuns (text) {
   const lines = text.split('\n')
+  const body = scalarBodies(lines)
   const runs = []
   let at = 0
   while (at < lines.length) {
-    if (!lines[at].trimStart().startsWith('#')) { at += 1; continue }
+    if (body[at] || !lines[at].trimStart().startsWith('#')) { at += 1; continue }
     const start = at
     while (at + 1 < lines.length &&
-      (lines[at + 1].trim() === '' || lines[at + 1].trimStart().startsWith('#'))) at += 1
+      (lines[at + 1].trim() === '' || (!body[at + 1] && lines[at + 1].trimStart().startsWith('#')))) at += 1
     const run = []
     for (let index = start; index <= at; index += 1) {
       if (lines[index].trim() !== '') run.push(index + 1)
