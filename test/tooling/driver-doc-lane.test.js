@@ -35,7 +35,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { TAILNET, paperAddress, tailnetHost } from '../../src/driver/lane.js'
+import { TAILNET, tailnetHost } from '../../src/driver/lane.js'
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const read = name => fs.readFileSync(path.join(ROOT, name), 'utf8')

@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { tempRoot } from '../support/temp.js'
-import { COMMIT, INSTANCE, LANE, WORKTREE, instanceOf, pathHash } from '../support/lane.js'
+import { COMMIT, INSTANCE, LANE, WORKTREE, instanceOf } from '../support/lane.js'
 import { readMiseTasks } from './mise-toml.js'
 import { ANY, REST, deadRules, kubectlShim, unmodelled } from '../support/kubectl-shim.js'
 
@@ -786,7 +786,7 @@ test('two instances do not address each other', () => {
   assert.equal(x.status, 0, x.output)
   assert.equal(y.status, 0, y.output)
 
-  const joined = (render, dir) => render.files.map(name => render.read(name)).join('\n')
+  const joined = render => render.files.map(name => render.read(name)).join('\n')
   assert.doesNotMatch(joined(x), /monoplayer-gate-y|gate-y-/, 'instance x reaches into y')
   assert.doesNotMatch(joined(y), /monoplayer-gate-x|gate-x-/, 'instance y reaches into x')
 

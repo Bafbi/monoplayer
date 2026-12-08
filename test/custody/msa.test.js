@@ -12,7 +12,7 @@ import {
   createMsaAuth, classifyAuthFailure, summarizeEntitlements, summarizePlayerAttributes,
   buildIdentity, describeIdentity, sanitizeError, JAVA_AUTH_TITLE, SWITCH_AUTH_TITLE,
 } from '../../src/custody/msa.js'
-import { atomicWriteFile, cacheFilePath, cacheIdHash } from '../../src/custody/cache.js'
+import { atomicWriteFile, cacheFilePath } from '../../src/custody/cache.js'
 
 const PLAYER = {
   dashed: '7fad1e81-b0e9-4a3c-8ccb-9e41f3a4b3af',
@@ -208,7 +208,6 @@ test('silent refresh: an in-flow device code is caught as needs_reauthentication
   atomicWriteFile(cacheFilePath(root, 'live'), JSON.stringify({
     token: { access_token: SENTINEL_TOKEN, refresh_token: 'SYNTHETIC_REFRESH', obtainedOn: Date.now() - 7_200_000, expires_in: 3600 },
   }))
-  const sinkLines = []
   const stub = stubAuthflow((_title, flow) => {
     flow.codeCallback({ verification_uri: 'https://x', user_code: 'SHOULD_NOT_SURVIVE', message: 'synthetic' })
     throw new Error('unexpected device code in silent refresh (cache needs re-bootstrap)')

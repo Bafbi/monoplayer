@@ -17,15 +17,6 @@
 import { escape } from './html.js'
 import { renderCard } from './card.js'
 
-// The page's own files. Named here and served by src/panel/assets.js, so the one
-// list a reader checks against the image is this list.
-export const ASSETS = [
-  ['stylesheet', '/static/app.css'],
-  ['script', '/static/vendor/htmx.min.js'],
-  ['script', '/static/vendor/htmx-ext-sse.min.js'],
-  ['script', '/static/panel.js']
-]
-
 // `attach` and `allowed` are each puppet's two control lists, keyed by name (#248,
 // #309). A caller that omits one gets that block's "not read" sentence rather than an
 // empty list, because "the panel did not look" and "nobody may attach" are different
