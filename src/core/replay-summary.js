@@ -4,8 +4,10 @@
 // The question that opened this arrived as a report: a player could not see
 // another player after attaching. The state cache's entity domain keeps a
 // bounded window (#213), so a body that spawned earlier has no `spawn_entity`
-// left to send, while `player_info` is a keyed domain and behaves. The
-// predicted shape, present in the tab list and absent from the world, is
+// left to send. The report read `player_info` as a keyed domain that behaves.
+// It was in the generic ring, and it is not replayed at all since #1027, so
+// `players.info` and `players.bodies` are zero and #1029 retires them. The
+// predicted shape, present in the tab list and absent from the world, was
 // testable, but nothing recorded what an attach stream contained, so the
 // prediction could not be checked against production.
 //

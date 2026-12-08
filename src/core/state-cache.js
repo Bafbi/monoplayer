@@ -83,8 +83,11 @@ const ENTITY_FRAMES = new Set([
 
 const INVENTORY_FRAMES = new Set(['window_items', 'set_slot'])
 
-// Volatile frame-to-frame state where only the newest value matters.
-const LATEST_FRAMES = new Set([
+// Volatile frame-to-frame state where only the newest value matters. This map
+// holds one frame per name, so it may only carry names whose last frame
+// supersedes the rest: KEYED_OPERATION_FRAMES below is the family that does not,
+// and the audit in test/core/state-cache.test.js refuses one here.
+export const LATEST_FRAMES = new Set([
   'health',
   'food',
   'experience',
@@ -93,6 +96,76 @@ const LATEST_FRAMES = new Set([
   'game_state_change',
   'entity_event',
   'advancements' // full-state replace frame; latest wins, which a raw replay would drop
+])
+
+// The fields a frame uses to select between adding a record and updating one,
+// spelled as the vendored 26.2 protocol table spells them. A frame carrying one
+// is either an operation on a record the client keeps, or one whole value it
+// replaces, and the two are not distinguishable from the field itself. So every
+// such name is declared below with which of the two it is, and the audit test
+// finds the family with this set.
+export const OPERATION_SELECTORS = new Set(['action', 'mode', 'operation'])
+
+// #1027: frames whose family is an operation on a record the client keeps per
+// id, and how the cache treats each one.
+//
+// A recency bound is right only where a later frame supersedes the earlier one.
+// One frame per name in `latest` and one FIFO in `generic` are bounds of that
+// shape. A frame that names an id and carries an operation is not. An `UPDATE`
+// whose `ADD` the bound evicted is a disconnect for one family and a silently
+// skipped body for the other. So the disposition is declared per name rather
+// than left to whichever domain the classifier happens to reach.
+//
+//   live-only              never cached, never replayed, still relayed live, so
+//                          the policy's own word for it. The frame is a nicety
+//                          the client can live without, and a record per id is
+//                          not worth a session.
+//   blocked                never crosses at all. The same family, and the frame
+//                          is one a client crashes on rather than ignores, so a
+//                          live UPDATE is as fatal as a replayed one.
+//   replayed-from-recency  replayed from the generic ring today. Either a later
+//                          frame really does supersede the whole value, or the
+//                          family is a defect this ticket did not take, and the
+//                          reason names that ticket.
+//
+// A name the vendored table gives a selector to, and that is not declared here,
+// fails the audit. So does a declared name the table no longer carries.
+export const KEYED_OPERATION_FRAMES = new Map([
+  ['player_info', {
+    operation: 'action',
+    disposition: 'live-only',
+    reason: 'keyed by player uuid, with ADD_PLAYER and seven UPDATE_* actions. Without its ADD_PLAYER the client ignores the update and then skips the entity that follows, so the body does not render: the puppet arrives as the frame the proxy writes per attach instead (#614, #618). A tab list that names every player is #1030'
+  }],
+  ['tracked_waypoint', {
+    operation: 'operation',
+    disposition: 'blocked',
+    reason: 'keyed by waypoint uuid or name, with TRACK, UNTRACK and UPDATE. An UPDATE with no TRACK behind it is a null map read and a disconnect, ClientWaypointManager.updateWaypoint, and every client of this leg joins a session already running, so a live UPDATE is as fatal as a replayed one. Blocked until the front leg can withhold it from a spectator alone (#1014). A locator bar is a nicety, a crash is not'
+  }],
+  ['boss_bar', {
+    operation: 'action',
+    disposition: 'replayed-from-recency',
+    reason: 'add, remove and eight UPDATE_* actions keyed by bar uuid, replayed from the generic ring. A bar whose add the ring evicted is lost, which is the #1027 defect one family over: #1028'
+  }],
+  ['teams', {
+    operation: 'mode',
+    disposition: 'replayed-from-recency',
+    reason: 'create, remove and update keyed by team name, replayed from the generic ring. Same defect as boss_bar: #1028'
+  }],
+  ['scoreboard_objective', {
+    operation: 'action',
+    disposition: 'replayed-from-recency',
+    reason: 'add, remove and change keyed by objective name, replayed from the generic ring. Same defect as boss_bar: #1028'
+  }],
+  ['tile_entity_data', {
+    operation: 'action',
+    disposition: 'replayed-from-recency',
+    reason: 'one action value, a set for one block position, and a later frame for the position supersedes it: nothing the client keeps is left behind'
+  }],
+  ['chat_suggestions', {
+    operation: 'action',
+    disposition: 'replayed-from-recency',
+    reason: 'add, remove and set over the client\'s suggestion list, which is one value rather than a record per id: a set replaces it and a later frame wins'
+  }]
 ])
 
 export const DOMAINS = ['prefix', 'config', 'chunk', 'block', 'entity', 'inventory', 'latest', 'generic']

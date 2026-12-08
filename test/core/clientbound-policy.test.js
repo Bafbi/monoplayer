@@ -133,7 +133,9 @@ test('the last-write gate applies the chat mode when it is given one', () => {
 })
 
 test('live-only frames relay but never cache or replay', () => {
-  for (const name of ['system_chat', 'profileless_chat', 'player_chat', 'ping_response', 'nbt_query_response']) {
+  // `player_info` is the one that is not chat: it is here because a record per
+  // player uuid it cannot replay is not worth the state (#1027).
+  for (const name of ['system_chat', 'profileless_chat', 'player_chat', 'ping_response', 'nbt_query_response', 'player_info']) {
     const policy = clientboundPolicy('play', name)
     assert.equal(policy.decision, DECISION.LIVE_ONLY, name)
     assert.equal(policy.relay, true, name)
@@ -141,6 +143,17 @@ test('live-only frames relay but never cache or replay', () => {
     assert.equal(mayCrossToFront('play', name), true, `${name} cross`)
     assert.equal(policy.replay, false, name)
   }
+})
+
+// #1027: the two families of #1027 are held to the cache's own declaration in
+// test/core/state-cache.test.js (KEYED_OPERATION_FRAMES), which derives the
+// decision, the cache, the replay and the live crossing from each row. What is
+// here is the one thing that declaration does not say: a decision that looks like
+// chat is not chat, so a chat mode has no say over it.
+test('#1027 the chat mode has no say over player_info, which is live-only for its own reason', () => {
+  assert.equal(clientboundPolicy('play', 'player_info').decision, DECISION.LIVE_ONLY)
+  assert.equal(CHAT_FRAMES.has('player_info'), false)
+  assert.equal(mayCrossToFront('play', 'player_info', { chat: 'off' }), true, 'player_info is not chat')
 })
 
 test('login is cache-only and per-leg frames never cross', () => {
@@ -155,7 +168,7 @@ test('login is cache-only and per-leg frames never cross', () => {
 })
 
 test('ordinary state frames cache and relay', () => {
-  for (const name of ['map_chunk', 'block_change', 'update_health', 'window_items', 'player_info']) {
+  for (const name of ['map_chunk', 'block_change', 'update_health', 'window_items', 'teams']) {
     const policy = clientboundPolicy('play', name)
     assert.equal(policy.decision, DECISION.STATE, name)
     assert.equal(policy.cache, true, name)
