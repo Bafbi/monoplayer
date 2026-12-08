@@ -78,7 +78,7 @@ export function topLevelNames (body) {
 // at its every comma reads `100)` as a second one. That name is a spelling no rename reaches, and it
 // reached two write records in src/panel/ before #999.
 //
-// The literal is cut of its comments before both reads below — the brace match and the split —
+// The literal is cut of its comments before both reads below, the brace match and the split,
 // because this tree explains a payload's fields in one: `name, reason, // #717 …` is a shape payloads
 // under src/ are written in, and a comment's comma would otherwise be read as a field.
 //
@@ -94,12 +94,19 @@ export function topLevelNames (body) {
 //
 // topLevelNames is the other reader of a literal's names, and it reads a line at a time: it exists
 // for the multi-line payloads docs/telemetry.md is held against, its own comment says what it does
-// not read, and #861 owns the hole there. Two guards read a payload's fields through this one —
-// test/tooling/transparency-skin-fields.test.js and test/panel/record-doc.test.js — and two reach a
-// payload through topLevelNames still, test/observability/telemetry-doc.test.js and
-// test/service/spectate.test.js. #861 owns moving those two here.
+// not read, and #861 owns the hole there. #999 moved two guards to this reader,
+// test/tooling/transparency-skin-fields.test.js and test/panel/record-doc.test.js, and
+// test/tooling/source-scan-home.test.js cases its shapes. The guards that still reach a payload
+// through topLevelNames, test/observability/telemetry-doc.test.js and
+// test/service/spectate.test.js, are #861's to move.
 export function payloadNames (call, what) {
-  const payload = (call.args?.[1] ?? '').trim()
+  const args = call.args ?? []
+  // One event and one payload, which is the shape the funnel takes: a third argument would be a
+  // field beside the payload, outside the literal this reader reads.
+  if (args.length !== 2) {
+    throw new Error('source scan: ' + what + ' passes ' + args.length + ' argument(s), and this reader reads one event and one payload')
+  }
+  const payload = args[1].trim()
   // The argument has to be the literal and nothing else. A ternary between two literals starts here
   // with its condition, and reading it would answer the fields of one branch and call them the
   // record's: a subset nobody asked for, which is the shape this reader exists to refuse.
@@ -108,16 +115,18 @@ export function payloadNames (call, what) {
   }
   const names = []
   for (const part of splitTopLevel(blockSpan(cutComments(payload), 0, what).body)) {
+    // A trailing comma leaves an empty part, and that is the one part that names nothing.
+    if (part === '') continue
     if (part.startsWith('...')) {
       throw new Error('source scan: ' + what + ' spreads ' + part +
         ', so this reader cannot name the fields it carries. Read them off the object the spread builds, or teach this scan that shape')
     }
     const named = part.match(/^([A-Za-z_$][\w$]*)\s*(?::|$)/)
-    if (named !== null) names.push(named[1])
-    else if (part.includes(':')) {
-      throw new Error('source scan: ' + what + ' names a field this reader cannot read: ' + part +
-        '. A quoted key is a field whose name no guard can compare, so write it as an identifier')
+    if (named === null) {
+      throw new Error('source scan: ' + what + ' writes a field this reader cannot name: ' + part +
+        '. A quoted key or a method is a name no guard can compare, so write it as an identifier')
     }
+    names.push(named[1])
   }
   return names
 }

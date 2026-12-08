@@ -8,6 +8,10 @@
 // drift. The order nothing saw at all: with the log moved above the clears,
 // test/panel/stream.test.js passes 14 of 14, because stop() sets closed first.
 //
+// One case reads a record's fields against the record's own shape and not against the page: the
+// content-type records were written with a field name that was the tail of a call, and no page can
+// promise that away (#999).
+//
 // The shape is test/observability/telemetry-doc.test.js: the page and the source are
 // read as text, the names are extracted from each side, and the two sets are
 // compared. Nothing here runs a stream, and nothing here needs one.
@@ -148,10 +152,10 @@ function clearedTimers (body) {
   return cleared
 }
 
-// A payload field is a fact with one spelling: the key the record's own log() call writes. A reader
-// that splits the literal at its commas without counting brackets stops inside a value that holds
-// one — `contentType: contentType.slice(0, 100)` — and reads the rest of that value as a second
-// field, `100)`. That is a spelling no rename reaches, and nothing here asked for it until now: the
+// A payload field has one spelling: the key the record's own log() call writes. A reader that
+// splits the literal at its commas without counting brackets stops inside a value that holds one,
+// `contentType: contentType.slice(0, 100)`, and reads the rest of that value as a second field,
+// `100)`. That is a spelling no rename reaches, and nothing here asked for it until now: the
 // payload comparison below asks for the fields the page promises and never asks the written set for
 // a name it should not hold (#999).
 //
@@ -159,13 +163,16 @@ function clearedTimers (body) {
 const CONTENT_TYPE_RECORDS = ['panelWhitelistContentType', 'panelAllowedContentType']
 
 test('#341 the content-type records name the puppet and the header, and no name that is half a call', () => {
+  // One entry per write site, not per name: a second site that writes the right pair would
+  // otherwise hide a first that writes the wrong one.
   const written = new Map()
   for (const file of panelSources()) {
     const relative = path.relative(ROOT, file).split(path.sep).join('/')
     const source = fs.readFileSync(file, 'utf8')
     for (const call of logCalls(source)) {
       if (!CONTENT_TYPE_RECORDS.includes(call.name)) continue
-      written.set(call.name, {
+      if (!written.has(call.name)) written.set(call.name, [])
+      written.get(call.name).push({
         file: relative,
         fields: payloadNames(call, 'the payload of ' + call.name + ' in ' + relative)
       })
@@ -175,9 +182,10 @@ test('#341 the content-type records name the puppet and the header, and no name 
   assert.deepEqual(missing, [],
     'src/panel/ writes the content-type record of a refused request: ' + missing.join(', ') +
     '. A request refused for its header is the one an operator greps for, so both write routes log it')
-  const drifted = [...written].filter(([, site]) =>
-    site.fields.length !== 2 || site.fields[0] !== 'puppet' || site.fields[1] !== 'contentType')
-  assert.deepEqual(drifted.map(([name, site]) => name + ' in ' + site.file + ' names ' + site.fields.join(', ')), [],
+  const drifted = [...written].flatMap(([name, sites]) => sites
+    .filter(site => site.fields.length !== 2 || site.fields[0] !== 'puppet' || site.fields[1] !== 'contentType')
+    .map(site => name + ' in ' + site.file + ' names ' + site.fields.join(', ')))
+  assert.deepEqual(drifted, [],
     'a content-type record names the puppet and the header the request sent, and nothing else, so ' +
     'its field list is puppet, contentType. A third name is the tail of a value a reader split at its ' +
     'own comma, and no rename reaches that name (#999)')
