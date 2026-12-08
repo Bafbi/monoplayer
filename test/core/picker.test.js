@@ -32,6 +32,7 @@ import {
   pickerRowForBody,
   pickerRows,
   readPickAction,
+  readQuitAction,
   readServerAction,
   serverActionProblemText,
   spectateRefusalText,
@@ -175,17 +176,62 @@ test('#1013 the dialog carries an exit action, and its click is not a pick', () 
   // The reader tells the exit from a pick, and from a verb's id.
   assert.deepEqual(readPickAction(clickFor(PICK_QUIT_ID)), { id: PICK_QUIT_ID, slug: null, quit: true })
   assert.equal(readPickAction(buildPickAnswer({ name: 'sky' })).quit, false)
-  assert.equal(readServerAction(clickFor(PICK_QUIT_ID)).reason, 'malformed',
-    'read as a verb the exit names no server, which is why the pick is read first')
+  // #1046: one reader decides the exit, and the verb reader reports its answer instead of
+  // making a malformed verb called "quit" of it. It names no reason, because a reason is a
+  // word the refusal map is keyed by and leaving refuses nothing
+  // (test/observability/telemetry-doc.test.js holds that set against the module).
+  assert.deepEqual(readQuitAction(clickFor(PICK_QUIT_ID)), { id: PICK_QUIT_ID, slug: null, quit: true })
+  assert.deepEqual(readServerAction(clickFor(PICK_QUIT_ID)),
+    { ok: false, quit: true, id: PICK_QUIT_ID, verb: null, slug: null },
+    'a verb reader is told the answer is the exit, and asserts no reason of its own')
 
   // The board answers the quit whatever the list holds: a client that decided not to
   // claim leaves, including on a lane whose offer emptied while the dialog was open.
+  // #1046: both dialogs carry this exit, so a quit answers neither level in particular.
   const quit = createPickerBoard().click({ buffer: clickFor(PICK_QUIT_ID), rows })
-  assert.deepEqual(quit, { kind: 'quit', level: 'pick', id: PICK_QUIT_ID })
+  assert.deepEqual(quit, { kind: 'quit', level: null, id: PICK_QUIT_ID })
   assert.equal(createPickerBoard().click({ buffer: clickFor(PICK_QUIT_ID), rows: [] }).kind, 'quit')
 
   // The sentence the client is given is the module's, not the leg's.
   assert.equal(pickerQuitText(), 'Monoplayer: you left the picker.')
+})
+
+// #1046: the exit is on both levels, and one builder writes both, so the level a third
+// dialog adds cannot be the one that forgets it. A player who clicks into a server and
+// decides against every verb is in the same dead end #1013 closed one level up.
+//
+// A server's own dialog carries the same exit the list does, and it leaves: one id, one
+// reader, one record, one end. Back to the list would be a navigation rather than an exit
+// (the client stays in the phase and reads a second dialog), which is a behaviour with its
+// own record and its own test, and a "Back" that ended the connection would be a control
+// that lies about what it does.
+test('#1046 the server dialog carries the exit the list carries, and a click on it leaves', () => {
+  const server = serverDialog({ server: pickerRows(rows)[1] })
+  // The id, read out of the dialog: a builder that dropped the field would leave both
+  // sides undefined, and a comparison of two absent exits proves nothing.
+  assert.equal(server.value.exit_action.value.action.value.id.value, PICK_QUIT_ID,
+    'the exit the server dialog offers is the picker\'s own id')
+  // The label, because the prose says both read "Quit" and a page no test reads is a page
+  // that drifts: an exit that left the connection while offering "Back" would lie.
+  assert.equal(server.value.exit_action.value.label.value, 'Quit',
+    'and the label says what the click does, which is leave')
+  assert.deepEqual(server.value.exit_action, pickerDialog({ rows }).value.exit_action,
+    'one builder writes the exit, so both carry the same id, label and width')
+  // The reason Escape stays off is the list's reason, and it survives here: the dialog is
+  // still not dismissible, so the way out is a click this lane receives and acts on.
+  assert.deepEqual(server.value.can_close_with_escape, { type: 'byte', value: 0 })
+
+  // The board's answer to that click, at either level: the same kind, no level, and the
+  // id the client sent. A reader that branched on the level of a quit read null.
+  const click = { buffer: clickFor(PICK_QUIT_ID), rows }
+  assert.deepEqual(createPickerBoard().click(click), { kind: 'quit', level: null, id: PICK_QUIT_ID })
+  assert.deepEqual(createPickerBoard().click({ ...click, rows: [] }).kind, 'quit',
+    'and a lane whose list emptied while the dialog was open still lets the client leave')
+
+  // The decision is the board's first, taken before either level's reader: an emptied
+  // list does not change it, and the verb reader is not asked until it has returned.
+  assert.equal(readServerAction(clickFor(PICK_QUIT_ID)).verb, null,
+    'the verb reader names no verb for the exit, because it is not one')
 })
 
 test('#257 the reader takes the id and nothing else', () => {
@@ -388,6 +434,9 @@ test('#266 an unknown verb is refused, and the sentence names it', () => {
   const text = serverActionProblemText(action)
   assert.match(text, /teleport/)
   assert.match(text, /claim, spectate and disconnect/)
+  // #1046: the sentence lists what the dialog offers, and a fourth control that leaves is
+  // one of them. A sentence naming three of four sends the player looking for the fourth.
+  assert.match(text, /Quit to leave/)
 })
 
 test('#266 a malformed verb id is refused, and the sentence names what is wrong', () => {

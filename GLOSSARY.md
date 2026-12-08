@@ -29,7 +29,7 @@ One attaching player's delivery of one body: whether they are its driver or a sp
 _Avoid_: connection, socket, session, slot, seat
 
 **Picker**:
-The configuration-phase dialog an attaching player lands in before they have a body: one entry per allowed server, labelled with that server's body, who is driving it, and how many are watching it. Picking a server opens its own dialog, which claims that body, watches it, or disconnects it. A disconnect ends the body, and only while nobody claims it: a claimed body refuses the request in a sentence naming the driver. On a lane with the picker, every admitted join is served the picker: a claim is the only way into a body.
+The configuration-phase dialog an attaching player lands in before they have a body: one entry per allowed server, labelled with that server's body, who is driving it, and how many are watching it. Picking a server opens its own dialog, which claims that body, watches it, or disconnects it, and from which the player can leave the picker. A disconnect ends the body, and only while nobody claims it: a claimed body refuses the request in a sentence naming the driver. On a lane with the picker, every admitted join is served the picker: a claim is the only way into a body.
 _Avoid_: lobby, menu, server list, hub, browser
 
 **Allowed server**:

@@ -439,7 +439,7 @@ the frame was never built), `pickerPick` (the id the client answered, the server
 maps to, whether that server was on the list, and `loginToPickMs`, that
 connection's own time from its login to its pick, absent when the leg stamped no
 login), and `pickerPickRecorded` from the service, which is the pick as product
-state rather than as a frame. A client that leaves by the picker's own exit writes
+state rather than as a frame. A client that leaves by either dialog's exit writes
 `pickerQuit` (the id the click carried), ends under `picker_quit`, and counts no
 refusal: leaving is not a refusal. A picker that collapses on the way writes
 `pickerEmpty`, `pickerDialogFailed`, `pickerServerDialogFailed`, or
@@ -547,7 +547,7 @@ whose site `grep '_unbuilt' src/legs/live-front.js` finds. The set is closed, an
 | `picker_empty` | The lane's offer held no rows, so there was no dialog to show (`pickerEmpty`). | no |
 | `picker_unavailable` | The leg could not write the picker's dialog or a server's dialog (`pickerDialogFailed`, `pickerServerDialogFailed`). | no |
 | `picker_refused` | A click the picker board could not read, under `unknown_id`, `malformed` or `unknown_verb` (`pickerVerbRefused`). | no |
-| `picker_quit` | The client clicked the picker's exit action, and the lane ended the connection (`pickerQuit`). | no |
+| `picker_quit` | The client clicked the exit action of the picker's list or of a server's own dialog, and the lane ended the connection (`pickerQuit`). | no |
 | `pick_refused` | A pick naming a server the offer does not carry (`pickerPickRefused`). | no |
 | `verb_refused` | A verb naming a server the offer does not carry (`pickerVerbRefused`). | no |
 | `disconnect_refused` | A Disconnect verb on a body a claim holds (`pickerDisconnectRefused`). | no |

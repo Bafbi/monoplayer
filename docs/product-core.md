@@ -455,7 +455,13 @@ unclaimed, which is a body a client may watch.
   `can_close_with_escape` false. Each server is one action button, with its label
   and width written inline beside an action of type `minecraft:dynamic/custom`.
   An `exit_action` of that same shape ends the connection rather than closing the
-  screen, so a player who decides not to claim can leave (#1013).
+  screen, so a player who decides not to claim can leave (#1013). Both dialogs carry
+  it, from one builder, so a server's own dialog ends the connection too and a player
+  who clicks into a server and then decides against every verb is not stuck a level
+  down (#1046). Both labels name the act the click does — leaving — rather than a
+  navigation it does not: "Back" to the list would leave the connection open and read
+  the list again, which is a navigation with a record of its own, and no ticket has
+  taken it.
   Paper 26.2 loads the same dialog as a datapack registry entry, and its
   `RegistryDataLoader` refuses a copy with no `title`. Loading this one unchanged
   is how the shape was checked without a client.
@@ -605,7 +611,9 @@ unclaimed, which is a body a client may watch.
   body can be entered, and the driver's name is a fact about a body that is up.
 - **An unreadable answer is refused, never guessed at (#266).** `readServerAction`
   returns a reason rather than a null: `not_a_click`, `unknown_id`, `malformed` or
-  `unknown_verb`. `serverActionProblemText` turns that reason into one sentence
+  `unknown_verb`. The exit is none of those: it is not a verb and refuses nothing, so
+  it answers `{ ok: false, quit: true }` with no reason, and the word a refusal is
+  keyed by never grows one (#1046). `serverActionProblemText` turns that reason into one sentence
   naming the id and the part that did not read. A frame that is not a configuration
   click at all keeps the dialog on screen, so the client can still choose. Anything
   else is logged and answered with a `disconnect`. It is never left in a dialog

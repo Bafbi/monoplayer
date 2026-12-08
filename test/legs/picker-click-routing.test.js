@@ -550,3 +550,43 @@ test('#1013 a click on the picker\'s exit ends the client, and it is not a pick'
   })
 })
 
+// #1046: the second level had no exit either, and it is the level a player reaches by
+// clicking into a server. #1013 gave the list an exit and the front a path that ends the
+// client on it; this reads the same path from the server's own dialog, so the fix cannot be
+// a second one.
+//
+// The click is off the frame the client decoded, and it is that dialog's own exit: a click
+// on an id this test composed would prove the reader and not the dialog.
+test("#1046 a click on the server dialog's exit ends the client, and it is not a verb", async () => {
+  await withPickerLane(async ({ leg, lines, picks, verbs, dialogs, disconnects, clientErrors, click }) => {
+    click(dialogIds(dialogs[0])[0])
+    await settleUntil(() => dialogs.length === 2, "the chosen server's own dialog")
+
+    const exit = dialogExitId(dialogs[1])
+    assert.equal(exit, PICK_QUIT_ID, 'the dialog the client read offers the exit the list offered')
+
+    click(exit)
+    await settleUntil(() => records(lines, 'configurationEnded').length === 1, 'the client ended by its own click')
+    await settleUntil(() => disconnects.length === 1, 'the sentence at the client')
+
+    // The record names the click, and the end names the reason, as the list's exit does.
+    const [quit] = records(lines, 'pickerQuit')
+    assert.equal(quit.id, PICK_QUIT_ID, 'the click that ended the client is the one that dialog offered')
+    assert.equal(quit.username, NAME)
+    const [ended] = records(lines, 'configurationEnded')
+    assert.equal(ended.reason, 'picker_quit', 'this level leaves by the reason the list leaves by')
+    assert.equal(refusalText(disconnects), pickerQuitText(),
+      'and the sentence is the module\'s, so the two levels cannot say two things')
+
+    // A quit is not a verb, and not a refusal: the dialog's own verbs and the refusal map
+    // did not move, so this click left the connection and asked the body for nothing.
+    assert.deepEqual(records(lines, 'pickerVerb'), [])
+    assert.deepEqual(records(lines, 'pickerVerbRefused'), [])
+    assert.equal(leg.metrics.pickerVerbs, 0)
+    assert.equal(leg.metrics.pickerRefusals, 0)
+    assert.equal(leg.metrics.pickerPicks, 1, 'the pick that opened this dialog is still the one pick')
+    assert.deepEqual(verbs, [])
+    assert.deepEqual(picks.map(report => report.server?.name), [SERVER])
+    assert.deepEqual(clientErrors, [])
+  })
+})

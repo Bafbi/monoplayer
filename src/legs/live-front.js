@@ -1944,11 +1944,12 @@ function createFrontLeg ({
       log('pickerPickIgnored', { username: client.username ?? null, reason: 'not_a_pick' })
       return
     }
-    // #1013: the picker's exit. The client asked to leave, and the lane does what it
-    // asked: the connection ends with a reason of its own, rather than the screen
-    // closing and leaving the connection in a configuration phase with nothing on it.
-    // A quit is not a refusal, so nothing is counted; `pickerQuit` is the record that
-    // says which click ended the client.
+    // #1013, #1046: the picker's exit, at either level. The client asked to leave, and the
+    // lane does what it asked: the connection ends with a reason of its own, rather than
+    // the screen closing and leaving the connection in a configuration phase with nothing
+    // on it. A quit is not a refusal, so nothing is counted; `pickerQuit` is the record
+    // that says which click ended the client. The list's exit and the one a server's own
+    // dialog carries are one id and reach this one arm, so no level leaves by a path of its own.
     if (answer.kind === 'quit') {
       // The record goes through the seam that stamps the connection's identity, as
       // `configurationEnded` does: a quit is about this connection, and a picker client

@@ -4,7 +4,7 @@
 // configuration phase, when no backend is connected. Two levels (#257, #266) and
 // two clicks, and none of it is a socket. The front sends a dialog and reads a
 // click back. The first level names a server, or leaves (#1013). The second names a
-// verb on that server.
+// verb on that server, or leaves (#1046).
 //
 // Where the pick rides. The vanilla answer frame is
 //   Identifier id, lengthPrefixed(optional anonymous NBT) payload
@@ -36,6 +36,10 @@ export const PICK_NAMESPACE = 'monoplayer:pick'
 // namespace per verb (#266) is extended to the level the pick lives at: a quit is told
 // from a pick at the first field, and no server is named, because leaving names none.
 export const PICK_QUIT_ID = 'monoplayer:quit'
+// #1046: one label for one behaviour. Both levels' exits end the connection, so both say
+// "Quit". "Back" would name a navigation — the client stays in the phase and reads the
+// list again — which is a second behaviour with a record of its own, and a "Back" that
+// ended the connection would be a control that lies about what it does.
 const PICK_QUIT_LABEL = 'Quit'
 // #266: the second level's verbs. One namespace per verb, not one namespace with
 // the verb inside it. With the verb in the path (`monoplayer:pick/<slug>/claim`),
@@ -215,15 +219,12 @@ export function pickerOfferedRows (read = null) {
   }
 }
 
-// The dialog as the NBT the show_dialog frame carries. Pure: the caller writes
-// it, so a test can compare the tree without a socket.
-export function pickerDialog ({ rows = [], title = 'Choose a server' } = {}) {
-  // A list of compounds carries each element as the compound's own key map, not
-  // as a { type, value } node: prismarine-nbt's list writer takes the element map
-  // and writes each key. A wrapped element is written as an empty compound and
-  // the wrapper's keys are left on the wire, which the client reads as a dialog
-  // with no buttons.
-  const buttons = pickerRows(rows).map(row => actionButton(pickerLabel(row), row.id))
+// The dialog every level of the picker is, as the NBT the show_dialog frame carries.
+// A level chooses its title and its buttons; the rest is the shape of a configuration
+// dialog, and the exit is here rather than in a level (#1046). One builder, so a third
+// level inherits the way out instead of remembering to add it — the dead end #1013
+// closed one level up was a level that did not.
+function multiActionDialog ({ title, buttons }) {
   return {
     type: 'compound',
     name: '',
@@ -242,15 +243,27 @@ export function pickerDialog ({ rows = [], title = 'Choose a server' } = {}) {
         type: 'list',
         value: { type: 'compound', value: buttons }
       },
-      // #1013: the way out for a client that decides not to claim. `exit_action` is the
-      // same button type as an entry in `actions` (Paper's `MultiActionType.exitAction`
-      // answers an `ActionButton`, whose `action` is optional), so it flattens the way
-      // `actionButton` writes one, and the click it sends names no server. A lane that did
-      // not write this field left such a client with claiming or killing its client as the
-      // only moves.
+      // #1013, #1046: the way out for a client that decides against everything the level
+      // offers. `exit_action` is the same button type as an entry in `actions` (Paper's
+      // `MultiActionType.exitAction` answers an `ActionButton`, whose `action` is
+      // optional), so it flattens the way `actionButton` writes one, and the click it sends
+      // names no server and no verb. A lane that did not write this field left such a client
+      // with a verb it did not want or killing its client as the only moves.
       exit_action: { type: 'compound', value: actionButton(PICK_QUIT_LABEL, PICK_QUIT_ID) }
     }
   }
+}
+
+// The dialog as the NBT the show_dialog frame carries. Pure: the caller writes
+// it, so a test can compare the tree without a socket.
+export function pickerDialog ({ rows = [], title = 'Choose a server' } = {}) {
+  // A list of compounds carries each element as the compound's own key map, not
+  // as a { type, value } node: prismarine-nbt's list writer takes the element map
+  // and writes each key. A wrapped element is written as an empty compound and
+  // the wrapper's keys are left on the wire, which the client reads as a dialog
+  // with no buttons.
+  const buttons = pickerRows(rows).map(row => actionButton(pickerLabel(row), row.id))
+  return multiActionDialog({ title, buttons })
 }
 
 // The packet params for a configuration-state show_dialog. The configuration
@@ -283,17 +296,30 @@ export function readActionId (buffer) {
   }
 }
 
+// #1013, #1046: the way out, read once. Both dialogs carry the exit under one id, so the
+// id alone says the client is leaving, and the one place that compares it is here. `click`
+// asks this before either level's reader, so a click that leaves never reaches a reader
+// that would make a malformed verb of it, and every level — including one added later —
+// leaves by the answer this returns.
+export function readQuitAction (buffer) {
+  const identifier = readActionId(buffer)
+  if (identifier === null || identifier !== PICK_QUIT_ID) return null
+  return { id: identifier, slug: null, quit: true }
+}
+
 // Read the pick out of a serverbound `custom_click_action` frame. Returns null for
 // a frame that is not one, so a caller cannot mistake an unrelated click for a pick.
 //
 // #1013: the picker's exit rides in this answer too, because it is a click on the same
-// dialog. `quit` is the field a caller branches on: a pick names the server in `slug`,
-// and a quit names none. Every answer carries it, so a reader that forgets to look is
-// reading `false` and never an absent fact.
+// dialog. `quit` is the field that says the click leaves: a pick names the server in
+// `slug`, and a quit names none. Every answer carries it, so a reader that forgets to look
+// is reading `false` and never an absent fact. The exit's answer is the one reader's
+// above, so the id is compared once for the whole module.
 export function readPickAction (buffer) {
+  const quit = readQuitAction(buffer)
+  if (quit !== null) return quit
   const identifier = readActionId(buffer)
   if (identifier === null) return null
-  if (identifier === PICK_QUIT_ID) return { id: identifier, slug: null, quit: true }
   if (!identifier.startsWith(PICK_NAMESPACE + '/')) return null
   const slug = identifier.slice(PICK_NAMESPACE.length + 1)
   if (slug.length === 0) return null
@@ -330,21 +356,12 @@ function actionButton (label, id) {
   }
 }
 
-// The chosen server's own dialog: claim, spectate, disconnect. Same shape as the
-// picker's, and its title is the words the picker's button carried for it.
+// The chosen server's own dialog: claim, spectate, disconnect, or leave. The same
+// builder as the picker's, so it carries the same exit (#1046), and its title is the
+// words the picker's button carried for it.
 export function serverDialog ({ server = {} } = {}) {
   const buttons = PICK_VERBS.map(verb => actionButton(VERB_LABELS[verb], verbIdFor(verb, server.name)))
-  return {
-    type: 'compound',
-    name: '',
-    value: {
-      type: { type: 'string', value: PICK_DIALOG_TYPE },
-      title: textComponent(pickerLabel(server)),
-      can_close_with_escape: { type: 'byte', value: 0 },
-      columns: { type: 'int', value: 1 },
-      actions: { type: 'list', value: { type: 'compound', value: buttons } }
-    }
-  }
+  return multiActionDialog({ title: pickerLabel(server), buttons })
 }
 
 export function serverDialogParams (options) {
@@ -356,6 +373,13 @@ export function serverDialogParams (options) {
 // a sentence needs to know whether the verb was unknown, the id was someone else's,
 // or a server was missing. `ok: true` is the only case a caller acts on.
 export function readServerAction (buffer) {
+  // #1046: the exit is a click on this dialog and it is not a verb, so the one reader that
+  // decides it answers it. Read as a verb it was a verb called "quit" with no server, and
+  // this reader said `malformed` of it: "the answer names no server", said of a player who
+  // asked to leave. Its answer names no reason, because a reason is a word the refusal map
+  // is keyed by, and leaving refuses nothing.
+  const quit = readQuitAction(buffer)
+  if (quit !== null) return { ok: false, quit: true, id: quit.id, verb: null, slug: null }
   const id = readActionId(buffer)
   if (id === null) return { ok: false, reason: 'not_a_click', id: null, verb: null, slug: null }
   if (!id.startsWith(VERB_NAMESPACE)) return { ok: false, reason: 'unknown_id', id, verb: null, slug: null }
@@ -378,7 +402,7 @@ export function serverActionProblemText (action) {
   switch (action?.reason) {
     case 'unknown_verb':
       return 'Monoplayer: the answer ' + id + ' names the verb "' + action.verb +
-        '", which this dialog does not offer. It offers claim, spectate and disconnect.'
+        '", which this dialog does not offer. It offers claim, spectate and disconnect, and Quit to leave.'
     case 'unknown_id':
       return 'Monoplayer: the answer ' + id + ' is not a Monoplayer action.'
     case 'malformed':
@@ -623,12 +647,16 @@ export function createPickerBoard ({ claims = null, channels = null } = {}) {
   // with the pick's words and a stale verb with the verb's.
   function click ({ buffer = null, rows = [] } = {}) {
     const offered = pickerRows(rows ?? [])
+    // #1013, #1046: one place decides that a click leaves, and it runs before the verb
+    // split. Both dialogs carry the exit, under one id, so the id alone says the client is
+    // leaving: no level, no server, and no lookup in the offer — the client leaves whatever
+    // list the dialog was drawn from, including one that emptied while it was open. Every
+    // level's click reaches this same answer, so a level added later leaves by this path
+    // and never by a second one of its own.
+    const quitting = readQuitAction(buffer)
+    if (quitting !== null) return { kind: 'quit', level: null, id: quitting.id }
     const pick = readPickAction(buffer)
     if (pick !== null) {
-      // #1013: a quit names no server, so it is not looked up in the offer. It answers the
-      // first level's dialog, so that is the level it carries. The client leaves whatever
-      // list the dialog was drawn from, including one that emptied while the dialog was open.
-      if (pick.quit === true) return { kind: 'quit', level: 'pick', id: pick.id }
       const row = offered.find(candidate => candidate.slug === pick.slug) ?? null
       if (row === null) return refusal({ id: pick.id, slug: pick.slug, reason: 'unknown_server', level: 'pick' })
       return { kind: 'pick', level: 'pick', id: pick.id, slug: pick.slug, row }
