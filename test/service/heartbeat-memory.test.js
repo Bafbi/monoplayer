@@ -69,6 +69,7 @@ test('#1119 the heartbeat record carries the sample under memory, read at the ti
 // table. The other direction is not asserted, because the table documents groups by a
 // projection the record does not carry: `sizes.{…}` is one row for eight keys, and
 // `backendFrames.names.*` names a map whose entries are counted, not written.
+
 // The structural half of the multiplier question, and the reason it cannot be one.
 //
 // The ticket's first candidate for the OOM is a per-channel copy: "each spectator channel
@@ -78,9 +79,9 @@ test('#1119 the heartbeat record carries the sample under memory, read at the ti
 // its frames' headers and nothing of their bytes. Four channels sharing one snapshot
 // therefore cannot hold four copies of the terrain, whatever else they do.
 //
-// A replay that copied its buffers would make the candidate true and every one of the
-// numbers in `.scratch/lane-heap-curve/replay.mjs` wrong at once. So it is asserted here,
-// on the real builder, and not left to the measurement a reader has to re-run.
+// A replay that copied its buffers would make the candidate true and every number
+// `tools/heap-curve.mjs replay` prints wrong at once. So it is asserted here, on the real
+// builder, and not left to a measurement a reader has to re-run.
 test('#1119 a replayed frame carries the cache\'s buffer, so N channels share one copy', () => {
   const cache = createStateCache()
   cache.push('play', 'login', Buffer.alloc(1, 1), { entityId: 42, viewDistance: 10 })
@@ -108,7 +109,8 @@ test('#1119 a replayed frame carries the cache\'s buffer, so N channels share on
 // The source settles it: the size check is the third branch of `check`, above the
 // deserializer, so a frame that is refused was never parsed and no decode is paid for it.
 // A case that only measured the heap could not say why, and this is the why. What the frame
-// DOES cost is the cache's, one entry per frame, and `bigframe.mjs` measures that.
+// DOES cost is the cache's, one entry per frame, and `tools/heap-curve.mjs pack` measures
+// that.
 //
 // Proved by running it, and not by reading it: the buffer below is not a packet at all, so
 // a checker that parsed before it measured would answer `parse_error`. It answers
