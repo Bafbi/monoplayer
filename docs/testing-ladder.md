@@ -854,7 +854,7 @@ first dial and its target warms in five seconds.
   lane never dials, and the row whose dial O56's claim had refused.
 
   What it cannot prove: that two clients are delivered at once, one per body,
-  each reading its own body's cache. That is a session per body, #261: the two
+  each reading its own body's cache. That is a session per body, #1048: the two
   bodies here are held at the leg, not delivered. O60 delivers a driver and a
   spectator of one body, which is the delivery half. It also cannot prove two
   sessions of one account on one server. A server kicks the session it already has,

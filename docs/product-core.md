@@ -138,8 +138,8 @@ server's body. A failed move puts the snapshot back in the body the move started
 on, and releases the target body's cache with the target's session.
 
 What still serves one body at a time is the session, not the cache: a session
-holds one backend connection. A leg per body is #261, and a channel that
-delivers a body to a client is #269. So a claim on a second server is refused with
+holds one backend connection, and one lane serves one body until a body gets a leg
+of its own (#1048). So a claim on a second server is refused with
 `one_body` while the lane is serving one, and the sentence names the server that holds
 it, because that is the row whose Disconnect frees the lane (#1015). What it frees is
 the body the session holds: an ended body is free at once, and a transfer that took the
@@ -500,9 +500,8 @@ unclaimed, which is a body a client may watch.
   Each body owns its state cache (#260), so the frames the dial brings land in that
   body's cache and no other's. One body is still served at a time, because the
   session holds one backend connection: a claim on a different body is refused
-  until a body gets a leg of its own (#261) and a channel to be delivered through
-  (#269). The same body may be dialled again after its session faults, because that
-  is one body and one cache.
+  until a body gets a leg of its own (#1048). The same body may be dialled again
+  after its session faults, because that is one body and one cache.
 - **A body that does not let the client in gives the picker back (#258, #1015).** A
   refused dial, a body that never warms, and a row whose name is not an address all
   end the same way: the client reads the list again. The title names which fact
