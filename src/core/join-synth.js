@@ -11,6 +11,9 @@
 //      inventories, latest, generic), except that a generic frame carrying a
 //      body's state replays with the entity state in capture order
 //      (`ENTITY_GENERIC_FRAMES`, `replayFrames`)
+//   5. the held `player_info` adds, in front of the first body the replay carries:
+//      a client skips a player's spawn until it holds that player's entry, so the
+//      pair travels together or neither does (`PLAYER_ENTRY_SECTION`, #1030)
 //
 // A `chunk_batch_start` that no later `chunk_batch_finished` closes is withheld,
 // wherever a section put it (#1096): the start is the client's loading screen, the
@@ -21,7 +24,9 @@
 // policy marks not replayable — per-leg mechanics, live-only chat, and blocked
 // connection control (transfer, cookies, dialogs, kick). A replayed transfer
 // would tell a later client to leave the proxy, and a replayed chat frame
-// breaks the per-connection message index.
+// breaks the per-connection message index. `player_info` is on that list since
+// #1027, and its one exception is the `players` section below: the entry a body's
+// spawn depends on, held outside the cache and replayed by this module.
 //
 // Purity: in = snapshot + pose, out = ordered frames. Buffers pass through.
 
@@ -68,6 +73,42 @@ export const VIEW_RADIUS_FRAME = 'update_view_distance'
 // The pair that opens and closes a chunk batch (#1096).
 const BATCH_START_FRAME = 'chunk_batch_start'
 const BATCH_FINISHED_FRAME = 'chunk_batch_finished'
+
+// #1030: the section a replay reads the held `player_info` adds from, and the frames that
+// tell a client a body exists.
+//
+// The section is not one of the cache's domains and not one of `REPLAY_SECTIONS`: the
+// clientbound policy marks the frame not replayable (#1027), and the holder outside the cache
+// (pending-player-info.js) supplies it. Its position is not a section's either — an add
+// belongs in front of the body it is the condition of, wherever that body landed.
+//
+// `add_entity` is the pre-rename spelling of `spawn_entity` and is what the older fakes and
+// fixtures send. Two readers count a body from this set — the placement below and
+// replay-summary's `entities.replayed` — and either would report a body as one with no spawn,
+// or leave it without its add, if it knew only the newer spelling (#218).
+export const PLAYER_ENTRY_SECTION = 'players'
+export const SPAWN_FRAMES = new Set(['spawn_entity', 'add_entity'])
+
+// A uuid as a comparison key. A decoded frame, a holder's own read, and a snapshot a test
+// builds spell the same player with and without hyphens and in either case, and none of
+// those is a different player.
+function playerKey (value) {
+  return typeof value === 'string' && value !== '' ? value.replace(/-/g, '').toLowerCase() : null
+}
+
+// The player uuids one `player_info` frame names, in the order it names them, as comparison
+// keys. The holder that keeps the frame (pending-player-info.js) and the replay that places
+// it both need this, and neither may spell it twice: a frame lists several players, and the
+// uuid is the only field every action of the family carries.
+export function playerUuids (data) {
+  const entries = Array.isArray(data?.data) ? data.data : []
+  const keys = []
+  for (const entry of entries) {
+    const key = playerKey(entry?.uuid)
+    if (key !== null && !keys.includes(key)) keys.push(key)
+  }
+  return keys
+}
 
 // The frames a chunk's terrain or light arrives with, in the order the client reads
 // them. The declaration goes in front of the first one.
@@ -117,6 +158,54 @@ function withholdUnclosedBatchStarts (frames) {
     kept.push(frame)
   }
   return kept.reverse()
+}
+
+// #1030: the adds, in front of the first body they are the condition of.
+//
+// A vanilla client refuses a `spawn_entity` whose entity is a player until it holds that
+// player's `player_info` entry, and skips the entity — "Server attempted to add player
+// prior to sending player info". The entry cannot replay from the cache (#1027), so it
+// arrives on `PLAYER_ENTRY_SECTION` from the holder that kept it.
+//
+// The set is chosen by uuid and never by the entity type. `type` is protocol data that
+// moves between the two versions this tree speaks (see `PLAYER_ENTITY_TYPES` in
+// virtual-players.js, which takes it as an input for that reason), and a holder only ever
+// holds player uuids, so a spawn that names one is a player's spawn and a spawn that names
+// none needs no entry.
+//
+// The selection is per frame, and a frame is replayed whole. A backend usually states its
+// whole tab list in one add, so a frame that names one player with a body in this replay
+// announces every player it names, bodies or not. That is what a vanilla client's tab list
+// is: the server's player list, beside the bodies in tracking range, which are the entity
+// domain's. The alternative — a frame split to match the bodies — would author a frame, and
+// this tree relays the backend's bytes.
+//
+// A frame that names no player with a body in this replay is not sent, because it announces
+// nobody the client can see.
+function placePlayerEntries (frames, held) {
+  if (!Array.isArray(held) || held.length === 0) return frames
+  const spawned = new Set()
+  for (const frame of frames) {
+    const key = spawnKey(frame)
+    if (key !== null) spawned.add(key)
+  }
+  const selected = held
+    .map(entry => ({ entry, keys: playerUuids(entry?.data) }))
+    .filter(candidate => candidate.keys.some(key => spawned.has(key)))
+  if (selected.length === 0) return frames
+  const needed = new Set(selected.flatMap(candidate => candidate.keys))
+  const at = frames.findIndex(frame => needed.has(spawnKey(frame)))
+  if (at === -1) return frames
+  const entries = selected.map(candidate => candidate.entry)
+  return [...frames.slice(0, at), ...entries, ...frames.slice(at)]
+}
+
+// The player uuid a spawn frame names, as a comparison key, or null for a frame that is not a
+// spawn. A non-player body's uuid is never one the holder holds, so nothing here reads the
+// entity type.
+function spawnKey (frame) {
+  if (!SPAWN_FRAMES.has(frame?.name)) return null
+  return playerKey(frame?.data?.objectUUID ?? frame?.data?.uuid)
 }
 
 // Move the square's two statements in front of the first chunk frame. The newest of
@@ -221,7 +310,10 @@ export function replayFrames (snapshot, { includeConfig = true } = {}) {
     }
     frames.push(...(snapshot[section] ?? []))
   }
-  return declareViewSquare(withholdUnclosedBatchStarts(frames))
+  return placePlayerEntries(
+    declareViewSquare(withholdUnclosedBatchStarts(frames)),
+    snapshot[PLAYER_ENTRY_SECTION] ?? []
+  )
 }
 
 // Two lists, each already in capture order, merged into one. A frame without a
@@ -285,12 +377,21 @@ export function synthAttach ({
     })
   }
 
+  // #1030: the one frame the policy marks not replayable and a replay still carries. The
+  // exemption is the section and not the name, so a `player_info` frame a cached domain
+  // holds is still dropped (#1027): the holder outside the cache is the only thing that says
+  // a client needs one, and it says it by putting the frame on its own section. Membership is
+  // by identity, so the section has to carry the holder's own entries and not copies of them.
+  const heldPlayers = new Set(
+    Array.isArray(snapshot[PLAYER_ENTRY_SECTION]) ? snapshot[PLAYER_ENTRY_SECTION] : []
+  )
+
   // When omitConfiguration is set the configuration replay prefix is left
   // out entirely: the live front leg already replays the cached configuration
   // frames during its own configuration phase, so the play-state attach must
   // not replay them a second time. Default keeps B1 fake-test behavior.
   for (const frame of replayFrames(snapshot, { includeConfig })) {
-    if (LEG_OWNED.has(frame.name)) {
+    if (LEG_OWNED.has(frame.name) && !heldPlayers.has(frame)) {
       counts.skipped++ // belt-and-suspenders: the cache should have dropped it
       continue
     }

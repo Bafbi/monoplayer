@@ -18,6 +18,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
+import { createPendingPlayerInfo } from '../../src/core/pending-player-info.js'
 import { makeCore, warmACore } from '../support/harness.js'
 
 const PLAYER = '0d8ea4d6-0b44-472b-b0d3-bb3db38c2a44'
@@ -35,7 +36,10 @@ function warmCore () {
 
 test('#683 the attach event carries the replay\'s own cut, in one shape', () => {
   const { rig, events } = warmCore()
-  const cut = rig.core.cache.snapshot()
+  // #1030: the replay is built from the cache's snapshot plus the player entries held outside
+  // it, and this rig's backend lists no players. The holder is the one thing that builds that
+  // pair, so the expectation is built the same way rather than by hand.
+  const cut = createPendingPlayerInfo().forReplay(rig.core.cache.snapshot())
   const pose = { ...rig.core.session.currentPose }
 
   const outcome = rig.core.attachPlayer({ name: 'Bafbi', uuid: PLAYER })
@@ -66,7 +70,8 @@ test('#683 the cut is the value the replay used, and a later frame does not rewr
   // The rings are bounded FIFOs and the replay is one turn, so a lane that
   // re-read the cache later would compare a state the client never received.
   // The event was written from the replay's own copy, so this cannot move it.
-  const before = rig.core.cache.snapshot()
+  // #1030: the same two halves as above, taken after the replay.
+  const before = createPendingPlayerInfo().forReplay(rig.core.cache.snapshot())
   rig.backendLeg.deliver({ state: 'play', name: 'map_chunk', data: { x: 1, z: 1 } })
   assert.deepEqual(event.snapshot, before, 'a frame after the replay leaves the published cut alone')
   assert.deepEqual(event.frames, outcome.frames, 'and so do the frames it wrote')

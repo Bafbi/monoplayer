@@ -136,12 +136,15 @@ export const PLAY_LIVE_ONLY = new Set([
   // that follows, so the puppet itself does not render.
   //
   // player_info still crosses live, so the tab list moves while a client is
-  // attached, and it is the driver's own tab list among others. The record per id
-  // that a faithful replay needs is not worth the state. One frame lists several
-  // players, and a replay replays bytes rather than rebuilding frames. The entry
-  // a spectator actually needs for the body is the one the proxy writes per
-  // attach (#614, #618), and the backend's own textures property is what makes
-  // that frame writable at all (docs/transparency.md).
+  // attached, and it is the driver's own tab list among others. The cache does
+  // not keep it: one frame lists several players, so a domain keyed by uuid
+  // would have to split a frame, and this tree relays bytes rather than
+  // rebuilding frames. The ADD a body's spawn depends on is held outside the
+  // cache instead and replayed in front of that body (#1030,
+  // src/core/pending-player-info.js). The puppet's own entry is still the frame
+  // the proxy writes per attach (#614, #618), and the backend's own textures
+  // property is what makes that frame writable at all
+  // (docs/transparency.md).
   //
   // tracked_waypoint does not cross at all: PLAY_BLOCK has the reason. The family
   // and its disposition per name are declared in src/core/state-cache.js
