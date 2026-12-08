@@ -10,7 +10,7 @@ import { CLAIM_REFUSAL, createClaims } from '../../src/core/claims.js'
 import { pickSlug } from '../../src/core/picker.js'
 import { CLAIM_WARM_GRACE_MS, CLAIM_WARM_TIMEOUT_MS, createMonoplayer, loadConfig } from '../../src/service/monoplayer.js'
 import { createFakeBackendLeg, createFakeFrontLeg } from '../../src/legs/fake-legs.js'
-import { fakeClock, landABody, makeCore, warmABody } from '../support/harness.js'
+import { fakeClock, followATransfer, landABody, makeCore, theBackendSendsItsJoin } from '../support/harness.js'
 
 // The body a claim names, and the address its row carried. The address is a server
 // the lane's configured backend is not, so "the claimed body's cache" and "the
@@ -51,24 +51,11 @@ function makeStrictRig ({ logLines = null } = {}) {
   return { clock, backendLeg, frontLeg, core, events }
 }
 
-// #1076: a case that names a mechanism must perform it, and the follow here is the service's. The
-// helper that would do it belongs in test/support/harness.js, which is outside this ticket's
-// fence, so this is that helper for this file and it says what it stands in for: the transfer
-// frame, the socket's close, the reconnect the core schedules, and the dial the orchestrator makes
-// on reconnect_due (src/service/start-live.js, onReconnectDue). It answers with the follow event.
-async function followATransfer (rig, target) {
-  const before = rig.events.length
-  rig.backendLeg.deliver({ state: 'play', name: 'transfer', buffer: Buffer.from('transfer'), data: target })
-  // The move ended the leg, and the socket's close is what takes the claim's dial record with it
-  // (src/service/monoplayer.js, backendEnd). The fake's end reports no event, so this says it.
-  rig.backendLeg.deliverEnd({ reason: 'backend_transfer' })
-  rig.clock.tick(1000)
-  const followed = rig.events[before] ?? null
-  rig.backendLeg.setTarget(target)
-  await rig.backendLeg.connect()
-  warmABody(rig.backendLeg)
-  return followed
-}
+// #1076: the drive this file used to carry is in the rig (test/support/harness.js,
+// `followATransfer`), so a case here reaches the post-transfer state through the mechanism
+// instead of performing it. It delivers the transfer frame, the socket's close, the reconnect the
+// core schedules, and the dial the composition root makes, and it refuses a target the core does
+// not announce. #1085's cases below use it the same way.
 test('#258 a lane without the picker never lands a claim', async () => {
   const { core } = makeCore()
   const outcome = await core.connectClaimedBody(CLAIMED_BODY)
@@ -102,7 +89,7 @@ test('#258 the claim dials the body it names, and another body after it is refus
   assert.equal(backendLeg.dialledTargets()[0].transfer, false)
   assert.equal(backendLeg.dialledTargets()[0].keepCookies, false)
 
-  warmABody(backendLeg)
+  theBackendSendsItsJoin(backendLeg)
   // The wait polls: one tick is what re-reads the cache it is waiting on.
   clock.tick(50)
   const outcome = await dial
@@ -148,7 +135,7 @@ test('#258 a body that ended before it warmed does not hold the next claim', asy
   // nothing for it to contend with.
   const live = core.connectClaimedBody(CLAIMED_BODY)
   await Promise.resolve()
-  warmABody(backendLeg)
+  theBackendSendsItsJoin(backendLeg)
   clock.tick(50)
   const landed = await live
   assert.equal(landed.connected, true)
@@ -159,7 +146,7 @@ test('#258 the same body may be redialled after its session faulted, and another
   const { core, backendLeg, frontLeg, clock } = makeCore({ config: { picker: true } })
   const first = core.connectClaimedBody(CLAIMED_BODY)
   await Promise.resolve()
-  warmABody(backendLeg)
+  theBackendSendsItsJoin(backendLeg)
   clock.tick(50)
   assert.equal((await first).connected, true)
   const bodyCache = core.cache
@@ -181,7 +168,7 @@ test('#258 the same body may be redialled after its session faulted, and another
 
   const again = core.connectClaimedBody(CLAIMED_BODY)
   await Promise.resolve()
-  warmABody(backendLeg)
+  theBackendSendsItsJoin(backendLeg)
   clock.tick(50)
   assert.equal((await again).connected, true)
   assert.equal(core.metrics.claimDials, 2)
@@ -207,7 +194,7 @@ test('#258 a second claim on a body still dialling waits for that dial, not a ne
   const second = core.connectClaimedBody(CLAIMED_BODY)
   await Promise.resolve()
   assert.equal(backendLeg.dialledTargets().length, 1, 'one dial, not two')
-  warmABody(backendLeg)
+  theBackendSendsItsJoin(backendLeg)
   clock.tick(50)
   const [a, b] = await Promise.all([first, second])
   assert.equal(a.connected, true)
@@ -231,7 +218,7 @@ test('#1015 a body a player ended on request does not hold the next claim', asyn
   const other = { body: 'funblocks.fr_25565', target: { host: '127.0.0.1', port: 25567 } }
   const next = core.connectClaimedBody(other)
   await Promise.resolve()
-  warmABody(backendLeg)
+  theBackendSendsItsJoin(backendLeg)
   clock.tick(50)
   const landed = await next
   assert.equal(landed.connected, true, 'a body the session let go of refuses nothing')
@@ -302,7 +289,7 @@ test('#1063 a claim after a followed transfer takes the body nobody claims', asy
   assert.equal(takeover.body, NEXT.body, 'and the body the claim asked for')
   assert.equal(takeover.givenUp, CLAIMED_BODY.body, 'the body it gave up is the one the transfer moved')
   assert.equal(rig.core.session.state, 'boot')
-  warmABody(rig.backendLeg)
+  theBackendSendsItsJoin(rig.backendLeg)
   rig.clock.tick(50)
   const landed = await next
   assert.equal(landed.connected, true, 'a body nobody claims refuses nothing')
@@ -416,7 +403,7 @@ test('#1063 a move names the body it lands on when no claim had named it', async
   rig.frontLeg.claim(CLAIMED_SERVER, { name: 'Bafbi' })
   const dial = rig.core.connectClaimedBody(BODY)
   await Promise.resolve()
-  warmABody(rig.backendLeg, { marker: false })
+  theBackendSendsItsJoin(rig.backendLeg, { marker: false })
   rig.clock.tick(CLAIM_WARM_TIMEOUT_MS)
   const timedOut = await dial
   assert.equal(timedOut.connected, false)
@@ -492,7 +479,7 @@ test('#258 a claim that timed out waiting for its body waits again instead of di
   await Promise.resolve()
   // The body logs in and caches its configuration, and never sends the warm
   // marker: a connected body no client can be released on yet.
-  warmABody(backendLeg, { marker: false })
+  theBackendSendsItsJoin(backendLeg, { marker: false })
   clock.tick(30_000)
   const timedOut = await first
   assert.equal(timedOut.connected, false)
@@ -520,7 +507,7 @@ test('#258 a body with no cached configuration is not ready for a client, howeve
   await Promise.resolve()
   // Warm and logged in, but nothing to configure the client with: a client
   // released on this cache would land in a world it has no registries for.
-  warmABody(backendLeg, { config: [] })
+  theBackendSendsItsJoin(backendLeg, { config: [] })
   let settled = null
   dial.then(outcome => { settled = outcome })
   for (let i = 0; i < 5; i += 1) await Promise.resolve()
@@ -542,7 +529,7 @@ test('a claim lands on a body whose backend never sends the batch marker', async
   const { core, backendLeg, clock } = makeCore({ config: { picker: true } })
   const dial = core.connectClaimedBody(CLAIMED_BODY)
   await Promise.resolve()
-  warmABody(backendLeg, { marker: false })
+  theBackendSendsItsJoin(backendLeg, { marker: false })
   // One chunk, which is what a real Paper does send: the fallback releases a
   // client into terrain, never into an empty world.
   backendLeg.deliver({ state: 'play', name: 'map_chunk', buffer: Buffer.from('chunk'), data: { x: 0, z: 0 } })
@@ -564,7 +551,7 @@ test('#399 a claim refuses a body whose only chunk was unloaded, and lands on on
   const unloaded = makeCore({ config: { picker: true } })
   const dial = unloaded.core.connectClaimedBody(CLAIMED_BODY)
   await Promise.resolve()
-  warmABody(unloaded.backendLeg, { marker: false, chunks: [{ x: 0, z: 0 }, { x: 0, z: 0, unload: true }] })
+  theBackendSendsItsJoin(unloaded.backendLeg, { marker: false, chunks: [{ x: 0, z: 0 }, { x: 0, z: 0, unload: true }] })
   assert.equal(unloaded.core.cache.stats().chunkFrames, 1, 'one chunk frame did arrive')
   unloaded.clock.tick(CLAIM_WARM_TIMEOUT_MS)
   const refused = await dial
@@ -577,7 +564,7 @@ test('#399 a claim refuses a body whose only chunk was unloaded, and lands on on
   const kept = makeCore({ config: { picker: true } })
   const landing = kept.core.connectClaimedBody(CLAIMED_BODY)
   await Promise.resolve()
-  warmABody(kept.backendLeg, {
+  theBackendSendsItsJoin(kept.backendLeg, {
     marker: false,
     chunks: [{ x: 0, z: 0 }, { x: 1, z: 0 }, { x: 0, z: 0, unload: true }]
   })
@@ -594,7 +581,7 @@ test('a claim still refuses a body that cached no chunk at all', async () => {
   await Promise.resolve()
   // The configuration and the play login, and no terrain: a client released here
   // would land in an empty world and fall.
-  warmABody(backendLeg, { marker: false })
+  theBackendSendsItsJoin(backendLeg, { marker: false })
   clock.tick(CLAIM_WARM_TIMEOUT_MS)
   const outcome = await dial
   assert.equal(outcome.connected, false)
@@ -614,7 +601,7 @@ test('#597 a claim on a served body reads as one snapshot', async () => {
   const body = CLAIMED_SERVER
   const dial = core.connectClaimedBody({ body, target: CLAIMED_BODY.target })
   await Promise.resolve()
-  warmABody(backendLeg)
+  theBackendSendsItsJoin(backendLeg)
   clock.tick(50)
   assert.equal((await dial).connected, true)
   // The claim, recorded where a player answers the body's own dialog.

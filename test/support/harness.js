@@ -13,6 +13,13 @@
 // (`deliverPlayerInfo`). A test that needs a stream nobody shares still writes it
 // itself; `test/core/cache-equivalence.test.js` pins its own prefix on purpose.
 //
+// The drives a service case reaches a state through, rather than building the state
+// itself (#1076), are beside them: `followATransfer` for a followed move,
+// `theBackendSendsItsJoin` for a body that answers, and
+// `theCompositionRootPointsTheLeg` for a dial the composition root makes. A service
+// case that calls `warmABody` or `backendLeg.setTarget` directly is standing in
+// for the service, and test/tooling/service-mechanism-calls.test.js refuses it.
+//
 // Two `fakeClock` names stay local: `test/driver/parity.test.js` and
 // `test/driver/skin.test.js` call a step counter by that name, which is not this
 // clock. Everything else that built a core on the fake legs calls makeCore here,
@@ -21,6 +28,8 @@
 import assert from 'node:assert/strict'
 
 import { createMonoplayer, loadConfig } from '../../src/service/monoplayer.js'
+import { dialIntent } from '../../src/service/control.js'
+import { pickSlug } from '../../src/core/picker.js'
 import { createFakeBackendLeg, createFakeFrontLeg } from '../../src/legs/fake-legs.js'
 import { WARM_MARKER } from '../../src/core/state-cache.js'
 
@@ -162,6 +171,102 @@ export async function landABody (rig, claimed, body = LANDED_BODY) {
   const landed = await dial
   assert.equal(landed.connected, true, 'the fixture body lands')
   return landed
+}
+
+// #1076: the backend itself, sending the frames that leave a body warm. A service case puts a
+// body in that state through this and not through `warmABody` directly. The frames are the
+// server's to send, and a case that delivers them bare reads as standing in for nothing. The
+// name says who sends, so the substitution is written down at the call.
+// test/tooling/service-mechanism-calls.test.js refuses the bare fixture call.
+//
+// The leg, where `theCompositionRootPointsTheLeg` below takes the rig. A case that holds one
+// body's leg and no session is the common shape here. The argument is the one `warmABody`
+// takes, so moving a case behind the wrapper is a rename and nothing else.
+export function theBackendSendsItsJoin (backendLeg, body) {
+  warmABody(backendLeg, body)
+}
+
+// #1076: the composition root pointing the leg at the server the next dial goes to. That is
+// `backend.setTarget` in src/service/start-live.js, from `createReconnectHandler`. A service
+// case that needs a leg on a server the core did not name calls this, so a reader sees that the
+// dial is the service's.
+//
+// The intent is the caller's, and it has no default: a dial that follows a move asks the target
+// for the transfer handshake, and a dial that does not is a fresh login. A case that omits it
+// would be answered a login the moved server refuses, which is the shape this wrapper exists to
+// keep visible. `dialIntent` in src/service/control.js decides the pair from the address.
+//
+// The target a followed move re-points to is the one the core named. That is why the drive for
+// a move is `followATransfer` and not this.
+export function theCompositionRootPointsTheLeg (rig, target, { transfer } = {}) {
+  assert.equal(typeof transfer, 'boolean',
+    'the intent is the dial\'s: say whether it follows a move, because the handshake differs')
+  rig.backendLeg.setTarget(target, dialIntent({ transfer, target, base: rig.core.config.backend }))
+}
+
+// #1076: a followed transfer, driven the way the service drives one. The frame is the
+// backend's, the decision is the core's, the join is the target's, and the re-point and the dial
+// stand in for the composition root's handler. A case reaches the post-transfer state through
+// this, and so reaches the state the lane reaches. The target it re-points to is the one the
+// core named in `reconnect_due`, and the assertion below says so. A case that points the leg
+// itself can build a move the core never decided. That is the bug this drive exists for.
+//
+// It enters where the composition root acts, and not where the handler begins. The handler is
+// `createReconnectHandler` in src/service/start-live.js, and a case run through this drive does
+// not run three of its steps: `core.session.backendConnecting({ initial: false })`,
+// `follow.onDue({ target })`, and `settleWarm`, which waits on the cache with the lane's
+// force-warm fallback. A drive that abbreviated the settlement would settle a target the lane
+// would refuse, so this one stops at the warm the join makes. A case about a suppressed target
+// or about the settlement is a case about readiness and not about a move.
+//
+// `body` is `warmABody`'s options, for a target whose join the case reads a field of.
+export async function followATransfer (rig, target, body) {
+  const followed = rig.core.metrics.transfersFollowed
+  const announcedBefore = rig.events.length
+  const moved = { host: target.host, port: target.port }
+  rig.backendLeg.deliver({
+    state: 'play',
+    name: 'transfer',
+    buffer: Buffer.from('transfer'),
+    data: moved
+  })
+  assert.equal(rig.core.metrics.transfersFollowed, followed + 1,
+    'the core did not follow the transfer this case delivered, so it decided nothing to drive')
+
+  // The move ends the leg, and a real socket then reports its close. The fake's `end()` reports
+  // nothing, so the drive says it, and the core takes its claim dial record with it (#1085).
+  rig.backendLeg.deliverEnd({ reason: 'backend_transfer' })
+
+  // The reconnect is the move: the timer the fault armed is what carries the target out to the
+  // adapter. A move on a body somebody claims arms that retry, and the core announces the target
+  // on it. A move on a body nobody claims arms none (#261): the session goes down and this lane
+  // dials nothing of its own. The drive points the leg either way, because a transfer leaves its
+  // target as the address the body comes back on, and a case that reads the down state says so at
+  // its own call.
+  rig.clock.tick(rig.core.config.reconnect.delayMs)
+  const announcedSince = rig.events.length - announcedBefore
+  assert.ok(announcedSince === 0 || announcedSince === 1,
+    'a move arms one retry or none, so a case that left another retry armed is not the state this drive builds')
+  const announced = announcedSince === 1 ? rig.events.at(-1) : null
+  if (announced !== null) {
+    assert.deepEqual(announced.target, moved, 'the reconnect the core armed names the server the move went to')
+  }
+  const dialled = announced === null ? moved : announced.target
+
+  theCompositionRootPointsTheLeg(rig, dialled, { transfer: true })
+  await rig.backendLeg.connect()
+  assert.deepEqual(rig.backendLeg.target, dialled,
+    'the leg is pointed at the server the core named, and not at one the case chose')
+
+  theBackendSendsItsJoin(rig.backendLeg, body)
+  // The body, not just the warmth: a leg nobody re-pointed warms the body the lane left, and
+  // every other assertion here passes on that (#1076).
+  assert.equal(rig.core.cache, rig.core.bodies.get(pickSlug(moved.host + ':' + moved.port)),
+    'the join landed in the moved body\'s cache, and not in the body the lane left')
+  assert.equal(rig.core.cache.warm, true, 'the target\'s join warmed the body the lane moved to')
+  assert.equal(rig.core.session.state, 'warm', 'and the session is on that body')
+  // The follow event, for a case that reads the target the lane dials off it.
+  return announced
 }
 
 // The skin the backend sends for the puppet. Every case that reads a skin frame

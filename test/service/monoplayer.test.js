@@ -6,7 +6,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { SENTINEL, redact } from '../../src/observability/redact.js'
 import { pickSlug } from '../../src/core/picker.js'
-import { makeCore, warmACore } from '../support/harness.js'
+import { makeCore, theCompositionRootPointsTheLeg, warmACore } from '../support/harness.js'
 
 const PLAYER = '0d8ea4d6-0b44-472b-b0d3-bb3db38c2a44'
 const OTHER = '3f7f2c60-5fd1-4b3c-94b7-000000000042'
@@ -58,7 +58,7 @@ test("#260 the first frame of a session binds the body the leg was pointed at", 
   // The orchestrator points the leg at a target of its own: the backend the
   // deployment configures, dialled on a detached reconnect. No move field names it,
   // so the leg's target is the only record of the dial.
-  rig.backendLeg.setTarget({ host: '127.0.0.1', port: 25599 })
+  theCompositionRootPointsTheLeg(rig, { host: '127.0.0.1', port: 25599 }, { transfer: false })
   rig.backendLeg.deliver({ state: 'configuration', name: 'registry_data', data: {} })
 
   assert.equal(rig.core.cache, rig.core.bodies.cacheFor(dialled), 'the frame is cached under the server it came from')
