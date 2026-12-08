@@ -28,6 +28,7 @@ import { sameName, sameUuid } from '../custody/util.js'
 import { createLiveBackendLeg } from '../legs/live-backend.js'
 import { createLiveFrontLeg } from '../legs/live-front.js'
 import { forceWarm, waitForReady } from '../service/readiness.js'
+import { recordAttachCut } from '../core/attach-cut.js'
 import { createWireChecker } from '../core/wire-check.js'
 import { createBot } from './bot.js'
 import { PARITY_FRAME_NAMES, attachParity, parityReplayNames } from './state-parity.js'
@@ -155,19 +156,6 @@ function record (id, name, status, info = null) {
     ok: status === 'pass' ? true : status === 'fail' ? false : null,
     detail: info
   }
-}
-
-// #934: the cut N13 compares belongs to the first join. N10's reattach publishes a
-// second event, and the frames that replay wrote are not the ones the first client
-// decoded, so the first wins and a later attach never replaces it. The rule is a
-// function because no case can reach runOnline()'s body: test/ladder/online.test.js
-// drives two attach events through this one.
-export function recordAttachCut (core) {
-  let cut = null
-  core.on('attach', event => {
-    if (cut === null) cut = event
-  })
-  return () => cut
 }
 
 // Trim the captured-versus-replayed name comparison for the run report. A
@@ -649,8 +637,9 @@ export async function runOnline (argv = process.argv.slice(2)) {
     // neither side of that cut. What the leg is sent for a real backend is N14's
     // subject, read off the leg's own write above.
     core.start()
-    // N13 checks the first replay this lane wrote, and recordAttachCut is what holds
-    // that to the first attach (#934).
+    // N13 checks the first replay this lane wrote, and recordAttachCut (the rule's one home,
+    // src/core/attach-cut.js) is what holds that to the first attach (#934). O27 and O28 read
+    // the same rule on the offline rung (#954), which is why neither rung owns it (#994).
     const attachCutOf = recordAttachCut(core)
 
     // --- run: backend connect, readiness, front listen ---

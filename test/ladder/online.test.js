@@ -20,10 +20,10 @@ import {
   RUNG_CLIENT_SETTINGS,
   buildOnlineBotOptions,
   evaluateOnlineAssertions,
-  recordAttachCut,
   resolveOnlineAccounts,
   summarizeAssertions
 } from '../../src/ladder/online.js'
+import { recordAttachCut } from '../../src/core/attach-cut.js'
 
 const PUPPET_UUID = '73e0e19b-d4e4-4cc1-a553-a3952f0c1aed'
 const ATTACH_UUID = '6eb73524-ff88-4a62-a8d0-c63905e7afba'
