@@ -129,22 +129,6 @@ re-run, rather than a figure to trust.
   chat session, and [#22](https://github.com/Bafbi/monoplayer/issues/22) owns the
   kept-connection transfer path, which this row does not measure.
 
-## 2026-12-08 — the lane's memory across a transfer
-
-- **Command:** `node --expose-gc tools/heap-curve.mjs <verb> <count>`, where the
-  verbs are `transfer`, `channels`, `replay`, `pack` and `wirecheck`, from the
-  commit that added the tool (#1119).
-- **Proved:** the heap across a transfer returns to its baseline instead of ratcheting,
-  so the death at 505-517 MB was neither a per-transfer leak nor a per-channel copy of the
-  replay. A replayed frame carries the cache's buffer, so a channel cannot hold a copy of
-  the terrain. What the run did find is the other half of the same question: a resource
-  pack is held verbatim, one entry per uuid, with no bound on how many, and only a
-  `clear()` frees it, which a followed transfer skips (#1095). That reading is in
-  `external` and not in `heapUsed`, which is why a heap curve alone would have missed it.
-- **Ticket:** [#1119](https://github.com/Bafbi/monoplayer/issues/1119), and
-  [#1121](https://github.com/Bafbi/monoplayer/issues/1121) for the front leg's connection
-  registry, which the same measurement found.
-
 ## 2026-11-10 — the puppet's skin, kept whole
 
 Not folded into this page. [skin-verdict.md](skin-verdict.md) stays whole because
@@ -161,3 +145,22 @@ make it redundant.
   too. With no injection the human's own body rendered a vanilla default skin
   rather than their account's.
 - **Ticket:** [#1068](https://github.com/Bafbi/monoplayer/issues/1068).
+
+## 2026-12-08 — the lane's memory across a transfer
+
+- **Command:** `mise run heap -- <verb> <count>`, where the verbs are `transfer`,
+  `watchers`, `channels`, `replay`, `pack` and `wirecheck`, from the commit that
+  added the task (#1119). `transfer` and `watchers` are the pair the ticket asked
+  for, one client against three.
+- **Proved:** on the fake rig, the heap across a transfer returns to its baseline instead
+  of ratcheting, with one client and with three channels, so neither the per-transfer leak
+  nor the per-channel copy is a shape these paths have. A replayed frame carries the
+  cache's buffer, so a channel cannot hold a copy of the terrain. **This does not explain
+  the 505-517 MB death**: the rig never holds 505 MB, and two candidate shapes were tested
+  and excluded rather than the cause found. What the run did find is a holder with no
+  bound: a resource pack is kept verbatim, one entry per uuid, and only a `clear()` frees
+  it, which a followed transfer skips (#1095, #1123). That reading is in `external` and not
+  in `heapUsed`, which is why a heap curve alone would have missed it.
+- **Ticket:** [#1119](https://github.com/Bafbi/monoplayer/issues/1119), and
+  [#1121](https://github.com/Bafbi/monoplayer/issues/1121) for the front leg's connection
+  registry, which the same measurement found.

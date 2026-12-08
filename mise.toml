@@ -162,6 +162,16 @@ run = '''
 node tools/journal.mjs "$@"
 '''
 
+[tasks.heap]
+description = "Measure the process's memory across one path, against the fakes: transfer, watchers, channels, replay, pack or wirecheck. Forwards every argument to tools/heap-curve.mjs, which needs --expose-gc: mise run heap -- transfer 10 (#1119)."
+run = '''
+#!/usr/bin/env bash
+# --expose-gc is not optional: without it every reading is uncollected garbage. The tool
+# refuses to run rather than print one, and passing the flag here is what makes the task
+# the command a reader is told to run.
+node --expose-gc tools/heap-curve.mjs "$@"
+'''
+
 [tasks."panel:css"]
 description = "Compile the panel's Tailwind source into the committed src/panel/public/app.css. Pass -- --check to recompile and fail when the committed bundle is stale, which is what the lint rung runs."
 run = "node tools/panel-css.mjs"

@@ -8,12 +8,13 @@
 //   node tools/heap-curve.mjs pack [n]         the heap across n held resource packs
 //   node tools/heap-curve.mjs wirecheck [n]    the heap across n wire-checked frames
 //
-// Run with --expose-gc. Every reading follows a full collect, so a figure is what the
-// process holds and not what it has not yet collected:
+// Every reading follows a full collect, so a figure is what the process holds and not what
+// it has not yet collected. That needs --expose-gc, so the task names it and this file does
+// not ask a reader to remember it:
 //
-//   node --expose-gc tools/heap-curve.mjs transfer 10
+//   mise run heap -- transfer 10
 //
-// The question all five answer (#1119): the lane OOM-killed itself during a transfer at
+// The question every verb answers (#1119): the lane OOM-killed itself during a transfer at
 // 505-517 MB, 94 s after start. A heap that dies that fast is a leak or a multiplier, and
 // the two are told apart by whether the heap returns to its baseline once the work
 // settles. Each command prints one JSON record per reading and a summary whose `verdict`
@@ -147,8 +148,8 @@ function verdictOf ({ residue, units = count }) {
     : 'retained: ' + units + ' units left ' + mb(residue) + ' MB, ' + mb(perUnit) + ' MB a unit'
 }
 
-function chunkFrames (bytes, count_) {
-  return Array.from({ length: count_ }, (_, index) => ({
+function chunkFrames (bytes, frames) {
+  return Array.from({ length: frames }, (_, index) => ({
     name: 'map_chunk', buffer: Buffer.alloc(bytes, index % 251), data: { x: index % 64, z: Math.floor(index / 64) }
   }))
 }
@@ -317,9 +318,11 @@ function replay () {
     cacheFrames: cache.stats().sizes, heapUsedMB: mb(before.heapUsed) })
 
   const costs = []
+  let built = 0
   for (let index = 1; index <= count; index++) {
     const startedAt = read()
     const synthesized = synthAttach({ snapshot, pose: { x: 1, y: 2, z: 3 }, teleportId: 0 })
+    built = synthesized.frames.length
     const finishedAt = read()
     costs.push(finishedAt.heapUsed - startedAt.heapUsed)
     print({ phase: 'replay', build: index, frames: synthesized.frames.length,
@@ -330,7 +333,12 @@ function replay () {
 
   const residue = read().heapUsed - before.heapUsed
   const one = Math.round(costs.reduce((sum, cost) => sum + cost, 0) / costs.length)
-  print({ phase: 'summary', verb: 'replay', units: count, frames: PREFIX_FRAMES + 3,
+  // The replay's length is the list the builder returned, not the prefix it was asked for.
+  // `transfer` and `watchers` learned that the hard way: a summary naming the request
+  // instead of the measurement states a number nothing took.
+  print({ phase: 'summary', verb: 'replay', units: count,
+    prefixFramesRequested: PREFIX_FRAMES, framesReplayedLastBuild: built,
+    replayShorterThanPrefix: built < PREFIX_FRAMES,
     costPerBuildMB: mb(one), residueMB: mb(residue), allBuildsMB: mb(one * count),
     // A build's cost is what it allocates; the residue is what it keeps. A build that
     // keeps nothing leaves the residue flat however many are run.
@@ -340,6 +348,12 @@ function replay () {
 // n held resource packs. The holder keeps each frame verbatim, one entry per uuid, and
 // nothing counts the entries: "one per uuid" is a bound only if the server is polite.
 // Read in external, because a pack this size is allocated outside the V8 heap.
+//
+// This measures a HELD pack. It does not measure a REFUSED frame, which is a different
+// fact about the same bytes: the wire checker refuses a frame over `maxFrameBytes` before
+// it parses, so the refusal itself costs no decode and no allocation (`wirecheck` measures
+// what a checked frame costs). The two answer "what does the holder keep" and "what does the
+// check cost", and a row that labels one with the other states a fact nothing measured.
 function pack () {
   const holder = createPendingResourcePacks()
   const before = read()

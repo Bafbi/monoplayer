@@ -61,15 +61,6 @@ test('#1119 the heartbeat record carries the sample under memory, read at the ti
     'the record the tick writes carries the memory group, sampled at that tick')
 })
 
-// The guard #1119 found missing. Nothing compared the record's own key list to the table
-// that documents it, and this change's first draft deleted the `attached` row outright while
-// the gate stayed green: a replaced row is not an added one, and no case could tell.
-//
-// One direction, the one a reader needs: every field the record writes is named in the
-// table. The other direction is not asserted, because the table documents groups by a
-// projection the record does not carry: `sizes.{…}` is one row for eight keys, and
-// `backendFrames.names.*` names a map whose entries are counted, not written.
-
 // The structural half of the multiplier question, and the reason it cannot be one.
 //
 // The ticket's first candidate for the OOM is a per-channel copy: "each spectator channel
@@ -106,11 +97,16 @@ test('#1119 a replayed frame carries the cache\'s buffer, so N channels share on
 // usually been parsed and decoded first; if the refusal happens after allocation, every
 // join pays 6.7 MB that nothing frees."
 //
-// The source settles it: the size check is the third branch of `check`, above the
-// deserializer, so a frame that is refused was never parsed and no decode is paid for it.
-// A case that only measured the heap could not say why, and this is the why. What the frame
-// DOES cost is the cache's, one entry per frame, and `tools/heap-curve.mjs pack` measures
-// that.
+// The source settles the parse: the size check is the third branch of `check`, above the
+// deserializer, so a frame that is refused was never parsed and no decode is paid for it. A
+// case that only measured the heap could not say why, and this is the why.
+//
+// What such a frame DOES cost is a different question with a different answer, and this
+// comment used to get it wrong. It does not reach the state cache and it does not reach the
+// pack holder: `src/core/pending-resource-pack.js` says in its own header that a pack is
+// kept out of the cache on purpose. A frame that big is held by whichever holder claims its
+// name, and for a resource pack that is `createPendingResourcePacks`, which
+// `mise run heap -- pack` measures at one copy per entry with no entry cap (#1123).
 //
 // Proved by running it, and not by reading it: the buffer below is not a packet at all, so
 // a checker that parsed before it measured would answer `parse_error`. It answers
@@ -145,11 +141,16 @@ test('#1119 the curve tool answers each question the ticket asked, by name', () 
   assert.deepEqual(named.sort(), ['channels', 'pack', 'replay', 'transfer', 'watchers', 'wirecheck'],
     'one verb per candidate the ticket named, the one-client and three-channel pair, and the wire checker beside them')
 
-  // Each verb is dispatched, so a name in the list that no function answers would exit 0
-  // having measured nothing.
+  // Every verb is in the dispatch table, which is what actually runs. A regex over the whole
+  // source would pass on a mention in a comment; `COMMANDS` is the one place a verb reaches a
+  // function, so it is the one place this reads.
+  const dispatch = blockAfter(source, 'const COMMANDS = {', 'the COMMANDS table in tools/heap-curve.mjs').body
   for (const verb of named) {
-    assert.match(source, new RegExp('(?:' + verb + ' ?\\(|function ' + verb + ' ?\\()'),
-      'tools/heap-curve.mjs has no reader for the verb ' + verb)
+    assert.match(dispatch, new RegExp('\\b' + verb + '\\b'),
+      'tools/heap-curve.mjs names ' + verb + ' in VERBS and dispatches nothing for it, so the ' +
+      'command a reader is given would exit having measured nothing')
+    assert.match(source, new RegExp('function ' + verb + ' \\(|const ' + verb + ' ='),
+      'tools/heap-curve.mjs has no function for the verb ' + verb)
   }
   assert.match(source, /global\.gc\(\)/,
     'and every reading follows a collect, because an uncollected figure is the one figure that is never the answer')
@@ -180,6 +181,14 @@ test('#1119 a curve verb reports the replay it measured, not the prefix it asked
   }
 })
 
+// The guard #1119 found missing. Nothing compared the record's own key list to the table
+// that documents it, and this change's first draft deleted the `attached` row outright while
+// the gate stayed green: a replaced row is not an added one, and no case could tell.
+//
+// One direction, the one a reader needs: every field the record writes is named in the
+// table. The other direction is not asserted, because the table documents groups by a
+// projection the record does not carry: `sizes.{…}` is one row for eight keys, and
+// `backendFrames.names.*` names a map whose entries are counted, not written.
 test('#1119 every field the heartbeat record writes is named in its table', () => {
   const source = fs.readFileSync(path.join(ROOT, 'src', 'service', 'start-live.js'), 'utf8')
   const written = topLevelNames(blockAfter(source, "log('heartbeat', {", "log('heartbeat', { in src/service/start-live.js").body)
@@ -210,7 +219,10 @@ test('#1119 the heartbeat table documents every field of the group', () => {
   // the shape every multi-field row in this table already has (see `metrics.backendFrames`
   // and `.configFrames`). So a field is documented by either spelling, and the guard
   // reads the pair rather than forcing one row to repeat a prefix it has already written.
-  for (const field of ['heapUsed', 'heapTotal', 'rss', 'external', 'heapSizeLimit']) {
+  // The list is `sampleMemory`'s own keys, not a second copy of them. A field added to the
+  // sampler and not to the table fails here without anybody editing this line, which is what
+  // the rest of the tree does for a group it samples (`heartbeat-groups.test.js`).
+  for (const field of Object.keys(sampleMemory())) {
     assert.ok(cells[0].includes('`memory.' + field + '`') || cells[0].includes('`.' + field + '`'),
       'docs/telemetry.md\'s heartbeat table names memory.' + field + ', the field an operator reads')
   }
