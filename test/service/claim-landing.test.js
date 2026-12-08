@@ -38,7 +38,10 @@ test('#258 a claim with no address dials nothing', async () => {
 })
 
 test('#258 the claim dials the body it names, and another body after it is refused', async () => {
-  const { core, backendLeg, clock } = makeCore({ config: { picker: true } })
+  const { core, backendLeg, frontLeg, clock } = makeCore({ config: { picker: true } })
+  // The claim is on the board before its dial: the front records it and the dial answers
+  // the record (#267), so a lane on a claimed body is the state this story is about.
+  frontLeg.claim(CLAIMED_BODY.body, { name: 'Bafbi' })
   const dial = core.connectClaimedBody(CLAIMED_BODY)
   // The dial is in flight: the leg has the target and the session is booting.
   await Promise.resolve()
@@ -74,6 +77,7 @@ test('#258 the claim dials the body it names, and another body after it is refus
   assert.equal(second.connected, false)
   assert.equal(second.reason, 'one_body')
   assert.equal(second.body, CLAIMED_BODY.body)
+  assert.equal(second.on, '127.0.0.1:25566', 'and the sentence names the server that holds it (#1015)')
   assert.equal(backendLeg.dialledTargets().length, 1, 'the refused claim dialled nothing')
   assert.equal(core.bodies.get('sky'), null, 'and no second body was given a cache')
   assert.equal(core.cache, core.bodies.cacheFor(CLAIMED_SERVER), 'the serving body\'s cache is unchanged')
@@ -187,11 +191,14 @@ test('#1015 a body a player ended on request does not hold the next claim', asyn
 
 // #1015: the other half of the incident. The body's server transferred the puppet to
 // another machine while a claim named the address it left. The claim is released with
-// nobody standing in the body, and the lane's one-body refusal names the server the body
-// is on now, never the machine it left, where the player would debug a server that is
-// answering. The player ends the body from the row they hold, and the next claim dials
-// the server they asked for.
-test('#1015 a transfer releases the claim and names the server the body is on', async () => {
+// nobody standing in the body, and the release's record names the server the body is on
+// now, never the machine it left, where the player would debug a server that is answering.
+//
+// #1063: and the next claim takes the lane. The owner's report is this state: the lane is
+// on a body nobody claims, so nothing in it can refuse the claim that would take it. The
+// claim ends the body it is on and dials the server the player asked for, in one step, and
+// the lane then says it serves that body.
+test('#1063 a claim after a followed transfer takes the body nobody claims', async () => {
   const logLines = []
   const rig = makeCore({ config: { picker: true }, logLines })
   await landABody(rig, CLAIMED_BODY, { pose: null })
@@ -223,29 +230,86 @@ test('#1015 a transfer releases the claim and names the server the body is on', 
   assert.equal(released.on, 'sky-2.excalia.fr:25565')
   assert.equal(released.claimedBy, 'Pilot')
 
-  // The lane is serving one body, and that body is now on sky-2. The refusal names the
-  // server it is on, because the incident's sentence named play2, a machine that was
-  // answering.
+  // #1015: while a claim holds the moved body, the refusal names the server it is on now and
+  // never the one it left. The claim is put back on the body for this half, because the
+  // transfer took the earlier one away.
+  rig.frontLeg.claim(CLAIMED_BODY.body, { name: 'Pilot' })
   const held = await rig.core.connectClaimedBody(NEXT)
   assert.equal(held.connected, false)
   assert.equal(held.reason, 'one_body')
-  assert.equal(held.body, CLAIMED_BODY.body, 'the body the lane holds is the one it dialled, under its own name')
+  assert.equal(held.body, CLAIMED_BODY.body, 'the body that holds the lane keeps its own name')
   assert.equal(held.on, 'sky-2.excalia.fr:25565', 'and the sentence names the server it is on now')
+  rig.frontLeg.releaseClaimOn(CLAIMED_BODY.body)
+  assert.equal(rig.frontLeg.claimOn(CLAIMED_BODY.body), null, 'and the body is free again')
 
-  // The player ends the body from the row they hold, which is the flow the live session
-  // used, and the next claim dials the server they asked for. No restart is involved.
-  const ended = rig.core.disconnectBody({ body: CLAIMED_BODY.body, server: CLAIMED_BODY.body, name: 'Pilot' })
-  assert.equal(ended.ended, true, 'the row still ends the body the lane is on')
-  assert.equal(rig.core.session.state, 'down')
-
+  // #1063: the claim now takes the lane. The body the lane is on is a body nobody holds, so
+  // the claim ends it and dials the server the player asked for, with no Disconnect and no
+  // restart in between.
+  const dialsBefore = rig.backendLeg.dialledTargets().length
+  const endsBefore = rig.backendLeg.ended
   const next = rig.core.connectClaimedBody(NEXT)
   await Promise.resolve()
+  const takeover = logLines.find(line => line.event === 'claimTakeover')
+  assert.ok(takeover, 'the record names the body the lane gave up for this claim')
+  assert.equal(takeover.body, NEXT.body, 'and the body the claim asked for')
+  assert.equal(takeover.givenUp, CLAIMED_BODY.body, 'the body it gave up is the one the transfer moved')
+  assert.equal(rig.core.session.state, 'boot')
   warmABody(rig.backendLeg)
   rig.clock.tick(50)
   const landed = await next
-  assert.equal(landed.connected, true, 'a body the session let go of refuses nothing')
-  assert.equal(landed.body, 'funblocks.fr_25565')
-  assert.equal(rig.core.claimedBody, 'funblocks.fr_25565')
+  assert.equal(landed.connected, true, 'a body nobody claims refuses nothing')
+  assert.equal(landed.body, NEXT.body)
+  assert.deepEqual(rig.backendLeg.target, NEXT.target, 'the dial named the server the player asked for')
+  assert.equal(rig.backendLeg.dialledTargets().length, dialsBefore + 1, 'one dial, and it is the claim\'s')
+  assert.equal(rig.backendLeg.ended, endsBefore + 1,
+    'the body the lane was on ended before the dial, because it held nothing')
+  assert.equal(rig.core.claimedBody, NEXT.body, 'the lane says it serves the body the player asked for')
+})
+
+// #1063: the one case the availability answer cannot decide alone. A client is standing in
+// the body the lane serves and no claim holds it, so the body looks free to the answer and is
+// not free to the session. The refusal is the session's own invariant, and its word for why
+// rides the record. A sentence that said the body was available would send the player into a
+// dial that takes a world away from the client inside it.
+test('#1063 a body a client stands in, that no claim holds, is refused by the session', async () => {
+  const rig = makeCore({ config: { picker: true } })
+  await landABody(rig, CLAIMED_BODY)
+  const client = { name: 'Bafbi', uuid: '0d8ea4d6-0b44-472b-b0d3-bb3db38c2a44' }
+  rig.frontLeg.loginStart(client)
+  assert.equal(rig.core.attachPlayer(client).attached, true)
+  assert.equal(rig.core.session.state, 'attached')
+  assert.equal(rig.frontLeg.claimOn(CLAIMED_BODY.body), null, 'and nobody claims the body the client is in')
+
+  const refused = await rig.core.connectClaimedBody({ body: 'funblocks.fr_25565', target: { host: '127.0.0.1', port: 25567 } })
+  assert.equal(refused.connected, false)
+  assert.equal(refused.reason, 'session_busy')
+  assert.equal(refused.on, '127.0.0.1:25566', 'the sentence names the server the lane is on')
+  assert.equal(rig.core.claimedBody, CLAIMED_BODY.body, 'and the lane still serves the body its client is in')
+  assert.equal(rig.backendLeg.dialledTargets().length, 1, 'the refused claim dialled nothing')
+})
+
+// #1063: the other half of the takeover's rule. A body nobody claims is the lane's to give
+// up, and a body somebody is watching is not: ending it takes a world away from a client that
+// is standing in it, which is what #261 refuses a client's body for. A watcher holds no claim,
+// so the claim board alone would call this body free.
+test('#1063 a body somebody watches is not given up under them', async () => {
+  const rig = makeCore({ config: { picker: true } })
+  await landABody(rig, CLAIMED_BODY)
+  rig.core.attachPlayer({ name: 'Pilot', uuid: null })
+  // The driver leaves, and the claim goes with the connection. The body stays up, and a
+  // watcher lands in it.
+  rig.frontLeg.clientDisconnect({ reason: 'player_quit' })
+  assert.equal(rig.frontLeg.claimOn(CLAIMED_BODY.body), null, 'nobody claims the body the lane is on')
+  const view = rig.core.spectateView({ name: 'Watcher', uuid: null, channel: 'chan-watcher' })
+  assert.equal(view.watching, true, 'a watcher is in the body')
+  const endsBefore = rig.backendLeg.ended
+
+  const refused = await rig.core.connectClaimedBody({ body: 'funblocks.fr_25565', target: { host: '127.0.0.1', port: 25567 } })
+  assert.equal(refused.connected, false)
+  assert.equal(refused.reason, 'one_body')
+  assert.equal(refused.body, CLAIMED_BODY.body, 'the refusal names the body the watcher is in')
+  assert.equal(rig.core.session.state, 'detached', 'and the body under the watcher was not ended')
+  assert.equal(rig.backendLeg.ended, endsBefore, 'no leg was ended for a body somebody is standing in')
 })
 
 test('#258 a body that never warms is refused in bounded time, not held forever', async () => {
