@@ -642,3 +642,71 @@ test('the double refuses a selector it cannot read, instead of matching nothing'
   assert.throws(() => page.body.querySelectorAll('.entry .who'), /the double cannot read this selector/)
   assert.throws(() => page.body.querySelectorAll('form[data-write][data-key]'), /one attribute per selector/)
 })
+
+
+// --- #1016: an added server's answer says where its socket will go ---
+
+// The dial the route answers with, as src/panel/routes/allowed.js builds it. The page
+// repeats it and decides nothing: the record, the address and the refusal are the route's.
+
+test('#1016 an added server that dials by a record says the address it will reach', async t => {
+  const dial = {
+    server: 'funblocks.fr:25565',
+    name: 'play.funblocks.fr:25565',
+    host: 'play.funblocks.fr',
+    port: 25565,
+    srv: { record: '_minecraft._tcp.funblocks.fr', target: 'play.funblocks.fr', port: 25565, priority: 0, weight: 5 },
+    refusal: null
+  }
+  const page = await open(t, {
+    replies: [json({ changed: true, server: dial.server, resourceVersion: VERSION, dials: { [dial.server]: dial } })]
+  })
+  const form = page.form('add-server')
+  form.fields = { server: dial.server }
+  await page.press(form)
+
+  assert.equal(page.answer(form).textContent,
+    'added funblocks.fr:25565 It dials play.funblocks.fr:25565 by its _minecraft._tcp.funblocks.fr record.' +
+      at(VERSION) + REDRAWS)
+})
+
+test('#1016 an added server whose lookup failed says it will not dial, and names the record', async t => {
+  const dial = {
+    server: 'funblocks.fr:25565',
+    name: 'funblocks.fr:25565',
+    host: 'funblocks.fr',
+    port: 25565,
+    srv: null,
+    refusal: { reason: 'srv_lookup_failed', record: '_minecraft._tcp.funblocks.fr', detail: 'ESERVFAIL' }
+  }
+  const page = await open(t, {
+    replies: [json({ changed: true, server: dial.server, resourceVersion: VERSION, dials: { [dial.server]: dial } })]
+  })
+  const form = page.form('add-server')
+  form.fields = { server: dial.server }
+  await page.press(form)
+
+  assert.equal(page.answer(form).textContent,
+    'added funblocks.fr:25565 It will not dial: the record _minecraft._tcp.funblocks.fr could not be read ' +
+      '(srv_lookup_failed).' + at(VERSION) + REDRAWS)
+})
+
+test('#1016 an added server that dials what it names says nothing about a dial', async t => {
+  const dial = {
+    server: ADDRESS,
+    name: ADDRESS,
+    host: 'paper.example.net',
+    port: 25565,
+    srv: null,
+    refusal: null
+  }
+  const page = await open(t, {
+    replies: [json({ changed: true, server: ADDRESS, resourceVersion: VERSION, dials: { [ADDRESS]: dial } })]
+  })
+  const form = page.form('add-server')
+  form.fields = { server: ADDRESS }
+  await page.press(form)
+
+  assert.equal(page.answer(form).textContent, 'added ' + ADDRESS + at(VERSION) + REDRAWS,
+    'most rows dial the address they name, and the sentence stays the one an operator knows')
+})

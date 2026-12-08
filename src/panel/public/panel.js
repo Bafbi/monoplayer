@@ -83,9 +83,30 @@ function paintArmed () {
 // it wrote. The page says what was written and when, never "moved" or "added", because
 // the write is the panel's act and the effect is the lane's, at the next login.
 //
+// #1016: an allowed server is also an address a lane will dial, and the dial is not always
+// the address the operator typed: a client follows the row's `_minecraft._tcp` record. The
+// route answers that under `dials`, keyed by the row's address, and `dialled` below repeats
+// it, so an operator who adds a hosted server reads the address it will reach. A row that
+// dials what it names says nothing, because that is most rows.
+//
 // No count appears here. A count is a number, and every number on this page carries the
 // time of the record it came from; the route's answer has a version and no clock, so the
 // page prints the version and says what it is.
+// Where the socket will go, when it is not the address the row names. The route decides,
+// so this repeats no rule: a followed record names the address and the record that answered,
+// a refusal names the record to fix. Null and an empty string both mean the panel did not ask.
+function dialled (dial) {
+  if (dial === null || dial === undefined) return ''
+  if (dial.refusal !== null && dial.refusal !== undefined) {
+    return ' It will not dial: the record ' + (dial.refusal.record ?? 'for that host') +
+      ' could not be read (' + dial.refusal.reason + ').'
+  }
+  // The name it dials and the name the row prints are one spelling of two addresses, so a
+  // row that dials what it names needs no clause (#815, #890).
+  if (typeof dial.name !== 'string' || dial.name === dial.server) return ''
+  return ' It dials ' + dial.name + ' by its ' + (dial.srv?.record ?? '_minecraft._tcp') + ' record.'
+}
+
 function written (form, text) {
   let answer
   try {
@@ -106,7 +127,9 @@ function written (form, text) {
     const version = answer?.resourceVersion === null || answer?.resourceVersion === undefined
       ? ' the route named no ConfigMap version'
       : ' at ConfigMap resourceVersion ' + answer.resourceVersion + ', which is a version and not a time'
-    return already + (kind === 'add' || kind === 'add-server' ? 'added ' : 'removed ') + what + version +
+    // A removal says nothing about a dial: the row is gone from the lane's next offer.
+    const where = kind === 'add-server' ? dialled(answer?.dials?.[answer?.server]) : ''
+    return already + (kind === 'add' || kind === 'add-server' ? 'added ' : 'removed ') + what + where + version +
       '. The list redraws on the next change, within 5 s.'
   }
   return text.trim()

@@ -33,7 +33,7 @@ The configuration-phase dialog an attaching player lands in before they have a b
 _Avoid_: lobby, menu, server list, hub, browser
 
 **Allowed server**:
-One game server an attaching player may pick in the picker. The list of them is its own file in the control ConfigMap, `allowed-servers.json`, named by `MONOPLAYER_ALLOWED_SERVERS`. An operator edits it through the panel, so adding a server is not a deploy. A row is named for the `host:port` its claim dials.
+One game server an attaching player may pick in the picker. The list of them is its own file in the control ConfigMap, `allowed-servers.json`, named by `MONOPLAYER_ALLOWED_SERVERS`. An operator edits it through the panel, so adding a server is not a deploy. A row is named for the `host:port` a claim asks for, which is also its body's key; the socket dials the address that name's `_minecraft._tcp` record answers with (`src/legs/srv.js`).
 _Avoid_: whitelisted server, approved server, server whitelist, target
 
 ## Accounts and identity

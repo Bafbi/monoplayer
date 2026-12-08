@@ -59,6 +59,9 @@ import { WARM_MARKER } from '../core/state-cache.js'
 import { createBodyCaches } from '../core/body-caches.js'
 import { pickSlug } from '../core/picker.js'
 import { accountIdentifier, stampIdentity } from '../core/channels.js'
+// #1016: the refusal a dial hands this path, read through the module that states it, so the
+// code and its fields have one spelling (src/legs/srv.js).
+import { srvRefusalOf } from '../legs/srv.js'
 import { forceWarm, shouldForceWarm } from './readiness.js'
 import { BACKEND_LEG_CALL_INS, FRONT_LEG_CALL_INS, wireLegToCore } from './wire-leg-to-core.js'
 import {
@@ -2875,14 +2878,19 @@ export function createMonoplayer ({
       // The socket never opened, so this session is serving no body: the next claim
       // dials its own rather than waiting on one that was never there.
       claimDial = null
+      // #1016: a dial the resolver refused is not a socket that failed. The word names it,
+      // and the SRV record rides beside it. So a player's "that server did not answer"
+      // leads the operator to a DNS record to fix, not to a connect with no cause.
+      const unresolved = srvRefusalOf(error)
       log('claimDialFailed', {
         body,
         host: dial.host,
         port: dial.port,
-        reason: 'connect_failed',
+        reason: unresolved === null ? 'connect_failed' : 'srv_unresolved',
+        ...(unresolved === null ? {} : { srvReason: unresolved.reason, srvRecord: unresolved.record }),
         error: String(error?.message ?? error).slice(0, 200)
       })
-      return { connected: false, reason: 'connect_failed', body }
+      return { connected: false, reason: unresolved === null ? 'connect_failed' : 'srv_unresolved', body }
     }
     return finishClaimLanding({ body, server, dial, bodyWarm: await awaitBodyWarm({ body }) })
   }
