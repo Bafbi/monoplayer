@@ -7,8 +7,11 @@ relay control packets without ever reconnecting the backend. Pinned to
 version). Plain Node ESM JavaScript, no TypeScript. No external services, no
 Mojang calls, no Microsoft accounts; loopback only.
 
-**Result:** [the verdict page](../testdata/spike-verdict.md) records the 2026-11-05 run and
-its numbers. The runner writes `testdata/spike-report.json`, and git does not carry it.
+**Result:** the 2026-11-05 run, what it proved, and the command that re-proves
+it are in the run index: [../testdata/runs.md](../testdata/runs.md). The runner
+writes `testdata/spike-report.json`, and git does not carry it. What the spike
+does not prove stays below, because that is a limit of the harness rather than a
+fact about one run.
 
 Files:
 

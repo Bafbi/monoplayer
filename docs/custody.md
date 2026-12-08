@@ -229,7 +229,8 @@ fallback, recording the title and device type that worked in both the CLI
 output and the custody ledger. Device-code failures (timeout, user decline,
 poll stall) are **not** retried with a different title — the first device code
 may already be approved, and research 03 §2.2 documents why `sisu` is off the
-table. The live G1 verdict records `authTitle=00000000441cc96b`.
+table. The live G1 entry in [testdata/runs.md](../testdata/runs.md) is the record
+of that run, and the custody ledger holds the title it took.
 
 ## The exact user device-code action
 

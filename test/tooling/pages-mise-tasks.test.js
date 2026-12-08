@@ -129,10 +129,6 @@ const UNDEFINED_BY_DESIGN = new Map([
   ['docs/driver-lane-plan.md', {
     reason: 'the driver lane plan is a dated record ("Historical plan, written for 26.1.2"), and keeps the bootstrap task it was written under',
     tasks: ['auth:device-code']
-  }],
-  ['testdata/driver-verdict.md', {
-    reason: 'a verdict page is dated evidence, so it keeps the name the run was taken under, and says where it says the rename',
-    tasks: ['gate-b:g0']
   }]
 ])
 
@@ -140,7 +136,9 @@ const UNDEFINED_BY_DESIGN = new Map([
 // numbers at 98bc20d8 (#875). `git ls-files '*.md' | wc -l` prints the first. Both
 // floors sit below, because deleting a page or trimming a doc is legitimate: a sweep
 // narrowed back to a hand-kept list of two pages lands under both, and so does a
-// mention pattern that stopped finding names.
+// mention pattern that stopped finding names. The page floor now has one page of
+// headroom, so deleting a second page anywhere needs that floor lowered as a
+// decision of its own, not as a tidy-up.
 const PAGES_FLOOR = 40
 const NAMES_FLOOR = 50
 

@@ -24,8 +24,11 @@ const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const TESTDATA = path.join(ROOT, 'testdata')
 const README = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8')
 
-// The sentence that opens the index.
-const OPENING = 'Each verdict is one page in `testdata/`:'
+// The sentence that opens the index. The sentence moved when the nine verdict
+// pages became an index and one page, and the guard reads the sentence the README
+// opens its index with: the claim it makes about the pages is unchanged. The fold
+// carries no ticket of its own; #1068 is the skin page's, and a different one.
+const OPENING = 'The records live in `testdata/`:'
 
 // A page is a verdict page because it is markdown under testdata/: the wire cases
 // beside them are a fixture a test reads, not a record of a run. A record filed in

@@ -214,7 +214,7 @@ test('a tree with no witness passes, and the case says so rather than reading an
   // Two files the scan must read past: the record shape it is not about, and a run's own report,
   // which .gitignore keeps out of the tree and which is not a witness either. That the scan would
   // find a witness at all is the subdirectory case' claim, not this one's.
-  fs.writeFileSync(path.join(dir, 'service-verdict.md'), '# a page, not a witness\n')
+  fs.writeFileSync(path.join(dir, 'skin-verdict.md'), '# a page, not a witness\n')
   fs.writeFileSync(path.join(dir, 'driver-summary.json'), '{}\n')
 
   const result = checkTestdata(dir)
@@ -232,8 +232,9 @@ test('the real tree passes, and the case names how many witnesses it read', () =
     'testdata/ holds a witness that is not finished: ' + result.refusals.join(' | '))
   assert.equal(result.checked, result.files.length, 'the scan reports the witnesses it read: ' + result.checked)
   // The directory is the real one: a record guard one file over has pages to read, and a scan of a
-  // path that does not exist throws instead of answering with nothing.
-  assert.ok(fs.readdirSync(TESTDATA).includes('service-verdict.md'), 'the scan read testdata/ itself')
+  // path that does not exist throws instead of answering with nothing. The page named is the one
+  // `testdata/` keeps for good, so a fold of the run pages cannot make this case about the fold.
+  assert.ok(fs.readdirSync(TESTDATA).includes('skin-verdict.md'), 'the scan read testdata/ itself')
   assert.equal(result.checked, fs.readdirSync(TESTDATA, { recursive: true })
     .filter(name => String(name).endsWith('-witness.json')).length, 'and every witness in it')
 })
