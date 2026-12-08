@@ -272,7 +272,9 @@ login.
 4. The command then fetches the Java token (used in-memory only), profile,
    entitlements, and the multiplayer privilege from
    `api.minecraftservices.com/player/attributes`, and prints to **stdout**
-   the safe identity line plus `uuid=… name=… alias=… dir=…`.
+   the safe identity line plus `uuid=… name=… alias=… dir=…`. The multiplayer
+   privilege is best-effort: if Microsoft rate-limits the check, the line says
+   `multiplayer=unknown` rather than guessing.
 5. `profile.json` and the token caches land in
    `.secrets/accounts/<uuid>/`. A failed bootstrap leaves its staging
    directory for inspection; it is never selectable.
