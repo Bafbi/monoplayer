@@ -1,7 +1,7 @@
 // The source scans the guard tests share (#764, #847): a block, a declaration, a call, and the
-// names a block's own depth holds. A guard that reads a source file as text imports one of
-// these, and every walk they are built on is private to this module. The exports below are the
-// list.
+// names a block's own depth holds, plus the case titles a test file writes. A guard that reads a
+// source file as text imports one of these, and every walk they are built on is private to this
+// module. The exports below are the list.
 //
 // One copy, because a scan that stops matching the file it reads keeps passing. #710's
 // rule is that a source scan proves a branch is mentioned and never that it runs; a scan
@@ -19,6 +19,24 @@
 // test/tooling/manifest-reader.js states the same policy for the manifests it reads.
 //
 // Not a test file: `mise run test` runs `test/*/*.test.js`, so nothing here runs on its own.
+
+// The case titles a test file writes, in source order. A title is a line-anchored `test(` or
+// `it(` head, in single quotes, double quotes or a template literal, with a backslash escape
+// undone: the three quote styles the tree writes, and `it` is node:test's alias. One reader, because
+// two guards asked the same question and the older one answered it with `/^test\('([^']+)'/gm`,
+// which truncated every title holding an apostrophe and read a double-quoted title not at all
+// (#980).
+//
+// What it does not read: a head whose title is computed, as `test(CASE[name], …)` is, and a title
+// built by concatenation, where it takes the first fragment. Both are openings with no literal
+// title to compare, and the case in test/tooling/source-scan-shapes.test.js writes both, so the limit
+// is a decision rather than a surprise. It also cannot know it is reading code: a `test(` head inside a multi-line string
+// literal, at the start of its own line, reads as a title. No file under test/ writes one.
+export function testTitles (source) {
+  const head = /^\s*(?:test|it)\s*\(\s*(?:'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"|`((?:[^`\\]|\\.)*)`)/gm
+  return [...source.matchAll(head)]
+    .map(([, single, double, template]) => (single ?? double ?? template).replace(/\\(.)/g, '$1'))
+}
 
 // The block whose opening brace is the first one at or after `after`, matched to its
 // partner, with where it opens, where it closes, and the text between the two. `what` is

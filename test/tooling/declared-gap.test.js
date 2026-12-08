@@ -269,6 +269,21 @@ test('a ticket that closed without the code changing is left alone, because this
     'a declaration whose gap the code still shows is true whether or not its ticket is open')
 })
 
+test('a declaration on the G0 lane\'s list is refused under the name its own stale line prints', async () => {
+  // #970: the walk reads both lists, and every declaration in the tree is the dev lane's. So this
+  // guard reaches `UNMODDED_STEPS` only through a fixture, and the case above is not it: it names
+  // `OPERATOR_LIST_NAME` for every row. Without this case, a refusal that printed the dev lane's list
+  // name for a step of the G0 lane's would fail nothing, and the operator would be sent to a constant
+  // that does not hold their step.
+  const lists = [{ name: UNMODDED_LIST_NAME, steps: [{ id: 'join', openUntil: [647] }] }]
+  const landed = { ...READS[647], observe: async () => READS[647].landed }
+  const found = await refusals({ lists, reads: { 647: landed } })
+  assert.equal(found.length, 1, 'one refusal for one landed ticket: ' + found.join(' | '))
+  assert.match(found[0], /`join` in UNMODDED_STEPS declares #647/,
+    'the refusal names the step and the list that holds it, so the edit lands in src/driver/checks.js')
+  assert.match(found[0], /Drop the step's `openUntil`/, 'and asks for the declaration to go')
+})
+
 test('a declaration naming a ticket no row reads is refused, so a step cannot excuse itself unread', async () => {
   const lists = [{ name: UNMODDED_LIST_NAME, steps: [{ id: 'join', openUntil: [649] }] }]
   const found = await refusals({ lists })

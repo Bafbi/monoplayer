@@ -18,6 +18,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { testTitles } from '../support/source-scan.js'
+
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const TEST = path.join(ROOT, 'test')
 
@@ -104,9 +106,16 @@ test('the dead-rule case runs last, so it reads every case before it', () => {
   // The case reads a file the other cases wrote. Appended after it, a case that reaches a
   // new rule would leave that rule looking dead, and a case that reaches nothing leaves the
   // check passing on an empty file. Position is the whole guarantee, so position is pinned.
+  //
+  // The titles come from test/support/source-scan.js's reader (#980). The one this case used to
+  // carry was `/^test\('([^']+)'/gm`, and its blind spot was the failing direction: a title holding
+  // an apostrophe was truncated at the backslash, so a converted file whose last case held one would
+  // have red on a title that is correct. It also read neither a double-quoted title, a template
+  // literal, nor an indented head. No last case of a converted file holds an apostrophe today, which
+  // is why the guard was green.
   for (const relative of CONVERTED) {
     const text = fs.readFileSync(path.join(ROOT, relative), 'utf8')
-    const names = [...text.matchAll(/^test\('([^']+)'/gm)].map(match => match[1])
+    const names = testTitles(text)
     assert.equal(names[names.length - 1], COVERAGE_CASE, relative + ' ends with the dead-rule case')
     assert.equal(names.filter(name => name === COVERAGE_CASE).length, 1, relative + ' has one dead-rule case')
   }
