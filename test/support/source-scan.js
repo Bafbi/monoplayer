@@ -92,6 +92,10 @@ export function topLevelNames (body) {
 // and not a throw, the way topLevelNames' is: `log('sendClearDialog', {})` is a record with nothing
 // to say, and it is legal.
 //
+// One shape it reads short and does not refuse is a brace inside a string: blockSpan counts
+// characters, so `{ reason: 'a } b', puppet: name }` ends at the brace in the string. No payload
+// under src/ writes one, and #1037 owns it.
+//
 // topLevelNames is the other reader of a literal's names, and it reads a line at a time: it exists
 // for the multi-line payloads docs/telemetry.md is held against, its own comment says what it does
 // not read, and #861 owns the hole there. #999 moved two guards to this reader,

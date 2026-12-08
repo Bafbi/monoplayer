@@ -198,8 +198,8 @@ function skinSites (source) {
   for (const call of callSpans(source, 'log')) {
     const event = call.args[0].match(/^['"]([A-Za-z0-9_]+)['"]$/)
     if (event === null || !SKIN_EVENT.test(event[1])) continue
-    assert.equal(call.args.length, 2,
-      'the ' + event[1] + ' call at byte ' + call.at + ' passes its payload and nothing else')
+    // One event and one payload is the funnel's shape, and payloadNames refuses anything else,
+    // naming the call and the count.
     if (!sites.has(event[1])) sites.set(event[1], [])
     sites.get(event[1]).push({
       at: call.at,
