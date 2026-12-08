@@ -175,7 +175,8 @@ test('#341 the content-type records name the puppet and the header, and no name 
   assert.deepEqual(missing, [],
     'src/panel/ writes the content-type record of a refused request: ' + missing.join(', ') +
     '. A request refused for its header is the one an operator greps for, so both write routes log it')
-  const drifted = [...written].filter(([, site]) => site.fields.join(', ') !== 'puppet, contentType')
+  const drifted = [...written].filter(([, site]) =>
+    site.fields.length !== 2 || site.fields[0] !== 'puppet' || site.fields[1] !== 'contentType')
   assert.deepEqual(drifted.map(([name, site]) => name + ' in ' + site.file + ' names ' + site.fields.join(', ')), [],
     'a content-type record names the puppet and the header the request sent, and nothing else, so ' +
     'its field list is puppet, contentType. A third name is the tail of a value a reader split at its ' +

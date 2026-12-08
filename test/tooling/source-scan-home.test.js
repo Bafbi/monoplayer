@@ -172,8 +172,8 @@ test('the message names the file, the line, the counter, and the home to use', (
 
 // The payload reader, cased on its own shapes rather than on a site that happens to write one:
 // punctuation inside a payload belongs to the value it sits in, and a comma is not what ends a field.
-// Two write records under src/panel/ read `100)` as a field until #999, and thirteen payloads under
-// src/ explain a field in a comment that holds commas of its own. The two shapes it cannot read are
+// Two write records under src/panel/ read `100)` as a field until #999, and payloads under src/
+// explain a field in a comment that holds commas of its own. The two shapes it cannot read are
 // cased beside them, because each is a decision and not an accident: a spread throws, and a payload
 // with nothing to say is [].
 test('the payload reader reads a comma inside a call, and a comma in a comment, as text', () => {
