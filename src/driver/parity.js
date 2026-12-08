@@ -282,7 +282,7 @@ const defaultSleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 // Poll the driver until the client is in the world. A join that lands on a
 // disconnect or error screen never settles, so the loop returns the status it
 // last saw and the caller records the screen as evidence.
-async function waitSettled ({ driver, timeoutMs, pollMs, now, sleep, log }) {
+async function waitSettled ({ driver, timeoutMs, pollMs, now, sleep }) {
   const deadline = now() + timeoutMs
   let last = null
   let lastError = null
@@ -337,7 +337,7 @@ async function waitPortClosed ({ driver, timeoutMs, sleep, now }) {
 // Quit whatever client holds the driver socket, so every lane starts from a fresh
 // process. An unreachable socket means no client is running, which is the
 // ordinary case between lanes.
-async function quitExisting ({ driver, timeoutMs, sleep, now, log, graceMs = 10_000 }) {
+async function quitExisting ({ driver, timeoutMs, sleep, now, graceMs = 10_000 }) {
   const deadline = now() + graceMs
   let lastError = null
   while (now() < deadline) {
@@ -369,10 +369,10 @@ async function quitExisting ({ driver, timeoutMs, sleep, now, log, graceMs = 10_
 // state, then put the socket back to rest.
 async function runLane ({ label, endpoint, driver, relaunch, now, sleep, log, timeoutMs, pollMs, portCloseTimeoutMs }) {
   const started = now()
-  const quit = await quitExisting({ driver, timeoutMs: portCloseTimeoutMs, sleep, now, log })
+  const quit = await quitExisting({ driver, timeoutMs: portCloseTimeoutMs, sleep, now })
   log(label + ': ' + quit.detail)
   await relaunch(endpoint)
-  const settled = await waitSettled({ driver, timeoutMs, pollMs, now, sleep, log })
+  const settled = await waitSettled({ driver, timeoutMs, pollMs, now, sleep })
   const server = settled.status.server ?? null
   const joinMatches = sameEndpoint(server, endpoint)
   if (joinMatches === false) {

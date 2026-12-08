@@ -3,7 +3,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  BACKENDS, PROXY_PLAN, FAULT_PLAN, M5_FAULT_ROW,
+  BACKENDS, PROXY_PLAN, M5_FAULT_ROW,
   getBackend, activeBackends, rconTarget,
 } from '../../src/driver/backends.js'
 import { tailnetHost } from '../../src/driver/lane.js'

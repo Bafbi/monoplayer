@@ -20,8 +20,7 @@ const PUPPET = '73e0e19b-d4e4-4cc1-a553-a3952f0c1aed'
 const ATTACH = '6eb73524-ff88-4a62-a8d0-c63905e7afba'
 
 // What the gate's reader answers, three fields: the verdict, the words, the expiry (#389).
-// A case that wants a refusal or a pass names one of these instead of retyping the shape.
-const VALID = 'ok|600 min left|2099-01-01T00:00:00.000Z'
+// A case that wants a refusal names it here instead of retyping the shape.
 const LAPSED = 'expired|expired|2026-01-02T03:04:05.000Z'
 
 // The lane this worktree's rung derives (#279), mirrored the way gate-lane.test.js

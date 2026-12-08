@@ -1248,7 +1248,7 @@ export async function startLive ({ argv = [], io = process } = {}) {
   const accountAlias = resolved?.account.alias ?? null
   const telemetryEnv = { ...process.env }
   if (accountAlias) telemetryEnv.MONOPLAYER_ACCOUNT_ALIAS = accountAlias
-  const telemetry = createTelemetry({ env: telemetryEnv, log })
+  const telemetry = createTelemetry({ env: telemetryEnv })
   // #416: the account reaches every journal record from here, and the body a frame
   // crossed is passed by the core that serves it.
   const journal = createJournal({ ...cfg.journal, account: accountId })

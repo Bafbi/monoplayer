@@ -241,7 +241,6 @@ test('#1063 a claim after a followed transfer takes the body nobody claims', asy
   const rig = makeCore({ config: { picker: true }, logLines })
   await landABody(rig, CLAIMED_BODY, { pose: null })
   const MOVED = { host: 'sky-2.excalia.fr', port: 25565 }
-  const MOVED_BODY = pickSlug(MOVED.host + ':' + MOVED.port)
   const NEXT = { body: 'funblocks.fr_25565', target: { host: '127.0.0.1', port: 25567 } }
 
   // The claim the incident had on the body. It is also what buys the body its retry

@@ -103,7 +103,6 @@ export function createSession ({
   // done, so the login itself records that the transfer reached the client.
   let transferLanded = false
   let reconnectTimer = null
-  let reconnectScheduledAt = null
   let reconnectAttempts = 0
   let lastFault = null
 
@@ -200,7 +199,6 @@ export function createSession ({
       reconnectTimer = null
     }
     pendingReconnect = false
-    reconnectScheduledAt = null
     return armed
   }
 
@@ -227,7 +225,6 @@ export function createSession ({
     reconnectAttempts++
     const delayMs = backoffDelay()
     pendingReconnect = true
-    reconnectScheduledAt = clock.now()
     if (reconnectTimer !== null) clock.clearTimeout(reconnectTimer)
     reconnectTimer = clock.setTimeout(() => {
       if (!pendingReconnect) return // backendUp() rescinded it

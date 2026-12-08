@@ -9,7 +9,6 @@ import { runDriverLane } from '../../src/driver/scenario.js'
 import { DriverError } from '../../src/driver/client-driver.js'
 
 function createFakeRcon ({ state, brokenBlockCommands = false }) {
-  const key = block => `${block.x},${block.y},${block.z}`
   const ops = []
   const matches = (command, prefix) => command.startsWith(prefix)
 
@@ -168,7 +167,7 @@ const fakeAdapters = ({ state, brokenBlockCommands = false } = {}) => {
 }
 
 test('dry run: happy path passes with classified setup/assertion/probe ops', async () => {
-  const { state, driver, rcon, relaunch, screenshotFetch, sleep } = fakeAdapters()
+  const { driver, rcon, relaunch, screenshotFetch, sleep } = fakeAdapters()
   const report = await runDriverLane({
     runIndex: 1, nonce: 'dry-1', driver, rcon, relaunch, screenshotFetch, sleep,
     logStream: null,

@@ -168,7 +168,7 @@ export function createKubeClient ({
   const json = (body, what) => {
     try {
       return JSON.parse(body)
-    } catch (error) {
+    } catch {
       throw new ReadRefused(what + ': the API server sent something that is not JSON')
     }
   }

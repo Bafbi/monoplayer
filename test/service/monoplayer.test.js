@@ -10,7 +10,6 @@ import { makeCore, theCompositionRootPointsTheLeg, warmACore } from '../support/
 
 const PLAYER = '0d8ea4d6-0b44-472b-b0d3-bb3db38c2a44'
 const OTHER = '3f7f2c60-5fd1-4b3c-94b7-000000000042'
-const BLANK = name => Buffer.from(`backend:${name}`)
 
 // Scripted warmup: three configuration frames, one of them per-leg and never
 // cached, then the play join prefix that ends at the warm marker.

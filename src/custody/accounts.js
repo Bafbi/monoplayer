@@ -144,7 +144,7 @@ export function listAccounts ({ accountsDir, fsOps = null } = {}) {
     byUuid.get(account.uuid).push(account)
   }
   const usable = []
-  for (const [uuid, group] of byUuid) {
+  for (const group of byUuid.values()) {
     if (group.length === 1) {
       usable.push(group[0])
       continue

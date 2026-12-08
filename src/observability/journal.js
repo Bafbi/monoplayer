@@ -329,7 +329,7 @@ export function createJournal ({
           stats.prunedBytes += manifest.size
         }
       }
-    } catch (error) {
+    } catch {
       // A directory that cannot be listed or pruned is not a reason to stop
       // journaling; the write path reports its own failures.
       stats.errors++
@@ -465,7 +465,7 @@ export function createJournal ({
       writeManifest(shard, gz)
       stats.sealed++
       prune()
-    } catch (error) {
+    } catch {
       stats.errors++
       // A seal that failed leaves the plain shard, which the reader reads.
     }
