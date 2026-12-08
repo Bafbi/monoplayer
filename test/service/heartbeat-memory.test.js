@@ -137,8 +137,11 @@ test('#1119 the curve tool answers each question the ticket asked, by name', () 
   assert.ok(verbs !== null, 'tools/heap-curve.mjs declares its verbs in one list')
   const named = verbs[1].split(',').map(verb => verb.trim().replace(/^'|'$/g, '')).filter(Boolean)
 
-  assert.deepEqual(named.sort(), ['channels', 'pack', 'replay', 'transfer', 'wirecheck'],
-    'one verb per candidate the ticket named, and the wire checker beside them')
+  // `watchers` is the ticket's own comparison, "the heap after a full transfer with one
+  // client, and with three". A tool that measured only the one-client case would answer the
+  // ticket's central question with half of it.
+  assert.deepEqual(named.sort(), ['channels', 'pack', 'replay', 'transfer', 'watchers', 'wirecheck'],
+    'one verb per candidate the ticket named, the one-client and three-channel pair, and the wire checker beside them')
 
   // Each verb is dispatched, so a name in the list that no function answers would exit 0
   // having measured nothing.

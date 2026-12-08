@@ -2,6 +2,7 @@
 // One memory question per command, against a fake integration.
 //
 //   node tools/heap-curve.mjs transfer [n]     the heap across n transfers of one lane
+//   node tools/heap-curve.mjs watchers [n]     the same, one client against three channels
 //   node tools/heap-curve.mjs channels [n]     the heap across n spectator landings
 //   node tools/heap-curve.mjs replay [n]       the heap across n synthesised replays
 //   node tools/heap-curve.mjs pack [n]         the heap across n held resource packs
@@ -42,6 +43,11 @@
 // --prefix-frames is the join prefix's size, and the lane's own readiness line read
 // `prefixFrames=5357`. --frame-bytes and --pack-bytes set the weight of one frame.
 //
+// `transfer` and `watchers` are the ticket's own comparison, and it names both: "the heap
+// after a full transfer with one client, and with three. That tells a multiplier from a
+// leak." `transfer` is one driver. `watchers` is one driver and two spectators on a
+// CLAIMED body, which is three channels and three replays of the same terrain.
+//
 // Two readings deserve a word, because both were wrong first:
 //
 //   A buffer at or over Buffer.poolSize (4 KiB) is allocated OUTSIDE the V8 heap. It
@@ -59,10 +65,11 @@ import { createStateCache, WARM_MARKER } from '../src/core/state-cache.js'
 import { createWireChecker } from '../src/core/wire-check.js'
 import { synthAttach } from '../src/core/join-synth.js'
 
-const VERBS = ['transfer', 'channels', 'replay', 'pack', 'wirecheck']
+const VERBS = ['transfer', 'channels', 'replay', 'pack', 'wirecheck', 'watchers']
 const PLAYER = '0d8ea4d6-0b44-472b-b0d3-bb3db38c2a44'
 const MOVED_TO = Object.freeze({ host: 'sky-2.excalia.fr', port: 25565 })
 const WATCHED = Object.freeze({ host: '127.0.0.1', port: 25566 })
+const WATCHED_BODY = Object.freeze({ body: pickSlug(WATCHED.host + ':' + WATCHED.port), target: WATCHED })
 
 // A run without --expose-gc reports what the collector has not reached yet, which is the
 // one figure that is never the answer. Refused rather than printed with a warning.
@@ -189,6 +196,51 @@ function transfer () {
     firstSettleMB: mb(settles[0]), lastSettleMB: mb(settles.at(-1)), ratchetMB: mb(residue),
     multiplierOverRun: Math.round((settles.at(-1) / settles[0]) * 100) / 100,
     verdict: verdictOf({ residue }) })
+}
+
+// The ticket's own comparison: "the heap after a full transfer with one client, and with
+// three." One driver and two spectators on a CLAIMED body, so three channels and three
+// replays of one terrain, then n transfers through the kept connection. The number that
+// separates a multiplier from a leak is this residue against `transfer`'s on the same rig:
+// three channels holding a copy each would read about three times as much per transfer.
+function watchers () {
+  const rig = makeCore({ config: { picker: true } })
+  rig.frontLeg.claim(WATCHED_BODY.body, { name: 'Pilot' })
+
+  return landABody(rig, WATCHED_BODY, { pose: { x: 1, y: 2, z: 3 } }).then(() => {
+    for (const frame of chunkFrames(FRAME_BYTES, PREFIX_FRAMES)) {
+      rig.backendLeg.deliver({ state: 'play', ...frame })
+    }
+    // The driver's own attach, then two spectators: three channels, three replays.
+    rig.frontLeg.loginStart({ name: 'Pilot', uuid: PLAYER })
+    if (rig.core.attachPlayer({ name: 'Pilot', uuid: PLAYER }).attached !== true) {
+      throw new Error('the driver did not attach')
+    }
+    for (let index = 0; index < 2; index++) {
+      const view = rig.core.spectateView({ name: 'Watcher' + index, channel: 'watch-' + index })
+      if (view.watching !== true) throw new Error('spectator ' + index + ' did not land: ' + view.reason)
+    }
+
+    const baseline = read()
+    print({ phase: 'baseline', verb: 'watchers', channels: 3, prefixFrames: PREFIX_FRAMES,
+      frameBytes: FRAME_BYTES, heapUsedMB: mb(baseline.heapUsed), rssMB: mb(baseline.rss) })
+
+    const settles = []
+    for (let index = 1; index <= count; index++) {
+      const before = read()
+      transferAndLand(rig)
+      const after = read()
+      settles.push(after.heapUsed)
+      print({ phase: 'transfer', transfer: index, channels: 3,
+        heapUsedBefore: before.heapUsed, heapUsedAfter: after.heapUsed,
+        deltaBytes: after.heapUsed - before.heapUsed, framesReplayed: rig.core.metrics.framesReplayed })
+    }
+
+    const residue = settles.at(-1) - settles[0]
+    print({ phase: 'summary', verb: 'watchers', units: count, channels: 3,
+      firstSettleMB: mb(settles[0]), lastSettleMB: mb(settles.at(-1)), ratchetMB: mb(residue),
+      verdict: verdictOf({ residue }) })
+  })
 }
 
 // One warm body, n spectator landings: the ticket's "each channel holds its own replay
@@ -333,5 +385,5 @@ function wirecheck () {
     verdict: verdictOf({ residue }) })
 }
 
-const COMMANDS = { transfer, channels, replay, pack, wirecheck }
+const COMMANDS = { transfer, watchers, channels, replay, pack, wirecheck }
 await COMMANDS[verb]()
