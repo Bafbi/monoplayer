@@ -19,6 +19,8 @@ import {
   decodeBrand,
   chunkBoundFor,
   capFromLogin,
+  chunkOfBlock,
+  viewSquareHolds,
   mergeClientSettings,
   normalizeClientSettings
 } from '../../src/core/client-settings.js'
@@ -69,6 +71,25 @@ test('chunk bound covers the view distance square plus one ring for unload overl
   assert.equal(chunkBoundFor(0), 9)
   assert.equal(chunkBoundFor(-1), null)
   assert.equal(chunkBoundFor('16'), null)
+})
+
+test('#1040 a chunk is the block rounded down, and a square holds the chunks within its radius', () => {
+  // The two rules the leg decides a chunk frame with and the replay states the square
+  // with, so that a correct withhold and a correct declaration answer alike.
+  assert.equal(chunkOfBlock(0.5), 0)
+  assert.equal(chunkOfBlock(15.9), 0)
+  assert.equal(chunkOfBlock(16), 1)
+  assert.equal(chunkOfBlock(-0.5), -1, 'the world runs to negative blocks, so -0.5 is chunk -1')
+  assert.equal(chunkOfBlock(-20.5), -2)
+  assert.equal(chunkOfBlock(Number.NaN), null, 'nothing this module cannot place is chunk 0')
+
+  const square = { x: 0, z: 0, radius: 4 }
+  assert.equal(viewSquareHolds(square, 4, -4), true, 'a chunk at exactly the radius is inside')
+  assert.equal(viewSquareHolds(square, 5, 0), false)
+  assert.equal(viewSquareHolds(square, 0, 5), false)
+  assert.equal(viewSquareHolds({ x: 10, z: -10, radius: 0 }, 10, -10), true, 'radius zero holds its own chunk')
+  assert.equal(viewSquareHolds({ x: null, z: 0, radius: 4 }, 0, 0), false, 'a square with no centre holds nothing')
+  assert.equal(viewSquareHolds(square, null, 0), false, 'and neither does a chunk nobody can place')
 })
 
 test('the view-distance cap comes only from a positive integer login field', () => {

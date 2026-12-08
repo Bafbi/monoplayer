@@ -26,7 +26,7 @@
 // and it is the only frame that can take flight away: an abilities frame with the bits
 // clear sets `mayfly` false, and a client stops re-asserting `flying` when it is. That is
 // why the front refuses a body's own `abilities` and `game_state_change` to a spectator
-// channel (src/legs/live-front.js, `DRIVER_ONLY_FRAMES`): the body's pair would revoke the
+// channel (src/legs/live-front.js, `CHANNEL_FRAME_REASONS`): the body's pair would revoke the
 // spectator's. Both frames, in this order, which is a server's order, and the flags are the
 // three low bits of the byte: invulnerable 1, flying 2, mayfly 4.
 //

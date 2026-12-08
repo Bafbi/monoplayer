@@ -31,6 +31,8 @@
 // Purity: in = snapshot + pose, out = ordered frames. Buffers pass through.
 
 import { NOT_REPLAYABLE } from './clientbound-policy.js'
+import { chunkOfBlock, decodeVarInt, encodeVarInt } from './client-settings.js'
+import { frameHeader } from './frame-header.js'
 
 export const LEG_OWNED = new Set([
   ...NOT_REPLAYABLE
@@ -67,6 +69,11 @@ const REPLAY_SECTIONS = Object.freeze([
 // So the replay states the square at the one point it states the pose, before the
 // first chunk. A client then reads the terrain it is given against the square it was
 // given, which is the only pairing either of them can be right about.
+//
+// #1040: and the centre it states is the pose's chunk, because a session outlives the
+// backend that stated the square. The rule and its reason are `restateViewCentre`. The
+// radius stays the cache's: it is the backend's view distance, which the ring was sized
+// from and which the client's square is measured with.
 export const VIEW_CENTRE_FRAME = 'update_view_position'
 export const VIEW_RADIUS_FRAME = 'update_view_distance'
 
@@ -130,9 +137,15 @@ const CHUNK_BEARING = new Set([BATCH_START_FRAME, 'map_chunk', 'update_light'])
 // The frame is withheld rather than closed with an invented finish, because the two
 // frames cannot be invented alike. The start carries no fields, so dropping it states
 // nothing false. The finish carries a `batchSize`, which only the backend can state: a
-// cached finish is replayed as it was received, count included, because the replay
-// relays backend state and does not author it. An invented one would make the proxy
+// cached finish is replayed as it was received, count included, because a replay relays
+// the backend's numbers and never authors one. An invented one would make the proxy
 // speak for a batch the backend never sent.
+//
+// The line is ownership of the number, not authorship (#1040): the proxy authors the
+// facts it owns — the position it puts a client at, the teleport id it mints, the
+// spectator mode it writes — and relays every number only the backend can state. A
+// chunk centre is the proxy's to state, because the proxy decided which chunks a client
+// is handed (`restateViewCentre`).
 //
 // The mirror case is left alone: a finish the ring kept after its start was evicted
 // replays as an orphan. A client with no screen open has nothing to close, and a
@@ -215,7 +228,11 @@ function spawnKey (frame) {
 // Nothing moves when no play state is open ahead of the chunks: a play frame written
 // before the `login` is one the client reads through the login table, which is the
 // connection-killing shape `writeRawTo` refuses elsewhere.
-function declareViewSquare (frames) {
+//
+// #1040: and the centre it states is the pose's, because a client judges the frames it
+// was sent by the last square it was told. The rule and its reason are
+// `restateViewCentre`.
+function declareViewSquare (frames, pose = null) {
   const declarations = []
   const rest = []
   for (const frame of frames) {
@@ -229,8 +246,70 @@ function declareViewSquare (frames) {
   const at = firstChunk === -1 ? rest.length : firstChunk
   if (login === -1 || login > at) return frames
   const newest = name => declarations.filter(frame => frame.name === name).at(-1) ?? null
-  const ordered = [newest(VIEW_CENTRE_FRAME), newest(VIEW_RADIUS_FRAME)].filter(frame => frame !== null)
+  const ordered = [
+    restateViewCentre(newest(VIEW_CENTRE_FRAME), pose),
+    newest(VIEW_RADIUS_FRAME)
+  ].filter(frame => frame !== null)
   return [...rest.slice(0, at), ...ordered, ...rest.slice(at)]
+}
+
+// #1040: the centre the replay states is the chunk the body is in.
+//
+// The declaration the cache holds is the backend's, and a session outlives the backend
+// that stated it: a body moves between servers (#1015), and the lane hands a claim to a
+// client that lands on the session it already has, so the newest centre the cache kept
+// can describe a world the client is not in. A client that kept that centre answers the
+// terrain it is given — which is the terrain around the pose, from the ring the cache
+// warmed and from the live stream after it — with "Ignoring chunk since it's not in the
+// view range" and stores none of it, and it never leaves "Loading terrain".
+//
+// So the pose wins over the cached centre, and the radius stays the cache's: the radius
+// is the backend's own view distance, which is the number the ring was sized from and
+// the number the client's square is measured with, while the centre is only ever a
+// statement about where the body stood when it was captured.
+//
+// The frame is restated rather than dropped. A client that was told a radius and no
+// centre has no square to judge a chunk by, and the leg's withhold then decides nothing
+// (#1040, `bodyFrameWithheld`), which is the conservative answer for a frame nobody can
+// place and the wrong one here: this leg can place it. The bytes are the frame's own
+// head — the packet id as the version spells it, which is why only the two coordinates
+// behind it are rewritten — and `frameHeader` is the reader that agrees with this
+// writer on where those two bytes are. A frame this module cannot read is left alone.
+function restateViewCentre (frame, pose) {
+  if (frame === null || pose === null || typeof pose !== 'object') return frame
+  if (!Buffer.isBuffer(frame.buffer)) return frame
+  const held = frameHeader(VIEW_CENTRE_FRAME, frame.buffer)
+  if (held === null || held.kind !== 'view_centre') return frame
+  const chunkX = chunkOfBlock(pose.x)
+  const chunkZ = chunkOfBlock(pose.z)
+  if (chunkX === null || chunkZ === null) return frame
+  // The ordinary attach: the body stands where the backend last said it did, and the
+  // replayed bytes are the backend's own.
+  if (held.x === chunkX && held.z === chunkZ) return frame
+  const id = decodeVarInt(frame.buffer, 0)
+  if (id === null) return frame
+  // A chunk coordinate is a signed 32-bit value carried as a VarInt, so a negative one
+  // is the five-byte two's complement of its unsigned value, which is how a server
+  // writes it.
+  //
+  // The entry is returned as a copy, so the cache keeps the backend's own bytes. That is
+  // also the one thing a caller counting the replay by identity has to know: the entry
+  // the snapshot holds is not the object the replay carries. `replay-summary` keys its
+  // membership by capture sequence for that reason.
+  return {
+    ...frame,
+    // #1040: the decoded fields travel with the bytes. `state-parity.snapshotFrames`
+    // builds its expectation from `entry.data`, so a copy whose `data` still named the old
+    // square would describe a replay nobody sent the day that domain is compared.
+    ...(frame.data !== null && typeof frame.data === 'object'
+      ? { data: { ...frame.data, chunkX, chunkZ } }
+      : {}),
+    buffer: Buffer.concat([
+      frame.buffer.subarray(0, id.bytes),
+      encodeVarInt(chunkX >>> 0),
+      encodeVarInt(chunkZ >>> 0)
+    ])
+  }
 }
 
 // The `generic` frames that replay with entity state, because their value belongs
@@ -285,9 +364,18 @@ export const ENTITY_GENERIC_FRAMES = new Set([
 // `withholdUnclosedBatchStarts` says why (#1096). The rule lives here rather than
 // in `synthAttach` because this is also the parity expectation: two orders would
 // drift, and the parity check would then compare against a replay nobody sends.
-export function replayFrames (snapshot, { includeConfig = true } = {}) {
+//
+// `pose` is the position this replay is built around, which `synthAttach` injects as
+// its one synthesized frame and which `declareViewSquare` restates the centre for
+// (#1040). A caller that holds no pose of its own reads `snapshot.pose`, which is how the
+// parity expectation gets the same square the stream was given: the cut the core
+// publishes carries the snapshot and the pose as two fields, and the rungs spread the pose
+// onto the snapshot they hand `state-parity`.
+export function replayFrames (snapshot, { includeConfig = true, pose = undefined } = {}) {
   if (!snapshot || typeof snapshot !== 'object') throw new TypeError('snapshot is required')
   if (typeof includeConfig !== 'boolean') throw new TypeError('includeConfig must be a boolean')
+
+  const squarePose = pose === undefined ? (snapshot.pose ?? null) : pose
 
   const entityFrames = snapshot.entities ?? []
   const generic = snapshot.generic ?? []
@@ -311,7 +399,7 @@ export function replayFrames (snapshot, { includeConfig = true } = {}) {
     frames.push(...(snapshot[section] ?? []))
   }
   return placePlayerEntries(
-    declareViewSquare(withholdUnclosedBatchStarts(frames)),
+    declareViewSquare(withholdUnclosedBatchStarts(frames), squarePose),
     snapshot[PLAYER_ENTRY_SECTION] ?? []
   )
 }
@@ -390,7 +478,7 @@ export function synthAttach ({
   // out entirely: the live front leg already replays the cached configuration
   // frames during its own configuration phase, so the play-state attach must
   // not replay them a second time. Default keeps B1 fake-test behavior.
-  for (const frame of replayFrames(snapshot, { includeConfig })) {
+  for (const frame of replayFrames(snapshot, { includeConfig, pose })) {
     if (LEG_OWNED.has(frame.name) && !heldPlayers.has(frame)) {
       counts.skipped++ // belt-and-suspenders: the cache should have dropped it
       continue

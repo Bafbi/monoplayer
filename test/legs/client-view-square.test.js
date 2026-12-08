@@ -1,0 +1,165 @@
+// #1040: the view square is the client's, not the role's.
+//
+// A client keeps one square of chunks: the centre and radius it was last told, and it
+// answers every chunk frame outside that square with "Ignoring chunk since it's not in
+// the view range" and stores nothing. The driver's client is a client like any other,
+// so the frames a `view_range` withhold drops were never the spectator's alone (#1014
+// decided them, and answered for one role).
+//
+// Seam: a loopback socket through the offline front leg, attached as the body's DRIVER —
+// the pickerless path, where the leg opens the channel itself before the core replays.
+// The frames go out through the leg's own `write` and `writeRaw`, which is the path
+// every replay takes, and the client is the protocol library's, so a frame that reaches
+// it is decoded and a frame that is withheld is absent from the names it received.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import mc from 'minecraft-protocol'
+
+import { createOfflineFrontLeg } from '../../src/legs/live-front.js'
+import { offlineUuid } from '../../src/legs/offline-identity.js'
+import { settleUntil } from '../support/settle.js'
+
+const VERSION = '26.1'
+const NAME = 'Probe'
+
+const configWriter = mc.createSerializer({ state: 'configuration', isServer: true, version: VERSION })
+const playWriter = mc.createSerializer({ state: 'play', isServer: true, version: VERSION })
+
+// A body's cached configuration phase, one real frame: the client decodes what the leg
+// writes, and a made-up payload lands in the gate's output as a parser error.
+const ONE_CONFIG_FRAME = [{
+  name: 'feature_flags',
+  buffer: configWriter.createPacketBuffer({
+    name: 'feature_flags',
+    params: { features: ['minecraft:test'] }
+  })
+}]
+
+const playFrame = (name, params) => playWriter.createPacketBuffer({ name, params })
+
+const LIGHT = {
+  skyLightMask: [],
+  blockLightMask: [],
+  emptySkyLightMask: [],
+  emptyBlockLightMask: [],
+  skyLight: [],
+  blockLight: []
+}
+
+// One leg, one client, attached as the body's driver, and the frames the client
+// received in play.
+async function withDrivingClient (run) {
+  const lines = []
+  const clientErrors = []
+  const leg = createOfflineFrontLeg({
+    host: '127.0.0.1',
+    port: 0,
+    version: VERSION,
+    offlineWhitelist: [offlineUuid(NAME)],
+    getSnapshotConfig: () => ONE_CONFIG_FRAME,
+    wireMode: 'off',
+    log: (event, fields) => lines.push({ event, fields })
+  })
+  let bot = null
+  try {
+    const { port } = await leg.listen()
+    leg.setLoginStartHandler(() => ({ allowed: true, picker: false }))
+    leg.setCoreAttach(() => ({ attached: true, replayed: 0 }))
+    bot = mc.createClient({
+      host: '127.0.0.1', port, username: NAME, version: VERSION, auth: 'offline', keepAlive: false
+    })
+    const received = []
+    const states = []
+    bot.on('packet', (_data, meta) => {
+      if (meta.state === 'play') received.push(meta.name)
+    })
+    bot.on('error', error => clientErrors.push(String(error?.message ?? error)))
+    bot.on('state', next => states.push(next))
+    await settleUntil(
+      () => leg.metrics.attaches === 1 && states.includes('play'),
+      'the driver attach'
+    )
+    return await run({ leg, received, lines, clientErrors, bot })
+  } finally {
+    try { bot?.socket?.destroy() } catch { /* the client was already gone */ }
+    await leg.close()
+  }
+}
+
+// The two frames that tell a client which square of chunks it keeps.
+function declareSquare (leg, { chunkX, chunkZ, viewDistance }) {
+  leg.writeRaw(playFrame('update_view_position', { chunkX, chunkZ }), { state: 'play', name: 'update_view_position' })
+  leg.writeRaw(playFrame('update_view_distance', { viewDistance }), { state: 'play', name: 'update_view_distance' })
+}
+
+test('#1040 a driver channel keeps the chunk inside its square and is not sent the one outside', async () => {
+  await withDrivingClient(async ({ leg, received, clientErrors }) => {
+    assert.equal(leg.channels[0]?.role, 'driver', 'the fixture attached the body\'s driver')
+    declareSquare(leg, { chunkX: 0, chunkZ: 0, viewDistance: 4 })
+    // One frame outside the square the client was told, one inside it. The client
+    // discards the first and keeps the second, and it is the client's square that
+    // decides, whichever channel the frame was aimed at.
+    leg.writeRaw(playFrame('update_light', { chunkX: 9, chunkZ: 9, ...LIGHT }), { state: 'play', name: 'update_light' })
+    leg.writeRaw(playFrame('update_light', { chunkX: 2, chunkZ: -3, ...LIGHT }), { state: 'play', name: 'update_light' })
+    await settleUntil(() => received.filter(name => name === 'update_light').length >= 1, 'the chunk in the square')
+
+    assert.equal(received.filter(name => name === 'update_light').length, 1,
+      'only the chunk inside the square reaches the driver, so its client discards nothing')
+    assert.equal(leg.metrics.clientViewWithheld, 1, 'and the frame it would have discarded is counted')
+    assert.deepEqual(leg.metrics.clientWithheldByName, { update_light: 1 }, 'by the name a run can read')
+    assert.deepEqual(clientErrors, [])
+  })
+})
+
+test('#1040 the square a driver channel is judged by is the one it was last told', async () => {
+  await withDrivingClient(async ({ leg, received, clientErrors }) => {
+    // The body moves and the backend states the new square, which is what a client
+    // keeps: the last statement it read, not the first.
+    declareSquare(leg, { chunkX: 0, chunkZ: 0, viewDistance: 2 })
+    declareSquare(leg, { chunkX: 9, chunkZ: 9, viewDistance: 2 })
+    leg.writeRaw(playFrame('map_chunk', {
+      x: 9, z: 9, heightmaps: [], chunkData: Buffer.alloc(0), blockEntities: [], ...LIGHT
+    }), { state: 'play', name: 'map_chunk' })
+    leg.writeRaw(playFrame('update_light', { chunkX: 0, chunkZ: 0, ...LIGHT }), { state: 'play', name: 'update_light' })
+    await settleUntil(() => received.includes('map_chunk'), 'the chunk in the square the channel was last told')
+
+    assert.equal(received.includes('map_chunk'), true, 'the chunk in the current square arrives')
+    assert.equal(received.includes('update_light'), false, 'the chunk in the square the body left does not')
+    assert.equal(leg.metrics.clientViewWithheld, 1)
+    assert.deepEqual(leg.metrics.clientWithheldByName, { update_light: 1 })
+    assert.deepEqual(clientErrors, [])
+  })
+})
+
+test('#1040 a declaration the socket refused does not become the square', async () => {
+  // The square is the one the client keeps, and a client keeps only what it read: the
+  // leg records a square from a frame the socket took. This declaration is offered in a
+  // state the client is not in, so the writer refuses it, and the chunk that a square of
+  // radius 2 around (0, 0) would exclude must still arrive.
+  await withDrivingClient(async ({ leg, received, clientErrors }) => {
+    leg.writeRaw(playFrame('update_view_position', { chunkX: 0, chunkZ: 0 }),
+      { state: 'configuration', name: 'update_view_position' })
+    leg.writeRaw(playFrame('update_view_distance', { viewDistance: 2 }), { state: 'play', name: 'update_view_distance' })
+    leg.writeRaw(playFrame('update_light', { chunkX: 40, chunkZ: -40, ...LIGHT }), { state: 'play', name: 'update_light' })
+    await settleUntil(() => received.includes('update_light'), 'the chunk no refused square can exclude')
+
+    assert.equal(leg.metrics.policyRefused + leg.metrics.stateRefused, 1, 'the fixture refused the one declaration')
+    assert.equal(leg.metrics.clientViewWithheld, 0, 'a square the client never read excludes nothing')
+    assert.deepEqual(clientErrors, [])
+  })
+})
+
+test('#1040 a driver channel that was told no square withholds no chunk', async () => {
+  await withDrivingClient(async ({ leg, received, clientErrors }) => {
+    // A frame nothing can place is a frame this leg must not decide about:
+    // withholding a chunk a client would have kept is a hole no later frame fills.
+    leg.writeRaw(playFrame('map_chunk', {
+      x: 40, z: -40, heightmaps: [], chunkData: Buffer.alloc(0), blockEntities: [], ...LIGHT
+    }), { state: 'play', name: 'map_chunk' })
+    await settleUntil(() => received.includes('map_chunk'), 'the chunk with no square to judge it by')
+
+    assert.equal(leg.metrics.clientViewWithheld, 0)
+    assert.deepEqual(leg.metrics.clientWithheldByName, {})
+    assert.deepEqual(clientErrors, [])
+  })
+})

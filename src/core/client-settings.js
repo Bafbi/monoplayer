@@ -15,6 +15,12 @@
 // Everything here is pure: encode, decode, validate, merge. The core decides
 // when to write; the legs decide how the bytes leave.
 //
+// #1040: and the arithmetic of the square a client keeps, which is the client's fact and
+// not its role's: the chunk a block coordinate falls in, and whether a chunk is inside a
+// centre and a radius (`chunkOfBlock`, `viewSquareHolds`). The front leg decides a chunk
+// frame with it, and the attach replay states the square with it, so the two answers cannot
+// drift apart.
+//
 // Why the view distance is the backend's: the server caps how far it sends
 // chunks, and a client that asks for less makes the server send less. A
 // vanilla client asks for its own render distance; the puppet asks for the
@@ -117,6 +123,40 @@ export function capFromLogin (data) {
 export function chunkBoundFor (viewDistance) {
   if (!isIntBetween(viewDistance, 0, 127)) return null
   return (2 * viewDistance + 3) ** 2
+}
+
+// #1040: the square a client keeps, as arithmetic.
+//
+// A client is told one centre and one radius, and it answers every chunk frame outside
+// that square with "Ignoring chunk since it's not in the view range" and stores nothing.
+// The fact is the client's, not the role's: a driver's channel keeps a square exactly as
+// a spectator's does, and a chunk frame the driver would discard buys it a warn line and
+// no terrain. One rule, read by the leg that decides a frame and by the replay that
+// states the square (#1040).
+//
+// The boundary is the server's own convention: a chunk at exactly the declared radius is
+// inside it. Only a client's own log measures that edge, which is a two-client run (#634)
+// rather than a test here.
+
+// The chunk a block coordinate falls in. A chunk is 16 blocks, and the world runs to
+// negative coordinates, so the division rounds down rather than toward zero: block -1 is
+// chunk -1, not chunk 0.
+export const BLOCKS_PER_CHUNK = 16
+
+export function chunkOfBlock (coordinate) {
+  if (!Number.isFinite(coordinate)) return null
+  return Math.floor(coordinate / BLOCKS_PER_CHUNK)
+}
+
+// Whether a chunk is inside a square: { x, z, radius } with the centre and the radius as
+// chunk counts. Anything a caller cannot place answers false, so a caller that must not
+// decide about a frame asks a question that cannot say "outside".
+export function viewSquareHolds (square, chunkX, chunkZ) {
+  if (square === null || typeof square !== 'object') return false
+  const { x, z, radius } = square
+  if (!Number.isInteger(x) || !Number.isInteger(z) || !Number.isInteger(radius)) return false
+  if (!Number.isInteger(chunkX) || !Number.isInteger(chunkZ)) return false
+  return Math.max(Math.abs(chunkX - x), Math.abs(chunkZ - z)) <= radius
 }
 
 // Keep only the fields a client may report, with the vanilla type and range of

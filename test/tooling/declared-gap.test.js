@@ -79,7 +79,7 @@ const PUPPET = 'ea45ba2e-f47d-43ee-9604-b20af90be1f1'
 const SKIN_CONFIG = { picker: true, skin: { showPuppetSkin: true }, puppet: { username: 'Wiriaw', uuid: PUPPET } }
 
 // The two frames #645's gap is made of: ordinary cached state that says what the body is doing, and
-// that src/legs/live-front.js refuses a spectator live (`DRIVER_ONLY_FRAMES`).
+// that src/legs/live-front.js refuses a spectator live (`CHANNEL_FRAME_REASONS`).
 const MODE_FRAMES = new Set(['game_state_change', 'abilities'])
 
 // The proxy's own entries. The relayed player_info is a raw frame and belongs to the backend, so
