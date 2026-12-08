@@ -110,8 +110,7 @@ function noopTelemetry () {
 export function createTelemetry ({
   env = process.env,
   fetchImpl = globalThis.fetch,
-  clock = () => Date.now(),
-  log
+  clock = () => Date.now()
 } = {}) {
   const rawEndpoint = String(env.OTEL_EXPORTER_OTLP_ENDPOINT || env.MONOPLAYER_OTEL_ENDPOINT || '').trim()
   let endpoint = null

@@ -141,8 +141,9 @@ test('#635 movement inside one window is coalesced, and a still puppet is sent n
 
 test('#635 a world change destroys the id it gave, then spawns it again', () => {
   const virtual = createVirtualPlayers({ world: puppetAt(pose()), channels: roster(watcherChannel), entityType: PLAYER_TYPE })
-  const [spawn] = framesOn(virtual.owed({ at: 0 }), watcherChannel.id)
-  const id = spawn.packet.entityId
+  // The first sweep is what spawns the body; the destroy below names an id only
+  // because this call has already given it one.
+  virtual.owed({ at: 0 })
 
   // The client's entity map is voided by a play login or a respawn, so it holds no
   // entity for an id it was given before.

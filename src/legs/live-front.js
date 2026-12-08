@@ -3438,7 +3438,6 @@ export function createOfflineFrontLeg (options = {}) {
     log = () => {},
     wireCheck = null,
     wireMode = 'throw',
-    chat = 'read-only',
     dumpRaw = null,
     dumpFramed = null,
     // #391: the same fence-lift the offline backend leg takes, for the same

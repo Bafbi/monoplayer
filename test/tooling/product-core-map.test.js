@@ -110,8 +110,6 @@ const PAGE = read('docs/product-core.md')
 // the two tables and the function a lane applies to a leg.
 const EXPORT_ROWS = ['src/service/cli.js', 'src/service/wire-leg-to-core.js']
 
-const MODULE = EXPORT_ROWS[0]
-
 // The two config keys that hold the one list the picker offers. A key's name is the
 // page's name for it, so the guard resolves the switch from the key rather than keeping
 // a switch name of its own.

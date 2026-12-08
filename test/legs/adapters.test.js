@@ -845,7 +845,7 @@ test('#672 every leg answers a `call` row with the fields the core reads off it'
   }
   let checked = 0
   for (const [label, leg, table] of legsCarryingTheTables()) {
-    for (const { kind, name } of table.filter(row => row.kind === 'call')) {
+    for (const { name } of table.filter(row => row.kind === 'call')) {
       assert.ok(CALL_ROW_FIELDS[name] !== undefined,
         'the tables declare ' + name + ' as a call row now, and no case here says which fields the core reads off its answer')
       if (typeof leg[name] !== 'function') continue

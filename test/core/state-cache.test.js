@@ -14,7 +14,6 @@ import { DECISION, NOT_REPLAYABLE, clientboundPolicy, mayCrossToFront } from '..
 import { replayFrames } from '../../src/core/join-synth.js'
 
 const buf = label => Buffer.from(`cache:${label}`)
-const frame = name => ({ name, buffer: buf(name), data: {} })
 
 test('classification: per-leg-owned play frames are never cached', () => {
   for (const name of ['keep_alive', 'position', 'player_chat', 'profileless_chat', 'hide_message', 'system_chat', 'ping', 'bundle_delimiter']) {

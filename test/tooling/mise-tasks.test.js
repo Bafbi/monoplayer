@@ -232,6 +232,33 @@ test('the lint rung resolves every identifier its files read, not only their syn
   assert.match(config, /'no-undef': 'error'/, 'no-undef is the rule that catches a read of a name no scope declares')
 })
 
+// #1057: `no-undef` catches a read of a name no scope declares and says nothing
+// about a declaration nothing reads, so the rule that does was off and the class
+// was invisible. This pins the rule on, and it reads the config the lint stage
+// loads rather than its text: a comment naming a rule, or an options object the
+// block never passes, satisfies a search and not the gate.
+test('the lint rung fails on a declaration nothing reads, with the options the config sets (#1057)', async () => {
+  const blocks = (await import('../../eslint.config.js')).default
+
+  const covering = blocks.find(block => block.files?.includes('src/**/*.js'))
+  assert.ok(covering, 'a block of eslint.config.js covers src/')
+  const rule = covering.rules?.['no-unused-vars']
+  assert.ok(Array.isArray(rule), 'and that block turns no-unused-vars on, with an options object')
+  assert.equal(rule[0], 'error', 'a warning would leave the gate green with a dead declaration in the tree')
+  assert.deepEqual(rule[1], { vars: 'all', args: 'none', caughtErrors: 'all', ignoreRestSiblings: true },
+    'the options are this tree\'s: a parameter and a rest sibling are deliberate shape, a catch binding nothing reads is the outlier')
+
+  for (const block of blocks) {
+    const setting = block.rules?.['no-unused-vars']
+    const severity = Array.isArray(setting) ? setting[0] : setting
+    assert.notEqual(severity, 'off',
+      'the rule is never switched off: a file that needs an exception names the binding, so the rest of the file keeps being read')
+  }
+
+  assert.match(tasks.get('lint').description, /declaration nothing reads/,
+    'and the rung description says so, so deleting the rule is a visible edit')
+})
+
 // #846. `pnpm exec eslint` with no file list parses every `.js` and `.mjs` under
 // #846. `pnpm exec eslint` with no file list parses every `.js` and `.mjs` under
 // the working directory, gitignored or not. A throwaway script under `.scratch/`

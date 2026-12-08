@@ -194,9 +194,12 @@ function reads (text) {
     for (const match of line.matchAll(NAMED)) {
       found.push({ variable: match[1] ?? match[2], line: number })
     }
-    for (const whole of line.matchAll(EVERYTHING)) {
-      found.push({ variable: HANDOFF.test(line) ? WHOLE : UNFOLLOWED, line: number })
-    }
+    // One entry per match, and the line decides the variable, so the match itself
+    // is not read.
+    found.push(...Array.from(line.matchAll(EVERYTHING), () => ({
+      variable: HANDOFF.test(line) ? WHOLE : UNFOLLOWED,
+      line: number
+    })))
   }
   return found
 }

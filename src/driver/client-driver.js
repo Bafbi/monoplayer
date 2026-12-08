@@ -13,8 +13,7 @@ import net from 'node:net'
 export function createDriverClient ({
   host = process.env.GATEB_DRIVER_HOST || '127.0.0.1',
   port = Number(process.env.GATEB_DRIVER_PORT || 25599),
-  token = process.env.GATEB_DRIVER_TOKEN || '',
-  connectTimeoutMs = 5000,
+  token = process.env.GATEB_DRIVER_TOKEN || ''
 } = {}) {
   let requestSeq = 0
 

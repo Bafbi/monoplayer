@@ -57,7 +57,6 @@ test('deny: sessionserver says not joined → not_joined, stage login, attachDen
 
 test('deny: verify transport failure is hasjoined_failed (ok=false verdicts are not allow)', async () => {
   const events = new EventEmitter()
-  const seen = collectors({ events })
   const { check } = createAttachCheck({ events, log: noop })
   const result = await check({
     client: { username: 'Bafbi' },

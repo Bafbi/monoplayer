@@ -112,9 +112,6 @@ test('every Paper docs/custody.md writes is one a deploy tree declares, and that
     tree.objects
       .filter(object => object.kind === 'Deployment' && object.paper && object.name === deployment)
       .map(object => object.namespace)))]
-  const deployment = defaultDeployment()
-  const writable = papers(deployment)
-
   const commands_ = commands(read(PAGE))
   assert.ok(commands_.length > 0,
     PAGE + ' prints no --namespace on a backend-whitelist command, and it is the page that gives that command')

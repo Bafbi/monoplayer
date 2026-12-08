@@ -57,12 +57,13 @@ run = "mise deps install"
 # https://mise.jdx.dev/tasks/running-tasks.html#pass-arguments
 
 [tasks.lint]
-description = "Syntax-check every source, test, tool, and shell script, resolve every identifier they read, and prove the panel's committed stylesheet is what its source compiles to."
+description = "Syntax-check every source, test, tool, and shell script, resolve every identifier they read, report a declaration nothing reads, and prove the panel's committed stylesheet is what its source compiles to."
 # The stylesheet check compiles Tailwind, which is a dev dependency, so lint needs
 # the install like the test rung does. Without it a fresh checkout would fail the
 # gate on a missing compiler instead of on a stale bundle.
-# The resolve stage is ESLint with one rule, `no-undef` (eslint.config.js, #540). It
-# is a dev dependency for the same reason as the compiler: the gate runs it and the
+# The resolve stage is ESLint with two rules: `no-undef` (#540) and
+# `no-unused-vars` (#1057), which is the same scope graph read the other way. It is
+# a dev dependency for the same reason as the compiler: the gate runs it and the
 # image never does.
 # It is handed the files git owns, because `pnpm exec eslint` with no file list
 # parses every `.js` and `.mjs` under the working directory, gitignored or not. A

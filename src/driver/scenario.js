@@ -262,7 +262,7 @@ export async function runDriverLane ({
       try {
         initial = await driver.request('status', {}, { timeoutMs: 4000 })
         recordDriverOp('status', {}, initial, 'probe')
-      } catch (error) {
+      } catch {
         limitations.push('pre-run client was not reachable through the driver tunnel; going straight to a host-side relaunch')
       }
       if (initial && initial.ok) {
@@ -532,7 +532,7 @@ export async function runDriverLane ({
             break
           }
           finalStatus = result.ok ? result.data : finalStatus
-        } catch (error) {
+        } catch {
           // keep polling; the socket may hiccup as the connection drops
         }
         await sleep(500)
