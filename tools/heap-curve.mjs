@@ -16,7 +16,23 @@
 // 505-517 MB, 94 s after start. A heap that dies that fast is a leak or a multiplier, and
 // the two are told apart by whether the heap returns to its baseline once the work
 // settles. Each command prints one JSON record per reading and a summary whose `verdict`
-// is the answer: `freed` is a multiplier that releases, `retained` is a leak.
+// is the answer: `freed` is work that releases what it allocated, `retained` is work that
+// does not.
+//
+// Read `freed` as narrowly as it is written. It means the HEAP returned, so the frame
+// and object churn of that path cannot exhaust V8. It does not mean the path holds
+// nothing: `pack` is the case that proves the difference, because 19 MB of pack bytes
+// live in `external` the whole time and a heap curve cannot see one byte of it. Those
+// bytes can still end a process, at the container's limit rather than V8's, so a verb
+// that reads `external` is the only one that answers a question about them.
+//
+// Which figure answers which question:
+//
+//   heapUsed   churn on the V8 heap. Exhausting it is "Ineffective mark-compacts near
+//              heap limit", the sentence this lane died with.
+//   external   buffers at or over Buffer.poolSize, which V8 allocates outside the heap.
+//   rss        both of those plus the code, the stack, and freed-but-unreturned buffers.
+//              Exhausting it is the kernel killing the container.
 //
 // The seam is the fake-integration rig (test/support/harness.js), because memory is the
 // one thing a live lane cannot be asked about: the lane that died is gone, and a
