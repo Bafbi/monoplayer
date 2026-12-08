@@ -22,7 +22,7 @@ function snapshot (overrides = {}) {
     entities: [],
     inventories: [entry('window_items', { windowId: 0 })],
     latest: [entry('update_health')],
-    generic: [entry('bossbar')],
+    generic: [entry('sound_effect')],
     ...overrides
   }
 }
@@ -96,7 +96,7 @@ test('the domains sum to what the replay writes', () => {
     entities: snapshot({ entities: [spawn(99), metadata(99), metadata(55)] }),
     merged: snapshot({
       entities: [spawn(99), metadata(99)],
-      generic: [move(99, 1), entry('bossbar'), move(99, 2)]
+      generic: [move(99, 1), entry('sound_effect'), move(99, 2)]
     }),
     preWarm: snapshot({ prefix: [entry('login', { entityId: 42 }), spawn(99), metadata(55)] }),
     // #1096: the replay withholds a batch start no finish closes, so the prefix count

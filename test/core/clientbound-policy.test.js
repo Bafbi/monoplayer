@@ -156,6 +156,39 @@ test('#1027 the chat mode has no say over player_info, which is live-only for it
   assert.equal(mayCrossToFront('play', 'player_info', { chat: 'off' }), true, 'player_info is not chat')
 })
 
+// #1028: the other three families of the same class — an id and an operation on
+// a record the client keeps. The disposition and its reason live in the cache's
+// declaration (KEYED_OPERATION_FRAMES, src/core/state-cache.js), and the audit
+// there reads the decision back from it. What is here is the difference between
+// them: `boss_bar` is the family the client disconnects on, so it takes no live
+// frame either, and the two the client tolerates still cross live.
+test('#1028 the id-keyed families the replay withholds still cross live, except the one that disconnects', () => {
+  // The overlay dereferences the bar the frame mutates
+  // (BossHealthOverlay.updateName), so an update with no add behind it ends the
+  // session whether it arrives live or in a replay.
+  assert.equal(clientboundPolicy('play', 'boss_bar').decision, DECISION.BLOCK)
+  assert.equal(clientboundPolicy('play', 'bossbar').decision, DECISION.BLOCK, 'the spelling the fakes use is the same state')
+  for (const name of ['boss_bar', 'bossbar']) {
+    assert.equal(mayCrossToFront('play', name), false, name)
+    assert.equal(mayCrossToFront('play', name, { chat: 'full' }), false, `${name} is not chat`)
+  }
+
+  // A team or an objective the client does not have is tolerated: the one is a
+  // logged warning and a return, the other a silent no-op. So the live frame
+  // crosses and only the replay is refused, which costs the nametags and
+  // colours of a team created before the attach, and the sidebar of such an
+  // objective.
+  for (const name of ['teams', 'scoreboard_objective']) {
+    const policy = clientboundPolicy('play', name)
+    assert.equal(policy.decision, DECISION.LIVE_ONLY, name)
+    assert.equal(policy.relay, true, name)
+    assert.equal(policy.cache, false, name)
+    assert.equal(policy.replay, false, name)
+    assert.equal(mayCrossToFront('play', name, { chat: 'off' }), true, `${name} still crosses: it is not chat`)
+    assert.equal(NOT_REPLAYABLE.has(name), true, `${name} is never replayed`)
+  }
+})
+
 test('login is cache-only and per-leg frames never cross', () => {
   assert.equal(clientboundPolicy('play', 'login').decision, DECISION.CACHE_ONLY)
   assert.equal(clientboundPolicy('play', 'login').relay, false)
@@ -168,7 +201,7 @@ test('login is cache-only and per-leg frames never cross', () => {
 })
 
 test('ordinary state frames cache and relay', () => {
-  for (const name of ['map_chunk', 'block_change', 'update_health', 'window_items', 'teams']) {
+  for (const name of ['map_chunk', 'block_change', 'update_health', 'window_items', 'sound_effect']) {
     const policy = clientboundPolicy('play', name)
     assert.equal(policy.decision, DECISION.STATE, name)
     assert.equal(policy.cache, true, name)

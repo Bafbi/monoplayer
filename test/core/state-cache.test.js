@@ -38,7 +38,11 @@ test('classification: chunk/block/entity/inventory/latest/generic domains', () =
   assert.equal(classifyPlay('entity_metadata').domain, 'entity')
   assert.equal(classifyPlay('window_items').domain, 'inventory')
   assert.equal(classifyPlay('health').domain, 'latest')
-  assert.equal(classifyPlay('bossbar').domain, 'generic')
+  assert.equal(classifyPlay('sound_effect').domain, 'generic')
+  // #1028: the spelling the fakes use follows the family. `bossbar` is the
+  // same state as the blocked `boss_bar`, so a fake that still sends it is
+  // dropped too and cannot replay the family the policy refuses.
+  assert.equal(classifyPlay('bossbar').domain, 'drop')
 })
 
 test('classification: configuration keep-alives drop, unknown config frames cache', () => {
@@ -106,7 +110,7 @@ test('bounded rings overflow honestly (counted eviction, FIFO); the entity bound
   const cache = createStateCache({ maxBlocks: 3, maxGeneric: 2, maxEntities: 2 })
   cache.push('play', 'chunk_batch_finished', buf('warm'))
   for (let i = 0; i < 5; i++) cache.push('play', 'block_update', buf(`b${i}`), { x: i, z: 0 })
-  for (let i = 0; i < 4; i++) cache.push('play', 'bossbar', buf(`g${i}`), {})
+  for (let i = 0; i < 4; i++) cache.push('play', 'sound_effect', buf(`g${i}`), {})
   for (let i = 0; i < 3; i++) cache.push('play', 'entity_metadata', buf(`e${i}`), { entityId: i })
 
   const snap = cache.snapshot()
@@ -487,7 +491,7 @@ test('restore puts a snapshot back exactly, warm and sequence numbers included',
   cache.push('play', 'window_items', buf('window'), { windowId: 0 })
   cache.push('play', 'set_slot', buf('slot'), { windowId: 0, slot: 40 })
   cache.push('play', 'health', buf('health'), { health: 20 })
-  cache.push('play', 'bossbar', buf('bossbar'), { uuid: 'b1' })
+  cache.push('play', 'sound_effect', buf('sound_effect'), { uuid: 'b1' })
   cache.push('play', 'map_chunk', buf('chunk'), { x: 0, z: 0 })
   cache.push('configuration', 'registry_data', buf('registry'), {})
   const before = cache.snapshot()
@@ -509,7 +513,7 @@ test('restore puts a snapshot back exactly, warm and sequence numbers included',
   )
   assert.deepEqual(after.blocks.map(entry => entry.name), ['block_update'])
   assert.deepEqual(after.latest.map(entry => entry.name), ['health'])
-  assert.deepEqual(after.generic.map(entry => entry.name), ['bossbar'])
+  assert.deepEqual(after.generic.map(entry => entry.name), ['sound_effect'])
   assert.deepEqual(after.inventories.map(entry => entry.name), ['window_items', 'set_slot'])
   assert.deepEqual(after.chunks.map(entry => entry.data.x), [0])
   assert.deepEqual(after.config.map(entry => entry.name), ['registry_data'])
@@ -646,6 +650,103 @@ test('#1027 a replay carries no tracked_waypoint update with no track behind it'
     'a replay carries no waypoint: a locator bar is a nicety, a crash is not'
   )
   assert.equal(mayCrossToFront('play', 'tracked_waypoint'), false, 'and no live update reaches a client that missed the track')
+})
+
+// #1028: the same class, three families further on. `boss_bar`, `teams` and
+// `scoreboard_objective` are keyed by an id and carry an operation, and all
+// three were replayed from the generic ring, so a replay could hand a client an
+// operation whose record the ring had evicted.
+//
+// The property is #1027's: a replay carries no operation whose record it does
+// not also carry. Two of the three keep it by never replaying the family, and
+// the client tolerates the half pair for exactly those two — a team or an
+// objective it does not have is a warning and a return, or a silent no-op — so
+// they still cross live. `boss_bar` does not: the overlay dereferences the bar
+// the update names, so a live update is as fatal as a replayed one and the
+// family is blocked.
+//
+// Each case is red by construction the way #1027's are: the add goes in, the
+// ring is filled until the add is evicted, the operation goes in, and the
+// assertion is on the frames the cache replays.
+
+const BOSS_BAR = 'a4b1c9d2-0f3e-4a55-9b21-7c8d9e0f1a2b'
+const TEAM = 'blue'
+const OBJECTIVE = 'kills'
+
+test('#1028 a replay carries no boss_bar, so no operation arrives without its add', () => {
+  const cache = createStateCache({ maxGeneric: 4 })
+  cache.push('play', 'chunk_batch_finished', buf('marker'), {})
+  cache.push('play', 'boss_bar', buf('add'), { entityUUID: BOSS_BAR, action: 0 })
+  fillRing(cache)
+  // The update the report carried: a name change for a bar whose add the ring
+  // had already evicted.
+  cache.push('play', 'boss_bar', buf('update_name'), { entityUUID: BOSS_BAR, action: 3 })
+
+  // The fixture is the reported shape, not a guess at it: the ring that held
+  // the add no longer does when the operation arrives.
+  assert.equal(
+    cache.snapshot().generic.some(entry => entry.buffer.toString() === 'cache:add'),
+    false,
+    'the ring lost the boss bar add before the operation arrived'
+  )
+  // The decision: no boss bar at all, so an operation cannot arrive without the
+  // add it mutates. Not replayed, because the ring lost the add, and not
+  // relayed live either, because the client attaches after the puppet joined
+  // and missed the add the same way.
+  assert.deepEqual(
+    replayFrames(cache.snapshot()).filter(entry => entry.name === 'boss_bar'),
+    [],
+    'a replay carries no boss bar: a bar is a nicety, a crash is not'
+  )
+  assert.equal(mayCrossToFront('play', 'boss_bar'), false, 'and no live operation reaches a client that missed the add')
+  // The spelling the fakes use is the same state, so it takes the same decision.
+  assert.equal(mayCrossToFront('play', 'bossbar'), false, 'the fixture spelling is blocked beside it')
+})
+
+test('#1028 a replay carries no team, and a live change still crosses', () => {
+  const cache = createStateCache({ maxGeneric: 4 })
+  cache.push('play', 'chunk_batch_finished', buf('marker'), {})
+  cache.push('play', 'teams', buf('add'), { team: TEAM, mode: 'add' })
+  fillRing(cache)
+  cache.push('play', 'teams', buf('change'), { team: TEAM, mode: 'change' })
+
+  assert.equal(
+    cache.snapshot().generic.some(entry => entry.buffer.toString() === 'cache:add'),
+    false,
+    'the ring lost the team add before the change arrived'
+  )
+  // The decision: the replay carries none, and the live frame still crosses,
+  // because the client logs an unknown team and returns before it dereferences
+  // (ClientPacketListener, "Received packet for unknown team").
+  assert.deepEqual(
+    replayFrames(cache.snapshot()).filter(entry => entry.name === 'teams'),
+    [],
+    'a replay carries no team: the ring lost the add it would have to carry first'
+  )
+  assert.equal(mayCrossToFront('play', 'teams'), true, 'a live team frame still crosses: the client tolerates one it does not have')
+})
+
+test('#1028 a replay carries no objective, and a live change still crosses', () => {
+  const cache = createStateCache({ maxGeneric: 4 })
+  cache.push('play', 'chunk_batch_finished', buf('marker'), {})
+  cache.push('play', 'scoreboard_objective', buf('add'), { name: OBJECTIVE, action: 0 })
+  fillRing(cache)
+  cache.push('play', 'scoreboard_objective', buf('change'), { name: OBJECTIVE, action: 2 })
+
+  assert.equal(
+    cache.snapshot().generic.some(entry => entry.buffer.toString() === 'cache:add'),
+    false,
+    'the ring lost the objective add before the change arrived'
+  )
+  // The decision: the replay carries none, and the live frame still crosses,
+  // because the client resolves the objective and wraps its work in a null
+  // check with no else, so an update it cannot resolve is a silent no-op.
+  assert.deepEqual(
+    replayFrames(cache.snapshot()).filter(entry => entry.name === 'scoreboard_objective'),
+    [],
+    'a replay carries no objective: the ring lost the add it would have to carry first'
+  )
+  assert.equal(mayCrossToFront('play', 'scoreboard_objective'), true, 'a live objective frame still crosses: the client tolerates one it does not have')
 })
 
 test('#1027 one frame per name holds only last-wins frames, checked against the frame table', () => {

@@ -128,6 +128,17 @@ export const OPERATION_SELECTORS = new Set(['action', 'mode', 'operation'])
 //                          family is a defect this ticket did not take, and the
 //                          reason names that ticket.
 //
+// The property the three dispositions serve (#1028): a replay carries no
+// operation whose record it does not also carry. A row is one of the two ways
+// to keep it — the family never replays, or a later frame really does supersede
+// the whole value — and the third, a domain keyed like the family so the replay
+// can carry both the add and the newest operation, is #1030's.
+//
+// The property holds for the families this map declares, and a frame that names
+// another family's record without carrying a selector is outside it by
+// construction: the audit cannot see such a frame, so it cannot hold it. That
+// blind spot and the guard that closes it are #1111.
+//
 // A name the vendored table gives a selector to, and that is not declared here,
 // fails the audit. So does a declared name the table no longer carries.
 export const KEYED_OPERATION_FRAMES = new Map([
@@ -143,18 +154,18 @@ export const KEYED_OPERATION_FRAMES = new Map([
   }],
   ['boss_bar', {
     operation: 'action',
-    disposition: 'replayed-from-recency',
-    reason: 'add, remove and eight UPDATE_* actions keyed by bar uuid, replayed from the generic ring. A bar whose add the ring evicted is lost, which is the #1027 defect one family over: #1028'
+    disposition: 'blocked',
+    reason: 'add, remove and four update actions keyed by bar uuid, and the overlay dereferences the bar for every update it does not resolve first (BossHealthOverlay.updateName is events.get(uuid).setName(...), no null check), so an update with no add behind it is a NullPointerException on the render thread and a disconnect. A client attaches after the puppet joined, so a live update is as fatal as a replayed one, and blocked is the only disposition that keeps both off the wire: a session has no boss bar'
   }],
   ['teams', {
     operation: 'mode',
-    disposition: 'replayed-from-recency',
-    reason: 'create, remove and update keyed by team name, replayed from the generic ring. Same defect as boss_bar: #1028'
+    disposition: 'live-only',
+    reason: 'add, remove, change, join and leave keyed by team name. The client tolerates the half pair: an update for a team it does not have logs "Received packet for unknown team" and returns before it dereferences, so the live frame crosses and the replay does not, which costs a spectator the teams created before it attached, and their nametags and colours with them'
   }],
   ['scoreboard_objective', {
     operation: 'action',
-    disposition: 'replayed-from-recency',
-    reason: 'add, remove and change keyed by objective name, replayed from the generic ring. Same defect as boss_bar: #1028'
+    disposition: 'live-only',
+    reason: 'add, remove and change keyed by objective name. The client tolerates the half pair the same way: an update for an objective it does not have is a silent no-op, because the handler resolves it and wraps its work in a null check with no else, so the live frame crosses and the replay does not, which costs a spectator the objectives created before it attached, and the sidebar with them'
   }],
   ['tile_entity_data', {
     operation: 'action',
