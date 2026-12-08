@@ -462,6 +462,38 @@ test('#616 a disconnect refused by a claim is counted in the refusal map', async
   }, { callIns: { setConnectClaimedBody: dialNothing } })
 })
 
+// #1015: the sentence a player reads when the lane has no free body. The server they
+// clicked is answering, and the incident's title told them it was not, which sends them
+// to debug the wrong machine. The title names the server the lane is on instead, and the
+// claim is released: it dialled nothing, so it holds nothing, and the row goes back to
+// unclaimed for the next player.
+test('#1015 a claim the lane has no free body for is titled with the server that holds it', async () => {
+  const HELD = 'sky-2.excalia.fr:25565'
+  const dialNothing = () => ({ connected: false, reason: 'one_body', body: SLUG, on: HELD })
+  await withPickerLane(async ({ leg, lines, dialogs, clientErrors, click }) => {
+    click(verbIdFor('claim', SERVER))
+    // The list comes back, titled with the truth: the lane is serving sky-2, and the
+    // server the player clicked answered.
+    await settleUntil(() => dialogs.length === 2, 'the list the refused landing returns to')
+
+    const [restored] = records(lines, 'pickerClaimRestored')
+    assert.equal(restored.reason, 'one_body')
+    assert.equal(restored.server, SERVER)
+    assert.equal(restored.on, HELD, 'the record carries the server the sentence names')
+    const title = String(dialogTitle(dialogs[1]))
+    assert.equal(title, 'Choose a server - this lane is serving ' + HELD + ', so it cannot serve ' + SERVER + ' yet')
+    assert.doesNotMatch(title, /did not answer/, 'a server that answered is never told it did not')
+
+    // The claim dialled nothing, so it holds nothing.
+    assert.deepEqual(leg.claims, [], 'the refused claim released the row it named')
+    const [released] = records(lines, 'pickerClaimReleased')
+    assert.equal(released.reason, 'landing_refused')
+    assert.equal(released.refusal, 'one_body')
+    assert.equal(released.body, SLUG)
+    assert.deepEqual(clientErrors, [])
+  }, { callIns: { setConnectClaimedBody: dialNothing } })
+})
+
 test('#615 a verb this dialog does not offer is refused in words that name it', async () => {
   await withPickerLane(async ({ leg, lines, disconnects, clientErrors, click }) => {
     // The one click this file composes by hand: `verbIdFor` throws for a verb the

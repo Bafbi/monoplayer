@@ -699,13 +699,14 @@ const BACKEND_READINGS = readings(
 const REAL_FRONT_LEG = {
   ...FRONT_LANE,
   ...FRONT_READINGS,
+  releaseClaimOn: 'the core releases the claim on a body a followed transfer took to another server with nobody standing in it (#1015). No row names it because it is not a registration: the core calls it when the body moves',
   channels: 'the channels this leg holds, one record per connection delivered a body. The core reads it (#636), and no table names a reading, because a row names a function the core registers or calls',
   setErrorHandler: 'the front leg logs its own socket errors through this hook, which the core registers nowhere. The row of this name on the backend leg is that leg\'s (#667)'
 }
 
 const REAL_BACKEND_LEG = {
   ...BACKEND_READINGS,
-  target: 'the body this leg dialled, which the core reads to bind a frame to a body (syncDialledBody, src/service/monoplayer.js)',
+  target: 'the body this leg dialled, which the core reads to bind a frame to a body (syncDialledBody) and, when a refusal names the server the lane is on, to spell that address (servingAddress), both in src/service/monoplayer.js',
   close: 'the socket\'s own ending, which a lane and the rungs that stop it call (src/ladder/*, test/legs/backend-close.test.js). The core ends a session through `end`',
   forwarderStats: 'the leg\'s own frame counters, which src/service/start-live.js prints on its heartbeat line and no core reads'
 }
@@ -720,7 +721,8 @@ const MEMBERS_OUTSIDE_THE_TABLES = {
       'clientDisconnect', 'clientReconfigured', 'reconfigurations', 'claim', 'releaseClaim'
     ], SCRIPT_HOOK),
     channels: 'the channels a test planted. The core makes the same read on a real leg (#636)',
-    client: 'the client the double pretends to serve, which a test names'
+    client: 'the client the double pretends to serve, which a test names',
+    releaseClaimOn: 'the same release the core makes on a real leg, recorded by the double (#1015)'
   },
   'live backend leg': REAL_BACKEND_LEG,
   'real backend leg': REAL_BACKEND_LEG,

@@ -121,11 +121,11 @@ attribute instead.
 | `domains.entities` | count, frames | Entity-state frames from the entity domain. |
 | `domains.inventories` | count, frames | Window base and slot frames. |
 | `domains.latest` | count, frames | Frames from the domain that keeps only the newest frame per name (`abilities`, `held_item_slot`, `advancements`, and the rest of that set in `src/core/state-cache.js`). |
-| `domains.generic` | count, frames | Frames from the generic domain, which includes the relative-move frames. Each row counts the frames its domain stores. The attach stream sends the relative-move frames right after the entity domain's, in capture order, and they are still counted here. `player_info` and `tracked_waypoint` are in no domain (#1027). The first is relayed live and never replayed, and the second does not cross at all. |
+| `domains.generic` | count, frames | Frames from the generic domain, which includes `player_info` and the relative-move frames. Each row counts the frames its domain stores. The attach stream sends the relative-move frames right after the entity domain's, in capture order, and they are still counted here. |
 | `entities.replayed` | count, bodies | Distinct entity ids the attach stream gives a spawn, by `spawn_entity` or its pre-rename spelling `add_entity`. This counts bodies where `replayed` counts frames, and `players.bodies` is a subset of it. |
 | `entities.withoutSpawn` | count, frames | `entity_metadata` frames naming an entity id with no spawn earlier in the same attach stream. **Non-zero is #213's defect, measured**: the client was told about a body it never saw appear. A spawn in the join prefix counts, so a pre-warm attach is not reported as every body missing one. A metadata frame whose decoded `entityId` is absent cannot be attributed and is not counted. |
-| `players.info` | count, identities | Distinct player identities the replayed `player_info` frames leave listed. Zero on every attach: the frame is relayed live and never replayed (#1027), so the only entries a client is given are the ones the proxy writes itself (#614, #618). The count and `players.bodies` are kept until #1029 retires them. |
-| `players.bodies` | count, bodies | Distinct spawned ids whose spawn carried a UUID a replayed `player_info` names. Zero on every attach, for the reason `players.info` gives, and kept until #1029 retires the pair. |
+| `players.info` | count, identities | Distinct player identities the `player_info` frames leave listed: the tab list this client is told about. A frame that unlists one removes it, and an update that carries neither `add_player` nor `update_listed` cannot list one on its own. |
+| `players.bodies` | count, bodies | Distinct spawned ids whose spawn carried a UUID that tab list names, so a body for a player the tab list lists. A body the tab list does not name is not counted, which makes `players.info` above `players.bodies` the shape the report in #218 describes. |
 | `dialogs.held` | count, dialogs | Control dialogs held for a client when this attach ran. The holder keeps one at a time, so this is 0 or 1. |
 | `dialogs.resent` | count, dialogs | Dialogs this attach wrote to the client: 0 or 1. Written after the attach stream, as a dialog always is. |
 | `packs.held` | count, packs | Resource packs the holder kept for the play state when this attach ran. |
@@ -460,9 +460,25 @@ driver who stands in the way on a refusal, and the claimant on a grant. A
 refusal adds the `text` the client is sent,
 and its `reason` is `body_claimed` when another connection holds the body and
 `claim_held` when this connection already holds one.
-`pickerClaimReleased` is written when the connection that held the claim ends,
-and it says who claimed the body and why the connection ended. It carries no
-claim report, because a release grants nothing. A granted claim whose phase-end
+`pickerClaimReleased` is written when a claim ends, and it says who claimed the
+body. Two occasions write it. A connection that ends releases the claim it held, and
+its `reason` is why the connection ended. A landing the lane had no free body for
+releases it while the connection is still open, because the claim dialled nothing and
+holds nothing: that `reason` is `landing_refused`, and the refusal's own word rides
+beside it in `refusal` (#1015). It carries no claim report, because a release grants
+nothing.
+
+A transfer that takes the body to another server with no driver and no watcher left in
+it releases the claim too. That release has no connection to name, so it is the
+service's line, `claimReleased`: `body`, `on` the address the body is on now, and
+`claimedBy` the player whose hold ended (#1015). It is not a `pickerClaimReleased`,
+because no connection asked for it.
+
+`pickerClaimRestored` carries `on` beside `reason`: the address the lane's own body is
+on when the reason is a lane limit, and null otherwise, so the title the client reads
+and the record an operator reads name the same machine (#1015).
+
+A granted claim whose phase-end
 write threw writes `pickerClaimFinishFailed` instead of `pickerClaimLanded`: the
 `error` the write threw, then the `reason` this page's refusal map is keyed by
 (`finish_failed`) and the `text` the client was told, since the call that composed

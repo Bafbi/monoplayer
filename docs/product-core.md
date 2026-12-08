@@ -46,6 +46,7 @@ invocation is refused: with no `MONOPLAYER_BACKEND_HOST` and no `--config`,
 |---|---|---|
 | `src/core/state-cache.js` | Bounded state cache: join prefix + configuration replay prefix + per-domain warm state | pure |
 | `src/core/body-caches.js` | The cache each body owns: one state cache per body, created on its first dial and shared by that body's readers | pure |
+| `src/core/body-availability.js` | Whether a claim may dial a body: the body the session holds now, or the one a dial is in flight for, and the word a refusal carries (#1015) | pure |
 | `src/core/join-synth.js` | Ordered attach stream from a snapshot: config replay, join prefix, ONE synthesized position per attach, warm domains | pure |
 | `src/core/preauth-window.js` | The count of sockets inside the pre-auth window, and the total cap on it (#201) | pure |
 | `src/core/identity.js` | Front-leg identity gate: the Login Start whitelist review, denying **before Login Success** by construction. The attach check's session step is the front leg's, so this module keeps no second pass (#721) | pure |
@@ -112,14 +113,9 @@ invocation is refused: with no `MONOPLAYER_BACKEND_HOST` and no `--config`,
 - Not cacheable (from `clientbound-policy.js`): per-leg mechanics
   (`keep_alive`, `position`, `ping`, bundle delimiters), live-only chat and
   per-request answers (`system_chat`, `profileless_chat`, `player_chat`,
-  `ping_response`, `nbt_query_response`), every blocked connection-control
-  frame, and `tracked_waypoint` (#1027). Chat is relayed live, never replayed;
-  the chat mode decides which of the three frames crosses.
-- `player_info` relays live and is not cacheable (#1027). It is a record per
-  player uuid with an `ADD_PLAYER` and seven `UPDATE_*` actions, and a replay
-  from a bounded window handed a client an update whose add it had dropped: the
-  client ignored the update and skipped that body. A spectator's entry for the
-  body is the one the proxy writes per attach.
+  `ping_response`, `nbt_query_response`), and every blocked connection-control
+  frame. Chat is relayed live, never replayed; the chat mode decides which of
+  the three frames crosses.
 
 ### One cache per body (`body-caches`)
 
@@ -143,7 +139,11 @@ on, and releases the target body's cache with the target's session.
 
 What still serves one body at a time is the session, not the cache: a session
 holds one backend connection. A leg per body is #261, and a channel that
-delivers a body to a client is #269.
+delivers a body to a client is #269. So a claim on a second server is refused with
+`one_body` while the lane is serving one, and the sentence names the server that holds
+it, because that is the row whose Disconnect frees the lane (#1015). What it frees is
+the body the session holds: an ended body is free at once, and a transfer that took the
+body elsewhere releases the claim nobody is left in.
 
 ### Attach stream order (`join-synth.synthAttach`)
 
@@ -441,11 +441,17 @@ unclaimed, which is a body a client may watch.
   until a body gets a leg of its own (#261) and a channel to be delivered through
   (#269). The same body may be dialled again after its session faults, because that
   is one body and one cache.
-- **A body that does not answer gives the picker back (#258).** A refused dial, a
-  body that never warms, and a row whose name is not an address all end the same
-  way: the client reads the list again, titled with the body that did not answer.
-  Its claim still stands, because a claim belongs to the connection (#267), so the
-  client may click `Claim` again. A second claim on a body that is connected and not
+- **A body that does not let the client in gives the picker back (#258, #1015).** A
+  refused dial, a body that never warms, and a row whose name is not an address all
+  end the same way: the client reads the list again. The title names which fact
+  refused it. The lane is serving another body, and the title names the server that
+  body is on. The dial did not answer. The server answered and could not be entered.
+  Or the lane itself could not join it. A player with a working server told it was
+  down debugs the wrong machine, which is what one title for all four did.
+  Its claim still stands, because a claim belongs to the connection (#267), unless the
+  lane had no free body for it: a claim that dialled nothing holds nothing, so it is
+  released and the row goes back to unclaimed. Either way the client may click
+  `Claim` again. A second claim on a body that is connected and not
   yet warm waits on that body again. It does not dial a second body, and it does not
   refuse a client the picker just invited. A body that accepted every frame and then
   refused the finish is the one case the client is ended in words instead.
@@ -1033,6 +1039,11 @@ frontLeg = {                      // a body's channels: its driver and its spect
   close()                         // destroys every client socket and closes the listener.
                                   // It resolves on the close callback and holds no bound, unlike
                                   // the backend's (#690)
+  releaseClaimOn(body)            // releases the claim the leg holds on one body, and answers
+                                  // the claim it released or null. The core calls it when a
+                                  // transfer takes the body to another server and no driver or
+                                  // watcher is left in it, so the row the player clicked stops
+                                  // reading claimed and the body can be ended from it (#1015)
 }
 ```
 
@@ -1046,7 +1057,9 @@ The leg keeps one channel per connection: its role, what it has been sent, and i
 own client information (`src/core/channels.js`). The claim decides who drives
 (`src/core/claims.js`); a channel is what each connection is handed, and a
 spectator's frames never reach the core's pipeline. The claim on a body belongs to the
-leg, so the core asks it rather than keeping a copy of the board. A move asks the leg to
+leg, so the core asks it rather than keeping a copy of the board. A body a transfer
+takes to another server with no driver and no watcher left in it is released through the
+leg, so the row the player clicked stops reading claimed (#1015). A move asks the leg to
 open one more configuration round on the driver's own connection, and the leg answers
 whether it started and why not.
 
