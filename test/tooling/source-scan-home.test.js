@@ -33,6 +33,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+import { callSpans, payloadNames } from '../support/source-scan.js'
+
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const SELF = fileURLToPath(import.meta.url)
 const TEST_DIR = path.join(ROOT, 'test')
@@ -166,6 +168,28 @@ test('the message names the file, the line, the counter, and the home to use', (
   assert.match(text, /test\/tooling\/x\.test\.js:4/, 'the file and the line: ' + text)
   assert.match(text, /depth \+= 1/, 'the counter it found: ' + text)
   assert.match(text, /test\/support\/source-scan\.js/, 'the home to use instead: ' + text)
+})
+
+// The payload reader, cased on its own shapes rather than on a site that happens to write one:
+// punctuation inside a payload belongs to the value it sits in, and a comma is not what ends a field.
+// Two write records under src/panel/ read `100)` as a field until #999, and thirteen payloads under
+// src/ explain a field in a comment that holds commas of its own. The two shapes it cannot read are
+// cased beside them, because each is a decision and not an accident: a spread throws, and a payload
+// with nothing to say is [].
+test('the payload reader reads a comma inside a call, and a comma in a comment, as text', () => {
+  const cased = source => {
+    const [call] = callSpans(source, 'log')
+    return payloadNames(call, 'the payload this case hands the reader')
+  }
+  assert.deepEqual(cased("log('puppetSkinSent', { account: name, skin: skin.slice(0, 200), attached })"),
+    ['account', 'skin', 'attached'],
+    'a comma inside a call belongs to the value, and the shorthand that closes the literal is a field')
+  assert.deepEqual(cased("log('puppetSkinSent', { account: name // refused, once\n})"), ['account'],
+    'a comma inside a comment is not a field: the comment is cut before the literal is split')
+  assert.deepEqual(cased("log('sendClearDialog', {})"), [],
+    'a record with nothing to say names no field, and that is an answer rather than a throw')
+  assert.throws(() => cased("log('pickerVerbRefused', { ...fields, ...refusal })"), /spreads \.\.\.fields/,
+    'a spread is a throw, because this scan cannot name the keys it carries and a subset read silently is the defect (#999)')
 })
 
 // The scans the shared module publishes, read from the module rather than written out here, the

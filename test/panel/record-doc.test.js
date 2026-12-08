@@ -32,7 +32,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { blockSpan, callSpans, signatureSpan } from '../support/source-scan.js'
+import { callSpans, payloadNames, signatureSpan } from '../support/source-scan.js'
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const read = name => fs.readFileSync(path.join(ROOT, name), 'utf8')
@@ -87,13 +87,13 @@ function panelNames (text) {
 }
 
 // Every log() call in a piece of source that names a panel record: that name, where the
-// call starts, where its arguments open, and where the call closes. The call's extent and
-// its first argument are read by the shared scan, so a reformat still changes nothing.
+// call starts, and the arguments the call passed. The call's extent and its arguments are
+// read by the shared scan, so a reformat still changes nothing.
 function logCalls (source) {
   const calls = []
   for (const call of callSpans(source, 'log')) {
     const [name] = panelNames(call.args[0])
-    if (name !== undefined) calls.push({ name, at: call.at, open: call.open, close: call.close })
+    if (name !== undefined) calls.push({ name, at: call.at, args: call.args })
   }
   return calls
 }
@@ -148,21 +148,39 @@ function clearedTimers (body) {
   return cleared
 }
 
-// The keys of the payload a log() call writes. The payload is brace matched inside the call,
-// and then split at its commas: this record's payload is written on one line, so the reader
-// that walks a literal line by line (topLevelNames in test/support/source-scan.js, which the
-// telemetry guards use) sees one field where this one has three. `ticks, beats` is shorthand,
-// so each part is read down to its first colon and a part with none keeps its whole name.
-function recordFields (body, call) {
-  const from = body.indexOf('{', call.open)
-  assert.ok(from !== -1 && from < call.close, STREAM + ' writes ' + call.name + ' with a payload')
-  // Read inside the call, so a payload that spills past it is a throw rather than a field
-  // list taken from whatever follows.
-  return blockSpan(body.slice(from, call.close), 0,
-    'the payload of ' + call.name + ' in ' + STREAM).body.split(',')
-    .map(part => part.trim().split(':')[0].trim())
-    .filter(part => part !== '')
-}
+// A payload field is a fact with one spelling: the key the record's own log() call writes. A reader
+// that splits the literal at its commas without counting brackets stops inside a value that holds
+// one — `contentType: contentType.slice(0, 100)` — and reads the rest of that value as a second
+// field, `100)`. That is a spelling no rename reaches, and nothing here asked for it until now: the
+// payload comparison below asks for the fields the page promises and never asks the written set for
+// a name it should not hold (#999).
+//
+// The two records a refused request writes are both in that shape, one per write route.
+const CONTENT_TYPE_RECORDS = ['panelWhitelistContentType', 'panelAllowedContentType']
+
+test('#341 the content-type records name the puppet and the header, and no name that is half a call', () => {
+  const written = new Map()
+  for (const file of panelSources()) {
+    const relative = path.relative(ROOT, file).split(path.sep).join('/')
+    const source = fs.readFileSync(file, 'utf8')
+    for (const call of logCalls(source)) {
+      if (!CONTENT_TYPE_RECORDS.includes(call.name)) continue
+      written.set(call.name, {
+        file: relative,
+        fields: payloadNames(call, 'the payload of ' + call.name + ' in ' + relative)
+      })
+    }
+  }
+  const missing = CONTENT_TYPE_RECORDS.filter(name => !written.has(name))
+  assert.deepEqual(missing, [],
+    'src/panel/ writes the content-type record of a refused request: ' + missing.join(', ') +
+    '. A request refused for its header is the one an operator greps for, so both write routes log it')
+  const drifted = [...written].filter(([, site]) => site.fields.join(', ') !== 'puppet, contentType')
+  assert.deepEqual(drifted.map(([name, site]) => name + ' in ' + site.file + ' names ' + site.fields.join(', ')), [],
+    'a content-type record names the puppet and the header the request sent, and nothing else. The ' +
+    'payload is { puppet: puppet.name, contentType: contentType.slice(0, 100) }, so a reader that ' +
+    'splits it at every comma reads the tail of that call as a third field (#999)')
+})
 
 // The fail-closed half of the code side. The written set is what reaches log(), so a
 // quoted `panel…` string that does not — a CSS class, an element id, a sentence in a
@@ -243,7 +261,7 @@ test('#341 panelStreamEnd carries the puppet, the ticks and the beats the page p
   const body = signatureSpan(read(STREAM), 'function stop ()', 'function stop () in ' + STREAM).body
   const call = logCalls(body).find(entry => entry.name === 'panelStreamEnd')
   assert.ok(call, 'stop() writes panelStreamEnd: ' + STREAM)
-  const fields = recordFields(body, call)
+  const fields = payloadNames(call, 'the payload of ' + call.name + ' in ' + STREAM)
   const promised = ['puppet', 'ticks', 'beats']
   const missing = promised.filter(name => !fields.includes(name))
   assert.deepEqual(missing, [],

@@ -14,7 +14,8 @@
 // A scan that reads a block or a call throws, naming the byte or the thing it looked for,
 // rather than returning a partial read: a case that passes on an empty list is the defect these
 // guards exist to catch. topLevelNames is the one export that does not throw, because a literal
-// can be partial by nature, and its own comment says what it does not read.
+// can be partial by nature, and its own comment says what it does not read. payloadNames reads
+// inside a call, so it throws the way the other call scans do.
 // test/tooling/manifest-reader.js states the same policy for the manifests it reads.
 //
 // Not a test file: `mise run test` runs `test/*/*.test.js`, so nothing here runs on its own.
@@ -65,6 +66,78 @@ export function topLevelNames (body) {
     inner += (line.match(/\{/g) ?? []).length - (line.match(/\}/g) ?? []).length
   }
   return names
+}
+
+// The names a `log()` call's payload literal holds, at its own depth: the fields the record
+// writes. The literal is brace matched inside the call, so a payload that spills past it is a throw
+// rather than a list taken from whatever follows, and it is then split at the commas that sit
+// outside brackets, braces and strings.
+//
+// That split is the whole point: a value holds commas of its own, and a field is not the tail of the
+// value before it. `contentType: contentType.slice(0, 100)` is one field, and a reader that splits
+// at its every comma reads `100)` as a second one. That name is a spelling no rename reaches, and it
+// reached two write records in src/panel/ before #999.
+//
+// A comment is stripped before either read, because this tree explains a payload's fields in one:
+// `name, reason, // #717 …` is a shape thirteen payloads under src/ are written in, and a comment's
+// comma would otherwise be read as a field.
+//
+// It reads the call's second argument, which callSpans already split, rather than the first brace
+// after the call opens: that brace belongs to a template literal in the event name when there is one,
+// and `log(\`… ${host} …\`)` would hand back a name from the wrong argument.
+//
+// What it cannot read is a spread. `log('pickerVerbRefused', { ...fields, ...refusal })` names keys
+// that are built at run time, so that is a throw and not a silent subset. A payload that names no
+// field at all is [] and not a throw, the way topLevelNames' is: `log('sendClearDialog', {})` is a
+// record with nothing to say, and it is legal.
+//
+// topLevelNames is the other reader of a literal's names, and it reads a line at a time: it exists
+// for the multi-line payloads docs/telemetry.md is held against, its own comment says what it does
+// not read, and #861 owns the hole there. Both guards that read a payload's fields use this one,
+// whichever shape the literal is written in.
+export function payloadNames (call, what) {
+  const payload = call.args?.[1] ?? ''
+  if (!payload.includes('{')) {
+    throw new Error('source scan: ' + what + ' passes no payload literal to read')
+  }
+  const names = []
+  for (const part of splitFields(blockSpan(withoutComments(payload), 0, what).body)) {
+    if (part.startsWith('...')) {
+      throw new Error('source scan: ' + what + ' spreads ' + part +
+        ', so this reader cannot name the fields it carries. Read them off the object the spread builds, or teach this scan that shape')
+    }
+    const named = part.match(/^([A-Za-z_$][\w$]*)\s*(?::|$)/)
+    if (named !== null) names.push(named[1])
+  }
+  return names
+}
+
+// The text with its comments cut out, so neither the brace match nor the comma split reads one. A
+// quote is honoured, so a `//` inside a URL is text and not the start of a comment.
+function withoutComments (text) {
+  let out = ''
+  let quote = null
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i]
+    if (quote !== null) {
+      out += char
+      if (char === '\\') { out += text[i + 1] ?? ''; i += 1 } else if (char === quote) quote = null
+      continue
+    }
+    if (char === "'" || char === '"' || char === '`') { quote = char; out += char; continue }
+    if (char === '/' && text[i + 1] === '/') {
+      while (i < text.length && text[i] !== '\n') i += 1
+      out += '\n'
+      continue
+    }
+    if (char === '/' && text[i + 1] === '*') {
+      const end = text.indexOf('*/', i + 2)
+      i = end === -1 ? text.length : end + 1
+      continue
+    }
+    out += char
+  }
+  return out
 }
 
 // Every `refuseAndCount({...})` call in the source, as where it starts and the object literal
@@ -133,7 +206,7 @@ export function callSpans (source, name) {
     if (close === -1) {
       throw new Error('source scan: the ' + name + ' call at byte ' + at + ' never closes its arguments')
     }
-    sites.push({ at, open, close, args: splitArguments(source.slice(open + 1, close)) })
+    sites.push({ at, open, close, args: splitFields(source.slice(open + 1, close)) })
   }
   return sites
 }
@@ -148,11 +221,11 @@ export function endSites (source) {
     .map(({ at, args }) => ({ at, args }))
 }
 
-// One call's arguments, split at the commas that sit outside brackets, braces and strings.
-// The second argument of an end is a quoted word as often as a concatenation, so a plain
-// split would cut one in two.
-function splitArguments (text) {
-  const args = []
+// A comma-separated list, split at the commas that sit outside brackets, braces and strings:
+// a call's arguments, and the fields of a literal. The second argument of an end is a quoted word as
+// often as a concatenation, so a plain split would cut one in two.
+function splitFields (text) {
+  const parts = []
   let depth = 0
   let quote = null
   let from = 0
@@ -166,8 +239,8 @@ function splitArguments (text) {
     if (char === "'" || char === '"' || char === '`') { quote = char; continue }
     if (char === '(' || char === '{' || char === '[') depth += 1
     else if (char === ')' || char === '}' || char === ']') depth -= 1
-    else if (char === ',' && depth === 0) { args.push(text.slice(from, i).trim()); from = i + 1 }
+    else if (char === ',' && depth === 0) { parts.push(text.slice(from, i).trim()); from = i + 1 }
   }
-  args.push(text.slice(from).trim())
-  return args
+  parts.push(text.slice(from).trim())
+  return parts
 }

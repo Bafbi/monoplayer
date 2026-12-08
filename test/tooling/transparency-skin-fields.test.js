@@ -35,7 +35,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { blockSpan, callSpans } from '../support/source-scan.js'
+import { callSpans, payloadNames } from '../support/source-scan.js'
 import { ENTRY_FIELDS } from '../../src/driver/dev-proof.js'
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -201,31 +201,12 @@ function skinSites (source) {
     assert.equal(call.args.length, 2,
       'the ' + event[1] + ' call at byte ' + call.at + ' passes its payload and nothing else')
     if (!sites.has(event[1])) sites.set(event[1], [])
-    sites.get(event[1]).push({ at: call.at, fields: payloadFields(source, call, event[1]) })
+    sites.get(event[1]).push({
+      at: call.at,
+      fields: payloadNames(call, 'the payload of ' + event[1] + ' at byte ' + call.at)
+    })
   }
   return sites
-}
-
-// The keys a payload literal names. The literal is brace matched by the shared scan and then split at
-// its commas; `topLevelNames` reads one field where a payload written on one line names four, which is
-// what test/support/source-scan.js says it does and what 7 of the 12 sites here are. A part that does
-// not open with a name is the tail of the value before it, because `slice(0, 200)` holds a comma of
-// its own. It belongs to that part and is not a field of its own.
-function payloadFields (source, call, event) {
-  const from = source.indexOf('{', call.open)
-  assert.ok(from !== -1 && from < call.close,
-    'the ' + event + ' call at byte ' + call.at + ' passes a payload literal')
-  const literal = blockSpan(source.slice(from, call.close), 0, 'the payload of ' + event + ' at byte ' + call.at)
-  assert.doesNotMatch(literal.body, /[{}]/,
-    'the payload of ' + event + ' at byte ' + call.at + ' holds no nested literal, so a split at its commas ' +
-    'is its field list. Teach ' + GUARD + ' to read the nested fields rather than reading a subset of them')
-  const fields = []
-  for (const part of literal.body.split(',')) {
-    const named = part.trim().match(/^([A-Za-z_$][\w$]*)\s*(?::|$)/)
-    if (named !== null) fields.push(named[1])
-  }
-  assert.ok(fields.length > 0, 'the ' + event + ' call at byte ' + call.at + ' names at least one field')
-  return fields
 }
 
 // Whether a byte of the source sits in a comment: a sentence that names the funnel is not a call of it,
