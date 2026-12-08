@@ -26,6 +26,7 @@ import mc from 'minecraft-protocol'
 import { CLOSED_SOCKET_REASONS, closedSocketReason, createOfflineFrontLeg } from '../../src/legs/live-front.js'
 import { offlineUuid } from '../../src/legs/offline-identity.js'
 import { readConfigurationBaseline } from '../../src/legs/configuration-baseline.js'
+import { settleUntil } from '../support/settle.js'
 
 const DOC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'docs', 'telemetry.md')
 
@@ -36,14 +37,6 @@ const BODY = 'sky:25565'
 // The frame the play relay synthesizes, and the packet object the packet path writes.
 const POSITION = { teleportId: 1, x: 0, y: 64, z: 0, yaw: 0, pitch: 0, dx: 0, dy: 0, dz: 0, flags: 0 }
 const KEEP_ALIVE_ID = 42n
-
-async function settleUntil (read, label, timeoutMs = 15_000) {
-  const started = Date.now()
-  while (!read()) {
-    if (Date.now() - started > timeoutMs) throw new Error('timed out waiting for ' + label)
-    await new Promise(resolve => setTimeout(resolve, 20))
-  }
-}
 
 // One play-state frame, as the wire carries it: the buffer a raw write takes, built by the
 // library's own serializer so the client decodes what this file wrote.
@@ -143,7 +136,7 @@ test('#820 the packet path refuses on the turn the lane ended the client, and th
   await withLane(async ({ leg, positions, lines }) => {
     // The control: the same packet object reaches the client while the socket is open.
     assert.equal(leg.write('position', POSITION), true, 'the open socket takes the frame')
-    await settleUntil(() => positions.length === 1, 'the packet at the client')
+    await settleUntil(() => positions.length === 1, 'the packet at the client', 15_000)
     const delivered = leg.channels[0].delivered.frames
 
     // The lane ends the client, as it does on a policy refusal or a Disconnect verb, and
@@ -174,7 +167,7 @@ test('#820 the raw path still writes on that same turn, because the library stil
     leg.end('closing_socket_probe')
     assert.equal(leg.writeRaw(keepAliveFrame(), { state: 'play', name: 'keep_alive' }), true,
       'the raw path is not refused on a stream that still writes')
-    await settleUntil(() => keepAlives.length === 1, 'the raw frame at the client')
+    await settleUntil(() => keepAlives.length === 1, 'the raw frame at the client', 15_000)
     assert.equal(String(keepAlives[0].keepAliveId), String(KEEP_ALIVE_ID),
       'the client decoded the frame the leg said it wrote')
   })
@@ -225,7 +218,8 @@ async function withLane (run) {
     // a login one, and the landing refuses with `no_cached_configuration`.
     await settleUntil(
       () => leg.metrics.allowed === 1 && dialogs.length === 1,
-      'the picker dialog at the client'
+      'the picker dialog at the client',
+      15_000
     )
 
     const landing = leg.spectate({ username: NAME, body: BODY, server: BODY })
@@ -237,7 +231,8 @@ async function withLane (run) {
     // event is refused by the state rule and this file would read that refusal as its own.
     await settleUntil(
       () => leg.channels.length === 1 && leg.metrics.spectatorJoins === 1,
-      'the channel the landing opened, in play'
+      'the channel the landing opened, in play',
+      15_000
     )
     assert.deepEqual(clientErrors, [], 'the landing wrote no frame the client could not read')
 

@@ -9,22 +9,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { noticeId } from '../../src/core/notice.js'
-import { makeCore } from '../support/harness.js'
+import { makeCore, warmACore } from '../support/harness.js'
 
 const PLAYER = '0d8ea4d6-0b44-472b-b0d3-bb3db38c2a44'
 const BUFFER = name => Buffer.from(`backend:${name}`)
-
-function warmBackend ({ backendLeg, core }) {
-  backendLeg.deliver({ state: 'configuration', name: 'registry_data', data: {} })
-  for (const frame of [
-    { name: 'login', data: { entityId: 42 } },
-    { name: 'game_state_change', data: { reason: 13, gameMode: 0 } },
-    { name: 'position', data: { teleportId: 9, x: 0.5, y: 1.62, z: 0.5, yaw: 0, pitch: 0 } },
-    { name: 'map_chunk', data: { x: 0, z: 0 } },
-    { name: 'chunk_batch_finished', data: {} }
-  ]) backendLeg.deliver({ state: 'play', ...frame })
-  assert.equal(core.cache.warm, true)
-}
 
 function attach ({ frontLeg, core }) {
   frontLeg.loginStart({ name: 'Bafbi', uuid: PLAYER })
@@ -44,7 +32,7 @@ function noticeFramesWritten (frontLeg) {
 
 test('a refused transfer reaches the client as a toast and then removes it', () => {
   const rig = makeCore()
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
 
   refuseTransfer(rig)
@@ -69,7 +57,7 @@ test('a refused transfer reaches the client as a toast and then removes it', () 
 
 test('the notice path runs with no client attached and reports what it delivered', () => {
   const rig = makeCore()
-  warmBackend(rig)
+  warmACore(rig)
   assert.equal(rig.core.attached, false)
 
   // The front leg drops a write while nothing is attached, so the call says so
@@ -85,7 +73,7 @@ test('the notice path runs with no client attached and reports what it delivered
 
 test('a toast write that fails falls back to local system chat', () => {
   const rig = makeCore()
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
 
   const write = rig.frontLeg.write.bind(rig.frontLeg)
@@ -106,7 +94,7 @@ test('a toast write that fails falls back to local system chat', () => {
 
 test('the toast still shows after the backend cleared the flag for its own frames', () => {
   const rig = makeCore()
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
 
   // A backend that just granted a batch of advancements clears the flag to mute
@@ -140,7 +128,7 @@ test('a refusal while the client is still configuring is logged, not written', (
 
 test('a refusal sends one notice per attach', () => {
   const rig = makeCore()
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
 
   refuseTransfer(rig)
@@ -159,7 +147,7 @@ test('a refusal sends one notice per attach', () => {
 
 test('a notice with no text is refused instead of throwing', () => {
   const rig = makeCore()
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
 
   assert.deepEqual(rig.core.notice(''), { sent: false, kind: null, id: null })
@@ -169,7 +157,7 @@ test('a notice with no text is refused instead of throwing', () => {
 
 test('the notice leaves the session cache alone', () => {
   const rig = makeCore()
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
 
   const before = rig.core.cache.snapshot().latest.map(frame => frame.name)

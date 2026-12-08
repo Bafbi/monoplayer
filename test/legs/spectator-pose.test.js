@@ -29,6 +29,7 @@ import mc from 'minecraft-protocol'
 import { createOfflineFrontLeg } from '../../src/legs/live-front.js'
 import { offlineUuid } from '../../src/legs/offline-identity.js'
 import { POSE_FRAME_NAMES } from '../../src/core/relay.js'
+import { settleUntil } from '../support/settle.js'
 
 const VERSION = '26.1'
 const NAME = 'Probe'
@@ -59,14 +60,6 @@ const POSE_FRAME = {
 // dropped, and the frame is the library's own chat line, so a name the version does not have
 // cannot make the test pass by sending nothing.
 const CHAT = 'a spectator cannot speak'
-
-async function settleUntil (read, label, timeoutMs = 10_000) {
-  const started = Date.now()
-  while (!read()) {
-    if (Date.now() - started > timeoutMs) throw new Error('timed out waiting for ' + label)
-    await new Promise(resolve => setTimeout(resolve, 20))
-  }
-}
 
 // One leg, one logged-in picker client, and the records the leg wrote. The client is closed
 // before the leg, because a leg that closes first ends it from the far side.

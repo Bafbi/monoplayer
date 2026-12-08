@@ -32,6 +32,7 @@ import mc from 'minecraft-protocol'
 
 import { DENY_REASONS } from '../../src/custody/attach.js'
 import { createLiveFrontLeg, libraryRefusalWord, LIBRARY_LOGIN_REFUSALS } from '../../src/legs/live-front.js'
+import { settleUntil } from '../support/settle.js'
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const VERSION = '26.1'
@@ -201,14 +202,6 @@ async function withLane (run, { kickTimeout = null, preAuth = {} } = {}) {
 
 function recordsOf (lines, event) {
   return lines.filter(line => line.event === event).map(line => line.fields)
-}
-
-async function settleUntil (read, label, timeoutMs = 10_000) {
-  const started = Date.now()
-  while (!read()) {
-    if (Date.now() - started > timeoutMs) throw new Error('timed out waiting for ' + label)
-    await new Promise(resolve => setTimeout(resolve, 5))
-  }
 }
 
 test('#742 the seam records each sentence, with the library\'s own words and its own count', async () => {

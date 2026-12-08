@@ -2,6 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { synthAttach, synthBackendPosition, LEG_OWNED } from '../../src/core/join-synth.js'
+import { NOT_REPLAYABLE } from '../../src/core/clientbound-policy.js'
 
 const b = n => Buffer.from(`frame:${n}`)
 
@@ -192,7 +193,11 @@ test('#1014 the square stays where the sections put it when no play state is ope
 // snapshot), so no fixture can cover it and a walk of the protocol would count a name
 // that is not a clientbound play frame.
 test('LEG_OWNED is exactly the never-replayed set the plan demands', () => {
+  // The set is the policy's, and `LEG_OWNED` adds no name to it, so the equality
+  // alone would compare the set with itself. The names the plan demands are held
+  // against the policy: one of them leaving it is a frame a replay may carry.
   for (const name of ['keep_alive', 'position', 'player_chat', 'profileless_chat', 'hide_message', 'system_chat', 'ping', 'pong']) {
-    assert.equal(LEG_OWNED.has(name), true, name)
+    assert.equal(NOT_REPLAYABLE.has(name), true, name)
   }
+  assert.deepEqual([...LEG_OWNED].sort(), [...NOT_REPLAYABLE].sort())
 })

@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url'
 
 import { pickSlug } from '../../src/core/picker.js'
 import { synthAttach } from '../../src/core/join-synth.js'
-import { makeCore } from '../support/harness.js'
+import { deliverPlayerInfo, landABody, makeCore, puppetEntry } from '../support/harness.js'
 import { blockAfter, topLevelNames } from '../support/source-scan.js'
 
 // The body a claim dials: a server that is not the lane's configured backend, so
@@ -42,15 +42,6 @@ const CLAIMED = { body: pickSlug(TARGET.host + ':' + TARGET.port), target: TARGE
 // A body a spectator could be offered and is not: one server, one body id.
 const OTHER = 'sky'
 
-// The body's join, cached: configuration first, then its play login and the warm
-// marker. Same shape the claim landing waits on.
-function warmABody (backendLeg) {
-  backendLeg.deliver({ state: 'configuration', name: 'registry_data', buffer: Buffer.from('config:registry_data') })
-  backendLeg.deliver({ state: 'play', name: 'login', buffer: Buffer.from('play:login'), data: { entityId: 42 } })
-  backendLeg.deliver({ state: 'play', name: 'position', buffer: Buffer.from('play:position'), data: { x: 1, y: 2, z: 3 } })
-  backendLeg.deliver({ state: 'play', name: 'chunk_batch_finished', buffer: Buffer.from('marker'), data: {} })
-}
-
 // The skin switch is on by default; the skin itself is the backend's, and the
 // config has to name the puppet's UUID for the proxy to attribute it (#134).
 const skinConfig = () => ({
@@ -59,35 +50,10 @@ const skinConfig = () => ({
   puppet: { username: 'Wiriaw', uuid: PUPPET }
 })
 
-// The backend's own frame for the puppet, as Paper sends it: the only skin the
-// proxy will ever send, and the moment it has one.
-function deliverPlayerInfo ({ backendLeg }, properties = [TEXTURES]) {
-  backendLeg.deliver({
-    state: 'play',
-    name: 'player_info',
-    buffer: Buffer.from('play:player_info:' + properties[0]?.value),
-    data: {
-      action: { _value: 14, add_player: true, update_listed: true },
-      data: [{ uuid: PUPPET, player: { name: 'Wiriaw', properties } }]
-    }
-  })
-}
-
 // The proxy's own skin frames. The relayed player_info is a raw frame and belongs
 // to the backend, so only the synthesized kind is the proxy's.
 const skinFrames = frontLeg =>
   frontLeg.frames().filter(frame => frame.name === 'player_info' && frame.kind === 'synth')
-
-// Dial and land the claimed body, so a spectator has something to watch.
-async function landABody (rig) {
-  const dial = rig.core.connectClaimedBody(CLAIMED)
-  await Promise.resolve()
-  warmABody(rig.backendLeg)
-  rig.clock.tick(50)
-  const landed = await dial
-  assert.equal(landed.connected, true, 'the fixture body lands')
-  return landed
-}
 
 test('#259 a lane without the picker has no spectator at all', () => {
   const { core } = makeCore()
@@ -118,7 +84,7 @@ test('#259 a lane that serves no body refuses a spectator, and dials nothing for
 
 test('#259 a row naming another body is refused, and the answer names the body it serves', async () => {
   const rig = makeCore({ config: { picker: true } })
-  await landABody(rig)
+  await landABody(rig, CLAIMED)
   const answer = rig.core.spectateBody({ body: OTHER, server: OTHER })
   assert.equal(answer.watching, false)
   assert.equal(answer.reason, 'body_not_served')
@@ -129,7 +95,7 @@ test('#259 a row naming another body is refused, and the answer names the body i
 
 test('#259 any admitted client may watch a body a driver holds', async () => {
   const rig = makeCore({ config: { picker: true } })
-  await landABody(rig)
+  await landABody(rig, CLAIMED)
   rig.core.attachPlayer({ name: 'Pilot', uuid: null })
   assert.equal(rig.core.attached, true)
   const answer = rig.core.spectateBody({ body: CLAIMED.body, server: CLAIMED.body, name: 'Watcher' })
@@ -143,7 +109,7 @@ test('#259 any admitted client may watch a body a driver holds', async () => {
 
 test('#259 a body nobody drives is still watchable, and watching attaches nobody', async () => {
   const rig = makeCore({ config: { picker: true } })
-  await landABody(rig)
+  await landABody(rig, CLAIMED)
   rig.core.attachPlayer({ name: 'Pilot', uuid: null })
   // The driver leaves. The claim goes with its connection; the body does not.
   rig.frontLeg.clientDisconnect({ reason: 'player_quit' })
@@ -164,7 +130,7 @@ test('#259 a body nobody drives is still watchable, and watching attaches nobody
 
 test('#259 a body that is not up is refused in words, and the word says which', async () => {
   const rig = makeCore({ config: { picker: true } })
-  await landABody(rig)
+  await landABody(rig, CLAIMED)
   // #261: a body nobody claims stays down, so this fault would end the body rather
   // than arm a retry. The claim is held here because the two answers a spectator can
   // get — waiting for a body that is coming back, and a body that is down — need a
@@ -191,7 +157,7 @@ test('#259 a body that is not up is refused in words, and the word says which', 
 
 test('#259 a spectator that never landed takes no watcher away from one that did', async () => {
   const rig = makeCore({ config: { picker: true } })
-  await landABody(rig)
+  await landABody(rig, CLAIMED)
   rig.core.attachPlayer({ name: 'Pilot', uuid: null })
   rig.frontLeg.clientDisconnect({ reason: 'player_quit' })
   rig.core.spectateView({ name: 'Watcher', channel: 'spectator-one' })
@@ -211,7 +177,7 @@ test('#259 a spectator that never landed takes no watcher away from one that did
 
 test('#259 a spectator is told it is spectating, on its own channel and after the replay', async () => {
   const rig = makeCore({ config: { picker: true } })
-  await landABody(rig)
+  await landABody(rig, CLAIMED)
   rig.core.attachPlayer({ name: 'Pilot', uuid: null })
   // The body's own abilities and game mode are cached: a spectator replays them
   // like any other state, so the frames that tell it it is spectating have to
@@ -255,7 +221,7 @@ test('#259 a spectator is told it is spectating, on its own channel and after th
 
 test('#259 a spectator of a body nobody drives is handed that body as it stands', async () => {
   const rig = makeCore({ config: { picker: true } })
-  await landABody(rig)
+  await landABody(rig, CLAIMED)
   rig.core.attachPlayer({ name: 'Pilot', uuid: null })
   rig.frontLeg.clientDisconnect({ reason: 'player_quit' })
   const mark = rig.frontLeg.frames().length
@@ -288,7 +254,7 @@ test('#259 a spectator of a body nobody drives is handed that body as it stands'
 // its client resolves the default it always did.
 test('#614 a spectator whose account sent no textures is handed the entry that names the puppet, and none that names itself', async () => {
   const rig = makeCore({ config: skinConfig() })
-  await landABody(rig)
+  await landABody(rig, CLAIMED)
   deliverPlayerInfo(rig)
   rig.core.attachPlayer({ name: 'Pilot', uuid: PLAYER })
 
@@ -331,7 +297,7 @@ test('#614 a spectator whose account sent no textures is handed the entry that n
 // body still receives the entry naming it.
 test('#618 a spectator is named by an entry carrying its own account skin, and never the puppet\'s', async () => {
   const rig = makeCore({ config: skinConfig() })
-  await landABody(rig)
+  await landABody(rig, CLAIMED)
   deliverPlayerInfo(rig)
   rig.core.attachPlayer({ name: 'Pilot', uuid: PLAYER })
   const before = {
@@ -374,7 +340,7 @@ test('#618 a spectator is named by an entry carrying its own account skin, and n
 // the spectator's own body, and the only frame that could put it there is this one.
 test('#618 a landing handed no skin writes no entry of its own, and never the puppet\'s', async () => {
   const rig = makeCore({ config: skinConfig() })
-  await landABody(rig)
+  await landABody(rig, CLAIMED)
   deliverPlayerInfo(rig)
   rig.core.attachPlayer({ name: 'Pilot', uuid: PLAYER })
   const before = skinFrames(rig.frontLeg).length
@@ -398,7 +364,7 @@ test('#618 a landing handed no skin writes no entry of its own, and never the pu
 // anything here and the frames that used to fill the ring are gone from this case.
 test('#614 a spectator is told who the body is, because no replay names it', async () => {
   const rig = makeCore({ config: skinConfig() })
-  await landABody(rig)
+  await landABody(rig, CLAIMED)
   deliverPlayerInfo(rig)
   rig.core.attachPlayer({ name: 'Pilot', uuid: PLAYER })
 
@@ -422,7 +388,7 @@ test('#614 a spectator is told who the body is, because no replay names it', asy
 // which is the case that has no entry to rewrite.
 test('#614 no entry names a spectator whose account sent no textures, however often the puppet\'s skin changes', async () => {
   const rig = makeCore({ config: skinConfig() })
-  await landABody(rig)
+  await landABody(rig, CLAIMED)
   deliverPlayerInfo(rig)
   rig.core.attachPlayer({ name: 'Pilot', uuid: PLAYER })
   rig.core.spectateView({ name: 'Watcher', uuid: WATCHER, channel: 'spectator-channel' })
@@ -436,7 +402,7 @@ test('#614 no entry names a spectator whose account sent no textures, however of
   // A change the client has not been told about reaches every channel: the body's entry
   // is rewritten, and #99's frame is not, because the driver's client keeps the entry it
   // holds (#134).
-  deliverPlayerInfo(rig, [{ name: 'textures', value: 'cmVzaWduZWQ=', signature: 'c2lnbmF0dXJl' }])
+  deliverPlayerInfo(rig, [puppetEntry([{ name: 'textures', value: 'cmVzaWduZWQ=', signature: 'c2lnbmF0dXJl' }])])
   const changed = skinFrames(rig.frontLeg).slice(after)
   assert.deepEqual(changed.map(frame => frame.packet.data[0].uuid), [PUPPET],
     "the body's entry carries the new property, and no driver entry follows it")
@@ -459,7 +425,7 @@ test('#614 no entry names a spectator whose account sent no textures, however of
 test('#614 an entry that reached nobody is refused, and the next pass writes it', async () => {
   const logLines = []
   const rig = makeCore({ config: skinConfig(), logLines })
-  await landABody(rig)
+  await landABody(rig, CLAIMED)
   deliverPlayerInfo(rig)
   rig.core.attachPlayer({ name: 'Pilot', uuid: PLAYER })
   const written = rig.core.metrics.skinFramesWritten
@@ -481,7 +447,7 @@ test('#614 an entry that reached nobody is refused, and the next pass writes it'
   // The socket is back, and a property the proxy has not held is the pass that writes the
   // entry the body was still owed.
   rig.frontLeg.write = write
-  deliverPlayerInfo(rig, [{ name: 'textures', value: 'cmVzaWduZWQ=', signature: 'c2lnbmF0dXJl' }])
+  deliverPlayerInfo(rig, [puppetEntry([{ name: 'textures', value: 'cmVzaWduZWQ=', signature: 'c2lnbmF0dXJl' }])])
 
   const repaired = skinFrames(rig.frontLeg).slice(before)
   assert.equal(repaired.length, 1, 'the body is owed the entry it never received')
@@ -506,7 +472,7 @@ const packFrame = ({ state = 'configuration', uuid = PACK_UUID } = {}) => ({
 
 test('#614 a spectator that lands after a pack was held is offered that pack', async () => {
   const rig = makeCore({ config: { picker: true } })
-  await landABody(rig)
+  await landABody(rig, CLAIMED)
   rig.backendLeg.deliver(packFrame())
   assert.equal(rig.core.pendingPacks.held, true, 'held for a client that can answer it')
   assert.equal(rig.core.metrics.resourcePacksRelayed, 0, 'nobody was in a state that could take it')
@@ -531,7 +497,7 @@ test('#614 a spectator that lands after a pack was held is offered that pack', a
 
 test('#614 a pack held on a body reaches the spectator watching it, in the state it is in', async () => {
   const rig = makeCore({ config: { picker: true } })
-  await landABody(rig)
+  await landABody(rig, CLAIMED)
   rig.core.spectateView({ name: 'Watcher', uuid: WATCHER, channel: 'spectator-channel' })
 
   // A configuration-state pack: the relay asks for a client in configuration, and a
@@ -570,7 +536,7 @@ test('#614 a pack held on a body reaches the spectator watching it, in the state
 // driver's hotbar back. So the same two frames follow it on the spectator's own channel.
 test('#633 a body that respawns tells each spectator again, and never the driver', async () => {
   const rig = makeCore({ config: { picker: true } })
-  await landABody(rig)
+  await landABody(rig, CLAIMED)
   rig.core.attachPlayer({ name: 'Pilot', uuid: null })
   rig.core.spectateView({ name: 'Watcher', channel: 'spectator-channel' })
   const mark = rig.frontLeg.frames().length
@@ -610,7 +576,7 @@ const entriesFor = (frontLeg, channel, uuid) => frontLeg.frames()
 
 test('#685 a channel told about a spectator is told that spectator\'s skin, and never the puppet\'s', async () => {
   const rig = makeCore({ config: skinConfig() })
-  await landABody(rig)
+  await landABody(rig, CLAIMED)
   deliverPlayerInfo(rig)
   rig.core.attachPlayer({ name: 'Pilot', uuid: PLAYER })
   // The driver's own socket, which the fake owns no record of until a test names it.
@@ -649,7 +615,7 @@ test('#685 with the skin switch off, the entry naming a spectator carries no pro
   const rig = makeCore({
     config: { picker: true, skin: { showPuppetSkin: false }, puppet: { username: 'Wiriaw', uuid: PUPPET } }
   })
-  await landABody(rig)
+  await landABody(rig, CLAIMED)
   deliverPlayerInfo(rig)
   rig.core.attachPlayer({ name: 'Pilot', uuid: PLAYER })
   rig.frontLeg.channelRecord({ id: 'driver-channel' })
@@ -665,7 +631,7 @@ test('#685 with the skin switch off, the entry naming a spectator carries no pro
 // bad property would delete the spectator from every other channel's world.
 test('#685 a landing handed a property the builder refuses is announced without a skin, and the body still stands', async () => {
   const rig = makeCore({ config: skinConfig() })
-  await landABody(rig)
+  await landABody(rig, CLAIMED)
   deliverPlayerInfo(rig)
   rig.core.attachPlayer({ name: 'Pilot', uuid: PLAYER })
   rig.frontLeg.channelRecord({ id: 'driver-channel' })
@@ -717,7 +683,7 @@ function viewRecord (logLines) {
 // A body with more than the join prefix in its cache, so a refused frame changes a count.
 async function landAndWatch (logLines) {
   const rig = makeCore({ config: { picker: true }, logLines })
-  await landABody(rig)
+  await landABody(rig, CLAIMED)
   for (let i = 0; i < 3; i++) {
     rig.backendLeg.deliver({ state: 'play', name: 'sound_effect', buffer: Buffer.from('play:sound_effect:' + i), data: { soundId: 'minecraft:block.note_block.harp', x: i } })
   }

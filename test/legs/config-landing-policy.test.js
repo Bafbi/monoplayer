@@ -24,18 +24,11 @@ import mc from 'minecraft-protocol'
 import { createOfflineFrontLeg } from '../../src/legs/live-front.js'
 import { offlineUuid } from '../../src/legs/offline-identity.js'
 import { readConfigurationBaseline } from '../../src/legs/configuration-baseline.js'
+import { settleUntil } from '../support/settle.js'
 
 const VERSION = '26.2'
 const NAME = 'Probe'
 const BODY = 'sky:25565'
-
-async function settleUntil (read, label, timeoutMs = 15_000) {
-  const started = Date.now()
-  while (!read()) {
-    if (Date.now() - started > timeoutMs) throw new Error('timed out waiting for ' + label)
-    await new Promise(resolve => setTimeout(resolve, 20))
-  }
-}
 
 // A body's configuration as one leg could be handed it: an ordinary frame the policy
 // replays, and three it does not. The bytes are real frames of this version, built
@@ -93,7 +86,8 @@ async function withPickerClient (run) {
     // that the phase the landing continues has opened.
     await settleUntil(
       () => leg.metrics.allowed === 1 && written.some(frame => frame.name === 'tags'),
-      'the login the leg admitted and the baseline frames on the wire'
+      'the login the leg admitted and the baseline frames on the wire',
+      15_000
     )
     return await run({ leg, written, records, body })
   } finally {

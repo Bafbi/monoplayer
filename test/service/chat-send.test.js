@@ -12,22 +12,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { loadConfig } from '../../src/service/monoplayer.js'
-import { makeCore } from '../support/harness.js'
+import { makeCore, warmACore } from '../support/harness.js'
 
 const PLAYER = '0d8ea4d6-0b44-472b-b0d3-bb3db38c2a44'
 const BUFFER = name => Buffer.from(`backend:${name}`)
-
-function warmBackend ({ backendLeg, core }) {
-  backendLeg.deliver({ state: 'configuration', name: 'registry_data', data: {} })
-  for (const frame of [
-    { name: 'login', data: { entityId: 42 } },
-    { name: 'game_state_change', data: { reason: 13, gameMode: 0 } },
-    { name: 'position', data: { teleportId: 9, x: 0.5, y: 1.62, z: 0.5, yaw: 0, pitch: 0 } },
-    { name: 'map_chunk', data: { x: 0, z: 0 } },
-    { name: 'chunk_batch_finished', data: {} }
-  ]) backendLeg.deliver({ state: 'play', ...frame })
-  assert.equal(core.cache.warm, true)
-}
 
 function attach ({ frontLeg, core }) {
   const decision = frontLeg.loginStart({ name: 'Bafbi', uuid: PLAYER })
@@ -49,7 +37,7 @@ const signedPlayerChat = (text = 'hello everyone') => ({
 
 test('the attached client chat is spoken by the puppet leg, not forwarded raw', () => {
   const rig = makeCore({ config: { chat: 'full' } })
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
 
   rig.frontLeg.serverbound({ name: 'chat_message', data: { message: 'hello everyone' } })
@@ -62,7 +50,7 @@ test('the attached client chat is spoken by the puppet leg, not forwarded raw', 
 
 test('the attached client command is spoken by the puppet leg as a command', () => {
   const rig = makeCore({ config: { chat: 'full' } })
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
 
   rig.frontLeg.serverbound({ name: 'chat_command', data: { command: 'msg Bafbi good game' } })
@@ -73,7 +61,7 @@ test('the attached client command is spoken by the puppet leg as a command', () 
 
 test('a signed command frame is spoken once, as one command', () => {
   const rig = makeCore({ config: { chat: 'full' } })
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
 
   rig.frontLeg.serverbound({ name: 'chat_command_signed', data: { command: 'tp 0 70 0' } })
@@ -83,7 +71,7 @@ test('a signed command frame is spoken once, as one command', () => {
 
 test('chat sent while no client is attached is not spoken', () => {
   const rig = makeCore({ config: { chat: 'full' } })
-  warmBackend(rig)
+  warmACore(rig)
 
   rig.frontLeg.serverbound({ name: 'chat_message', data: { message: 'detached' } })
 
@@ -94,7 +82,7 @@ test('chat sent while no client is attached is not spoken', () => {
 test('the read-only and off modes never speak for the client', () => {
   for (const chat of ['read-only', 'off']) {
     const rig = makeCore({ config: { chat } })
-    warmBackend(rig)
+    warmACore(rig)
     attach(rig)
     rig.frontLeg.serverbound({ name: 'chat_message', data: { message: 'hi' } })
     rig.frontLeg.serverbound({ name: 'chat_command', data: { command: 'list' } })
@@ -104,7 +92,7 @@ test('the read-only and off modes never speak for the client', () => {
 
 test('#97 the commands mode speaks the client command and drops the chat message', () => {
   const rig = makeCore({ config: { chat: 'commands' } })
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
 
   rig.frontLeg.serverbound({ name: 'chat_command_signed', data: { command: 'profil' } })
@@ -118,7 +106,7 @@ test('#97 the commands mode speaks the client command and drops the chat message
 
 test('session keys and acknowledgements stay on the front connection', () => {
   const rig = makeCore({ config: { chat: 'full' } })
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
 
   rig.frontLeg.serverbound({ name: 'chat_session_update', data: { sessionUUID: PLAYER } })
@@ -133,7 +121,7 @@ test('session keys and acknowledgements stay on the front connection', () => {
 
 test('the server signed chat reaches the human and is never cached', () => {
   const rig = makeCore({ config: { chat: 'full' } })
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
 
   const before = rig.frontLeg.frames().length

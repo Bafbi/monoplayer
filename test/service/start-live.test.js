@@ -63,8 +63,23 @@ test('#22 a value that is neither 1 nor 0 is refused and named', () => {
   const doc = base()
   const out = envOverlay(doc, { MONOPLAYER_TRANSFER_KEEP_CONNECTION: 'yes' }, w => warnings.push(w))
   assert.deepEqual(out.transfer, doc.transfer)
-  assert.equal(warnings.length, 1)
-  assert.match(warnings[0], /must be 1 or 0/)
+  assert.equal(warnings.length, 1, 'one warning, and the case below reads what it says')
+})
+
+// The four switches the overlay reads as a boolean share one reader, so the case
+// is one row per name: a site that copied the message and kept the wrong variable
+// in it is a warning about a switch the operator never set.
+test('every boolean switch names its own variable when it refuses a value', () => {
+  for (const variable of [
+    'MONOPLAYER_PICKER',
+    'MONOPLAYER_OFFLINE_LEGS',
+    'MONOPLAYER_TRANSFER_KEEP_CONNECTION',
+    'MONOPLAYER_SKIN_SHOW_PUPPET'
+  ]) {
+    const warnings = []
+    envOverlay({}, { [variable]: 'yes' }, w => warnings.push(w))
+    assert.deepEqual(warnings, [variable + ' must be 1 or 0; ignoring yes'], variable)
+  }
 })
 
 // #134: the skin frame names the puppet's own entry, so a lane with no resolved

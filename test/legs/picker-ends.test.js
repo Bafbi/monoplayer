@@ -64,22 +64,13 @@ import { readConfigurationBaseline } from '../../src/legs/configuration-baseline
 import { offlineUuid } from '../../src/legs/offline-identity.js'
 import { buildCustomClickAction } from '../../src/core/dialog-codec.js'
 import { pickIdFor, pickSlug } from '../../src/core/picker.js'
+import { settleUntil } from '../support/settle.js'
 
 const VERSION = '26.2'
 const NAME = 'Probe'
 const SERVER = 'sky:25565'
 const SLUG = pickSlug(SERVER)
 const BASELINE = readConfigurationBaseline()
-
-// Ten seconds fails a hang well inside one gate cycle: the work in each case takes about a
-// second, and a box running several agents gets the headroom.
-async function settleUntil (read, label, timeoutMs = 10_000) {
-  const started = Date.now()
-  while (!read()) {
-    if (Date.now() - started > timeoutMs) throw new Error('timed out waiting for ' + label)
-    await new Promise(resolve => setTimeout(resolve, 20))
-  }
-}
 
 // #749: the close timer a leg's ends arm. minecraft-protocol arms one on every
 // `client.end()` — `this.closeTimer = setTimeout(socket.destroy.bind(socket), closeTimeout)`,

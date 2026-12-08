@@ -20,6 +20,7 @@ import mc from 'minecraft-protocol'
 
 import { createOfflineFrontLeg } from '../../src/legs/live-front.js'
 import { offlineUuid } from '../../src/legs/offline-identity.js'
+import { settleUntil } from '../support/settle.js'
 
 const VERSION = '26.1'
 const NAME = 'Probe'
@@ -50,14 +51,6 @@ const LIGHT = {
   emptyBlockLightMask: [],
   skyLight: [],
   blockLight: []
-}
-
-async function settleUntil (read, label, timeoutMs = 10_000) {
-  const started = Date.now()
-  while (!read()) {
-    if (Date.now() - started > timeoutMs) throw new Error('timed out waiting for ' + label)
-    await new Promise(resolve => setTimeout(resolve, 20))
-  }
 }
 
 // One leg, one client, landed in a body as its spectator, and the frames the

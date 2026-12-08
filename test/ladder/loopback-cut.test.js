@@ -10,9 +10,9 @@
 // own graph. Both lanes read it there, and neither owns it.
 //
 // Two cases, because they hold two things. The first drives two attaches on a lane's own
-// core and holds the second out of the cut. The second holds src/ladder/loopback.js to
-// the reader, because the first drives the reader and not the rung: a rung that went back
-// to an index would leave it green.
+// core and holds the second out of the cut. The second holds both rungs to the reader,
+// because the first drives the reader and not a rung: a rung that went back to an index
+// would leave it green.
 //
 // The first case builds a lane, which opens sockets, and attaches no client. A lane is
 // the harness for a reason: its core is the one O27 and O28 read, on the real legs, and
@@ -38,6 +38,7 @@ const SECOND = { name: 'Second', uuid: offlineUuid('Second') }
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const RUNG = 'src/ladder/loopback.js'
+const ONLINE_RUNG = 'src/ladder/online.js'
 const read = name => fs.readFileSync(path.join(ROOT, name), 'utf8')
 
 // A comment is not a read: a module that explains why it reads no index wires nothing.
@@ -80,13 +81,22 @@ test('#954 a later attach does not replace the cut O27 and O28 read', async (t) 
     'the second replay is different frames, so a reader that took the last element is a different answer')
 })
 
-test('#954 the loopback rung reads its cut through recordAttachCut', () => {
-  const calls = callSpans(code(read(RUNG)), 'recordAttachCut')
-  assert.equal(calls.length, 1,
-    RUNG + ' reads its cut through recordAttachCut ' + calls.length + ' times, and once is the ' +
-    'number: the reader is the home of the first-wins rule, so a rung that read an index instead ' +
-    'puts the rule back where no case reaches it (#954). A scan cannot see a second read kept ' +
-    'beside this call, and this count does not claim to: that rung subscribes twice, and the ' +
-    'ATTACH_SUBSCRIBERS row in test/service/wire-leg-to-core.test.js allows this file one attach ' +
-    "listener, the entity rig's")
+// The other half of #954, for both rungs: the case above holds what the reader does, and
+// nothing a case can run holds a rung to the reader. Each rung's entry is reached only by
+// its own self-invocation, so a rung that kept a `let` beside the subscription would
+// leave every case and every rung green, which is the state #934 was filed about. The
+// shape is what is left to hold, and the shape is one call. The subscription count in
+// test/service/wire-leg-to-core.test.js says how many listeners a file has, not which
+// reader they feed. Same licence as the close's shape case, test/ladder/loopback-lane.test.js.
+test('#954 both rungs read their cut through recordAttachCut', () => {
+  for (const rung of [RUNG, ONLINE_RUNG]) {
+    const calls = callSpans(code(read(rung)), 'recordAttachCut')
+    assert.equal(calls.length, 1,
+      rung + ' reads its cut through recordAttachCut ' + calls.length + ' times, and once is the ' +
+      'number: the reader is the home of the first-wins rule, so a rung that read an index instead ' +
+      'puts the rule back where no case reaches it (#954). A scan cannot see a read kept beside ' +
+      'this call, and this count does not claim to: the loopback rung also subscribes inside ' +
+      'recordAttachCut, and the ATTACH_SUBSCRIBERS row in test/service/wire-leg-to-core.test.js ' +
+      "is what allows the one literal it writes itself, the entity rig's")
+  }
 })

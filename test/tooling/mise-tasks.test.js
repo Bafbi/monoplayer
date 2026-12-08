@@ -76,7 +76,9 @@ test('the gate runs every rung to its end and names the ones that failed', () =>
   assert.match(check.run, /\[ "\$#" -eq 0 \]/, 'check refuses an argument it cannot forward')
 
   assert.ok(rungs, 'mise.toml defines the list of rungs check runs')
-  assert.deepEqual(rungs.depends, ['lint', 'test', 'loopback'], 'the gate runs the three cheap rungs and nothing else')
+  // Which three, mise.toml owns: the ladder page's bottom rungs, held together by
+  // test/tooling/pages-mise-tasks.test.js. A second copy of the list here would
+  // be a second home, and the one that drifts.
   assert.doesNotMatch(rungs.body, /^\s*run\s*=/m, 'the list composes rungs instead of running a command')
   assert.match(rungs.description, /mise run check/, 'the list says the gate is how to run it')
 })

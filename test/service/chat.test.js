@@ -5,23 +5,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { loadConfig } from '../../src/service/monoplayer.js'
-import { makeCore } from '../support/harness.js'
+import { makeCore, warmACore } from '../support/harness.js'
 
 const PLAYER = '0d8ea4d6-0b44-472b-b0d3-bb3db38c2a44'
 const BUFFER = name => Buffer.from(`backend:${name}`)
-
-// Configuration prefix plus the play join prefix through the warm marker.
-function warmBackend ({ backendLeg, core }) {
-  backendLeg.deliver({ state: 'configuration', name: 'registry_data', data: {} })
-  for (const frame of [
-    { name: 'login', data: { entityId: 42 } },
-    { name: 'game_state_change', data: { reason: 13, gameMode: 0 } },
-    { name: 'position', data: { teleportId: 9, x: 0.5, y: 1.62, z: 0.5, yaw: 0, pitch: 0 } },
-    { name: 'map_chunk', data: { x: 0, z: 0 } },
-    { name: 'chunk_batch_finished', data: {} }
-  ]) backendLeg.deliver({ state: 'play', ...frame })
-  assert.equal(core.cache.warm, true)
-}
 
 function attach ({ frontLeg, core }) {
   const decision = frontLeg.loginStart({ name: 'Bafbi', uuid: PLAYER })
@@ -40,7 +27,7 @@ const systemChat = (text = 'hello') => ({
 
 test('read-only chat relays system_chat live and never caches it', () => {
   const rig = makeCore({ config: { chat: 'read-only' } })
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
 
   const before = rig.frontLeg.frames().length
@@ -56,7 +43,7 @@ test('read-only chat relays system_chat live and never caches it', () => {
 
 test('read-only chat relays profileless_chat (unsigned player chat)', () => {
   const rig = makeCore({ config: { chat: 'read-only' } })
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
 
   const before = rig.frontLeg.frames().length
@@ -74,7 +61,7 @@ test('read-only chat relays profileless_chat (unsigned player chat)', () => {
 
 test('signed player_chat stays blocked in read-only mode', () => {
   const rig = makeCore({ config: { chat: 'read-only' } })
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
 
   const before = rig.frontLeg.frames().length
@@ -92,7 +79,7 @@ test('signed player_chat stays blocked in read-only mode', () => {
 
 test('chat sent while detached is not replayed on the next attach', () => {
   const rig = makeCore({ config: { chat: 'read-only' } })
-  warmBackend(rig)
+  warmACore(rig)
 
   rig.backendLeg.deliver({ state: 'play', ...systemChat('while detached') })
   assert.equal(rig.core.metrics.chatRelayed, 1, 'counted even with no client attached')
@@ -106,7 +93,7 @@ test('chat sent while detached is not replayed on the next attach', () => {
 
 test('serverbound chat and chat acknowledgements never reach the backend', () => {
   const rig = makeCore({ config: { chat: 'read-only' } })
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
 
   for (const name of ['chat_message', 'chat_command', 'chat_command_signed', 'chat_session_update', 'chat_ack']) {
@@ -121,7 +108,7 @@ test('serverbound chat and chat acknowledgements never reach the backend', () =>
 
 test('chat off drops clientbound chat as before', () => {
   const rig = makeCore({ config: { chat: 'off' } })
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
 
   const before = rig.frontLeg.frames().length

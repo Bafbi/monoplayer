@@ -34,18 +34,11 @@ import { offlineUuid } from '../../src/legs/offline-identity.js'
 import { readConfigurationBaseline } from '../../src/legs/configuration-baseline.js'
 import { buildCustomClickAction } from '../../src/core/dialog-codec.js'
 import { pickIdFor, verbIdFor } from '../../src/core/picker.js'
+import { settleUntil } from '../support/settle.js'
 
 const VERSION = '26.2'
 const NAME = 'Probe'
 const BODY = 'sky:25565'
-
-async function settleUntil (read, label, timeoutMs = 15_000) {
-  const started = Date.now()
-  while (!read()) {
-    if (Date.now() - started > timeoutMs) throw new Error('timed out waiting for ' + label)
-    await new Promise(resolve => setTimeout(resolve, 20))
-  }
-}
 
 // A position, as the core hands it over: the frame the play relay synthesizes, and the
 // one packet object this file offers in a state the client cannot parse.
@@ -102,7 +95,8 @@ async function withLane (run) {
     bot.on('error', error => clientErrors.push(String(error?.message ?? error)))
     await settleUntil(
       () => leg.metrics.allowed === 1 && dialogs.length === 1,
-      'the picker dialog at the client'
+      'the picker dialog at the client',
+      15_000
     )
     const click = id => bot.writeRaw(buildCustomClickAction({ state: 'configuration', id }))
     return await run({ leg, bot, dialogs, positions, clientErrors, checked, lines, click })
@@ -151,7 +145,7 @@ test('#600 the picker\'s server dialog is a raw frame the wire check sees, in th
     assert.equal(pick, pickIdFor(BODY), 'the list offers the row the lane serves')
     const mark = checked.length
     click(pick)
-    await settleUntil(() => dialogs.length === 2, "the chosen server's own dialog")
+    await settleUntil(() => dialogs.length === 2, "the chosen server's own dialog", 15_000)
 
     // The dialog the client read is the server's: its buttons answer that server's
     // verbs, and the picker's own dialog answers a row.

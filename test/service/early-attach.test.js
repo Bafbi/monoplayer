@@ -9,7 +9,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { makeCore } from '../support/harness.js'
+import { makeCore, warmACore } from '../support/harness.js'
 
 const PLAYER = '0d8ea4d6-0b44-472b-b0d3-bb3db38c2a44'
 const OTHER = '3f7f2c60-5fd1-4b3c-94b7-000000000042'
@@ -27,18 +27,6 @@ function frontAttach (rig, { name = 'Bafbi', uuid = PLAYER } = {}) {
 
 function playReady (rig, { name = 'Bafbi', uuid = PLAYER } = {}) {
   return rig.core.attachPlayer({ name, uuid, includeConfig: false })
-}
-
-function joinPrefix (rig, { from = 0 } = {}) {
-  const frames = [
-    { name: 'login', data: { entityId: 42, viewDistance: 10 } },
-    { name: 'game_state_change', data: { reason: 13, gameMode: 0 } },
-    { name: 'position', data: { teleportId: 9, x: 0.5, y: 1.62, z: 0.5, yaw: 0, pitch: 0 } },
-    { name: 'chunk_batch_start', data: {} },
-    { name: 'map_chunk', data: { x: 0, z: 0 } },
-    { name: 'chunk_batch_finished', data: {} }
-  ]
-  for (const frame of frames.slice(from)) rig.backendLeg.deliver({ state: 'play', ...frame })
 }
 
 test('#16 a client attaches during configuration and follows the live stream', () => {
@@ -71,7 +59,7 @@ test('#16 no play frame reaches the client before its own configuration ends', (
 
   // The backend logs in and starts sending play state while the client has not
   // reported its own configuration as finished.
-  joinPrefix(rig)
+  warmACore(rig, { configuration: [] })
 
   const playNames = rig.frontLeg.frames().filter(frame => frame.meta?.state === 'play').map(frame => frame.name)
   assert.deepEqual(playNames, [], 'nothing in play goes to a configuring client')
@@ -89,7 +77,7 @@ test('#16 a play-ready client gets the warm replay once the backend is warm', ()
   assert.equal(pending.attached, true)
   assert.equal(pending.pending, true)
 
-  joinPrefix(rig)
+  warmACore(rig, { configuration: [] })
   // Play frames plus the synthesized position (a packet write, no raw meta).
   const replayNames = rig.frontLeg.frames()
     .filter(frame => frame.meta?.state !== 'configuration')
@@ -107,7 +95,7 @@ test('#16 a play-ready client after warm is replayed immediately', () => {
   rig.backendLeg.deliver({ state: 'configuration', name: 'registry_data', data: {} })
   frontAttach(rig)
   rig.backendLeg.deliver({ state: 'configuration', name: 'finish_configuration', data: {} })
-  joinPrefix(rig)
+  warmACore(rig, { configuration: [] })
 
   const outcome = playReady(rig)
   assert.equal(outcome.replayed > 0, true)

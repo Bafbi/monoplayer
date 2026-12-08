@@ -8,7 +8,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { fakeClock, makeCore } from '../support/harness.js'
+import { fakeClock, makeCore, warmACore } from '../support/harness.js'
 import { createMonoplayer, loadConfig } from '../../src/service/monoplayer.js'
 import { createFakeBackendLeg, createFakeFrontLeg } from '../../src/legs/fake-legs.js'
 
@@ -22,19 +22,6 @@ function attachConfiguring (rig, { name = 'Bafbi', uuid = PLAYER } = {}) {
 }
 
 const gate = () => ({ state: 'configuration', name: 'code_of_conduct', buffer: Buffer.from('conduct') })
-
-// The warm join prefix, so a test can put the puppet in play with a dialog
-// still held from its configuration phase.
-function joinPrefix (rig) {
-  for (const frame of [
-    { name: 'login', data: { entityId: 42, viewDistance: 10 } },
-    { name: 'game_state_change', data: { reason: 13, gameMode: 0 } },
-    { name: 'position', data: { teleportId: 9, x: 0.5, y: 1.62, z: 0.5, yaw: 0, pitch: 0 } },
-    { name: 'chunk_batch_start', data: {} },
-    { name: 'map_chunk', data: { x: 0, z: 0 } },
-    { name: 'chunk_batch_finished', data: {} }
-  ]) rig.backendLeg.deliver({ state: 'play', ...frame })
-}
 
 function attach (rig, { name = 'Bafbi', uuid = PLAYER } = {}) {
   rig.frontLeg.loginStart({ name, uuid })
@@ -164,7 +151,9 @@ test('#73 a gate the puppet is no longer in configuration for is left held', () 
   // would write a configuration frame into a play connection.
   const rig = makeCore()
   rig.backendLeg.deliver(gate())
-  joinPrefix(rig)
+  // The gate is the case's configuration frame, so the fixture adds the play prefix
+  // that puts the puppet in play with the gate still held.
+  warmACore(rig, { configuration: [] })
   attach(rig)
   assert.equal(rig.core.pendingDialog.peek()?.state, 'configuration')
 

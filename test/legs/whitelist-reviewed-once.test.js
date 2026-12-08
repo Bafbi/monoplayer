@@ -30,6 +30,7 @@ import { createLiveFrontLeg, decideOnlineAttach } from '../../src/legs/live-fron
 import { acceptsAsASession, withSessionserver } from '../support/sessionserver.js'
 // The removal this file's roots need (#558): importing the seam is what registers it.
 import { tempRoot } from '../support/temp.js'
+import { settleUntil } from '../support/settle.js'
 
 const VERSION = '26.1'
 const NAME = 'Attach'
@@ -107,14 +108,6 @@ function joinLane (port) {
   })
   bot.on('error', () => {})
   return bot
-}
-
-async function settleUntil (read, label, timeoutMs = 10_000) {
-  const started = Date.now()
-  while (!read()) {
-    if (Date.now() - started > timeoutMs) throw new Error('timed out waiting for ' + label)
-    await new Promise(resolve => setTimeout(resolve, 20))
-  }
 }
 
 function recordsOf (lines, event) {

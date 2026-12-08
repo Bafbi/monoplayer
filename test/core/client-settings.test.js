@@ -22,30 +22,15 @@ import {
   mergeClientSettings,
   normalizeClientSettings
 } from '../../src/core/client-settings.js'
-import { makeCore } from '../support/harness.js'
+import { makeCore, warmACore } from '../support/harness.js'
 
 const PLAYER = '0d8ea4d6-0b44-472b-b0d3-bb3db38c2a44'
 
-// Scripted warmup: configuration frames, then the play join prefix ending at
+// Scripted warmup: two configuration frames, then the play join prefix ending at
 // the warm marker. `viewDistance` is the backend's advertised cap.
-function warmBackend ({ backendLeg, core }, { viewDistance = 10 } = {}) {
-  for (const frame of [
-    { name: 'registry_data', data: {} },
-    { name: 'select_known_packs', data: {} }
-  ]) backendLeg.deliver({ state: 'configuration', ...frame })
-
-  const login = { entityId: 42 }
-  if (viewDistance !== null) login.viewDistance = viewDistance
-  backendLeg.deliver({ state: 'play', name: 'login', data: login })
-  for (const frame of [
-    { name: 'game_state_change', data: { reason: 13, gameMode: 0 } },
-    { name: 'position', data: { teleportId: 9, x: 0.5, y: 1.62, z: 0.5, yaw: 0, pitch: 0 } },
-    { name: 'chunk_batch_start', data: {} },
-    { name: 'map_chunk', data: { x: 0, z: 0 } },
-    { name: 'chunk_batch_finished', data: {} }
-  ]) backendLeg.deliver({ state: 'play', ...frame })
-
-  assert.equal(core.session.state, 'warm')
+function warmBackend (rig, { viewDistance = 10 } = {}) {
+  warmACore(rig, { configuration: ['registry_data', 'select_known_packs'], viewDistance })
+  assert.equal(rig.core.session.state, 'warm')
 }
 
 const writes = (backendLeg, name) => backendLeg.packetWrites().filter(entry => entry.name === name)

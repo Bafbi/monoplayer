@@ -27,7 +27,7 @@ import assert from 'node:assert/strict'
 import { CHANNEL_ROLES } from '../../src/core/channels.js'
 import { pickSlug } from '../../src/core/picker.js'
 import { FIRST_VIRTUAL_ENTITY_ID, playerEntityTypeFor } from '../../src/core/virtual-players.js'
-import { makeCore } from '../support/harness.js'
+import { deliverPlayerInfo, landABody, makeCore } from '../support/harness.js'
 
 // The body a claim dials, and the body a spectator watches it through. The driver's UUID is
 // the puppet's: a driver is the body, and that is why its channel is never offered a spawn.
@@ -36,36 +36,11 @@ const PUPPET = 'ea45ba2e-f47d-43ee-9604-b20af90be1f1'
 const WATCHER = '11111111-2222-3333-4444-555555555555'
 const CLAIMED = { body: pickSlug(TARGET.host + ':' + TARGET.port), target: TARGET }
 const CHANNEL = 'spectator-channel'
-// The property the backend states for the puppet. #614's entry carries it, and a backend
-// frame that states no property is a frame the proxy writes nothing from. The entry these
-// cases read comes from the skin path, never from a replay, because #1027 keeps
-// player_info out of the cache and a fixture that states no skin has no entry to find.
-const TEXTURES = { name: 'textures', value: 'eyJ0aW1lc3RhbXAiOjEsInRleHR1cmVzIjp7fX0=' }
-
 const config = () => ({
   picker: true,
   skin: { showPuppetSkin: true },
   puppet: { username: 'Wiriaw', uuid: PUPPET }
 })
-
-// The body's join, cached: configuration first, then its play login, a pose, and the warm
-// marker. The pose is the one the puppet is at when the spectator lands.
-function warmABody (backendLeg) {
-  backendLeg.deliver({ state: 'configuration', name: 'registry_data', buffer: Buffer.from('config:registry_data') })
-  backendLeg.deliver({ state: 'play', name: 'login', buffer: Buffer.from('play:login'), data: { entityId: 42 } })
-  backendLeg.deliver({ state: 'play', name: 'position', buffer: Buffer.from('play:position'), data: { x: 1, y: 2, z: 3 } })
-  backendLeg.deliver({ state: 'play', name: 'chunk_batch_finished', buffer: Buffer.from('marker'), data: {} })
-}
-
-async function landABody (rig) {
-  const dial = rig.core.connectClaimedBody(CLAIMED)
-  await Promise.resolve()
-  warmABody(rig.backendLeg)
-  rig.clock.tick(50)
-  const landed = await dial
-  assert.equal(landed.connected, true, 'the fixture body lands')
-  return landed
-}
 
 // The proxy's own entity frames, on the one channel a spectator holds.
 const entityFrames = (frontLeg, name) =>
@@ -75,15 +50,7 @@ const entityFrames = (frontLeg, name) =>
 // real lane writes them in: #614's entry, then the entity.
 function spectate (rig) {
   rig.core.attachPlayer({ name: 'Pilot', uuid: PUPPET })
-  rig.backendLeg.deliver({
-    state: 'play',
-    name: 'player_info',
-    buffer: Buffer.from('play:player_info'),
-    data: {
-      action: { _value: 14, add_player: true, update_listed: true },
-      data: [{ uuid: PUPPET, player: { name: 'Wiriaw', properties: [TEXTURES] } }]
-    }
-  })
+  deliverPlayerInfo(rig)
   const view = rig.core.spectateView({ name: 'Watcher', uuid: WATCHER, channel: CHANNEL })
   assert.equal(view.watching, true)
   return view
@@ -91,7 +58,7 @@ function spectate (rig) {
 
 test('#635 a spectator is told the puppet\'s body, after the entry that names it', async () => {
   const rig = makeCore({ config: config() })
-  await landABody(rig)
+  await landABody(rig, CLAIMED)
   const view = spectate(rig)
 
   const spawns = entityFrames(rig.frontLeg, 'spawn_entity')
@@ -136,7 +103,7 @@ test('#635 a spectator is told the puppet\'s body, after the entry that names it
 
 test('#635 the body follows the puppet\'s own movement, one frame per window', async () => {
   const rig = makeCore({ config: config() })
-  await landABody(rig)
+  await landABody(rig, CLAIMED)
   spectate(rig)
   const spawn = entityFrames(rig.frontLeg, 'spawn_entity')[0]
 
@@ -162,7 +129,7 @@ test('#635 the body follows the puppet\'s own movement, one frame per window', a
 test('#635 a spawn the leg refused is owed again, and is not counted as told', async () => {
   const logLines = []
   const rig = makeCore({ config: config(), logLines })
-  await landABody(rig)
+  await landABody(rig, CLAIMED)
   rig.core.attachPlayer({ name: 'Pilot', uuid: PUPPET })
   const write = rig.frontLeg.write.bind(rig.frontLeg)
   rig.frontLeg.write = (name, packet, options = {}) => {
@@ -191,7 +158,7 @@ test('#635 a spawn the leg refused is owed again, and is not counted as told', a
 test('#736 a spawn the leg answers false for is a refusal, not a frame the client was told', async () => {
   const logLines = []
   const rig = makeCore({ config: config(), logLines })
-  await landABody(rig)
+  await landABody(rig, CLAIMED)
   const write = rig.frontLeg.write.bind(rig.frontLeg)
   // The leg's own answer for a frame it did not take: `false`, and the frame is dropped. The
   // fake answers `undefined`, which the core reads as taken, so a refusal is this one patched
@@ -226,7 +193,7 @@ test('#736 a spawn the leg answers false for is a refusal, not a frame the clien
 test('#736 a move the leg answers false for moves the refusal counter, not the move counter', async () => {
   const logLines = []
   const rig = makeCore({ config: config(), logLines })
-  await landABody(rig)
+  await landABody(rig, CLAIMED)
   spectate(rig)
   assert.equal(rig.core.metrics.virtualPlayersMoved, 0, 'the landing wrote no move yet')
 
@@ -254,7 +221,7 @@ test('#736 a move the leg answers false for moves the refusal counter, not the m
 
 test('#635 a respawn voids the client\'s entities, so the body is destroyed and spawned again', async () => {
   const rig = makeCore({ config: config() })
-  await landABody(rig)
+  await landABody(rig, CLAIMED)
   spectate(rig)
   const spawn = entityFrames(rig.frontLeg, 'spawn_entity')[0]
 
@@ -295,7 +262,7 @@ const framesOn = (frontLeg, channel) => frontLeg.frames().filter(frame => frame.
 // channel id exists.
 async function driverOnABody (rig) {
   rig.frontLeg.channelRecord({ id: DRIVER_CHANNEL, role: CHANNEL_ROLES.DRIVER })
-  await landABody(rig)
+  await landABody(rig, CLAIMED)
   rig.core.attachPlayer({ name: 'Pilot', uuid: HUMAN })
   return rig
 }

@@ -28,7 +28,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { loadConfig, DEFAULT_CONFIG } from '../../src/service/monoplayer.js'
-import { makeCore as rig } from '../support/harness.js'
+import { deliverPlayerInfo, makeCore as rig, warmACore } from '../support/harness.js'
 
 const PLAYER = '6eb73524-ff88-4a62-a8d0-c63905e7afba'
 const PUPPET = 'ea45ba2e-f47d-43ee-9604-b20af90be1f1'
@@ -42,31 +42,9 @@ const STRANGER_TEXTURES = { name: 'textures', value: 'c3RyYW5nZXI=', signature: 
 const makeCore = ({ skin, logLines = null, ...config } = {}) =>
   rig({ config: { puppet: { username: 'Wiriaw', uuid: PUPPET }, ...config, skin }, logLines })
 
-function warmBackend ({ backendLeg, core }, { playerInfo = true } = {}) {
-  backendLeg.deliver({ state: 'configuration', name: 'registry_data', data: {} })
-  for (const frame of [
-    { name: 'login', data: { entityId: 42 } },
-    { name: 'game_state_change', data: { reason: 13, gameMode: 0 } },
-    { name: 'position', data: { teleportId: 9, x: 0.5, y: 1.62, z: 0.5, yaw: 0, pitch: 0 } },
-    { name: 'map_chunk', data: { x: 0, z: 0 } },
-    { name: 'chunk_batch_finished', data: {} }
-  ]) backendLeg.deliver({ state: 'play', ...frame })
-  if (playerInfo) deliverPlayerInfo({ backendLeg })
-  assert.equal(core.cache.warm, true)
-}
-
-// The backend's own frame for the puppet: one add_player entry carrying the
-// account's textures property, exactly as Paper sends it.
-function deliverPlayerInfo ({ backendLeg }, entries = null) {
-  backendLeg.deliver({
-    state: 'play',
-    name: 'player_info',
-    buffer: BUFFER('player_info'),
-    data: {
-      action: { _value: 14, add_player: true, update_listed: true },
-      data: entries ?? [{ uuid: PUPPET, player: { name: 'Wiriaw', properties: [TEXTURES] } }]
-    }
-  })
+function warmBackend (rig, { playerInfo = true } = {}) {
+  warmACore(rig)
+  if (playerInfo) deliverPlayerInfo(rig)
 }
 
 function attach ({ frontLeg, core }) {
