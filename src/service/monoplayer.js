@@ -441,6 +441,13 @@ export const CLAIM_WARM_GRACE_MS = 5_000
 // the grace because a test that drives the injected clock ticks past both.
 export const CLAIM_WARM_TIMEOUT_MS = 30_000
 
+// #1063: the word a body ends under when a claim takes the lane from it. It is the session's
+// end reason and the record's, and it is not a reason a landing is refused with: the claim
+// that ends the body is the claim that dials, so it never reaches a refusal sentence. So it
+// needs no sentence family, and test/tooling/claim-landing-title.test.js, which fails on a
+// refusal reason that has none, has nothing to read here.
+const CLAIM_TAKEOVER = 'claim_takeover'
+
 export const ALREADY_DRIVEN_TEXT =
   'Monoplayer: another player is already driving this server. Try again when they leave.'
 
@@ -2839,18 +2846,29 @@ export function createMonoplayer ({
   // is the reconnect machine's (#261).
   async function connectClaimedBody ({ body = null, server = null, target = null, name = null } = {}) {
     if (cfg.picker !== true) return { connected: false, reason: 'picker_off', body }
-    // #1015: one body at a time, and the body the session holds is the one that refuses.
+    // #1015: one body at a time, and the body a claim holds is the one that refuses.
     // The decision is the core's (src/core/body-availability.js, `bodyAvailability`), so
     // the dial and the sentence cannot answer it two ways. A body the session has let go
     // of, ended on request or lost with nobody claiming it, holds nothing, so the next
     // claim dials the server the player asked for.
     //
-    // The two body names are passed apart on purpose. The body a dial is in flight for is
-    // not yet the body served, and the answer names whichever of the two holds the lane.
+    // #1063: the two facts are the body the lane is on and the claim on that body, each
+    // read from the one place it lives: `claimBodyId` names the body the lane says it
+    // serves, and `claimHeldOnServedBody` asks the front's board whether anybody holds it.
+    // A picker lane dials nothing before a claim does (Q6), so a lane with no dial and no
+    // session is on no body at all, and it has nothing to give up.
+    //
+    // A name here is the name a claim names: the body a transfer moved keeps its own, while
+    // the address it is on changes (#889), and the claim board is keyed by the body's name.
+    // #1063: a watcher is the other client a body is not the lane's to take away from. A
+    // body the transfer released a claim on keeps that claim while somebody watches it, so
+    // this holds the same line for a watcher who arrived after the release.
+    const openSession = claimDial !== null || backendSessionOpen
     const answer = bodyAvailability({
       body,
-      dialled: claimDial?.body ?? null,
-      served: claimedBody,
+      served: openSession ? claimBodyId() : null,
+      claimed: claimHeldOnServedBody(),
+      watched: spectators.size > 0,
       state: session.state
     })
     if (!answer.available) {
@@ -2880,16 +2898,33 @@ export function createMonoplayer ({
       })
       return finishClaimLanding({ body, server, dial: claimDial.target, bodyWarm: await awaitBodyWarm({ body }) })
     }
-    // A body is dialled out of `boot` (never connected), `failed` (the retry
-    // budget spent) or `down` (nobody claimed it, or somebody ended it). All three
-    // are stages with no session, and the claim is what leaves them.
-    if (session.state !== STATES.BOOT && session.state !== STATES.FAILED && session.state !== STATES.DOWN) {
-      // #1015: the answer above was for this body, so the address is the server the lane
-      // is on. Without it the title would say the lane is serving another body while it is
-      // serving the one the player clicked.
-      const on = servingAddress()
-      log('claimDialRefused', { body, reason: 'session_busy', state: session.state, claimedOn: on })
-      return { connected: false, reason: 'session_busy', body, on }
+    // #1063: the lane is on a body no claim holds, so it is a body the lane can give up,
+    // and this claim takes it. The player asked for this server, the lane is on another,
+    // and nobody is in that one: a follower's body, or one whose player has left, is not a
+    // reason to refuse the click that would take it. The end is the session's own
+    // invariant, so a body a client stands in or a move is in flight over is refused there
+    // and not predicted here.
+    if (answer.takeOver) {
+      const ended = endServedBody({ reason: CLAIM_TAKEOVER })
+      if (ended.ended !== true) {
+        // The address is the server the lane is on, as above (#1015).
+        //
+        // #1063: the refusal is the session's, not a second reading of its state. A client
+        // stands in the body, or a move is in flight over it, and ending either would take a
+        // world away from the client holding it. Its own word for why rides the record.
+        const on = servingAddress()
+        log('claimDialRefused', {
+          body,
+          reason: 'session_busy',
+          state: session.state,
+          sessionReason: ended.reason,
+          claimedOn: on
+        })
+        return { connected: false, reason: 'session_busy', body, on }
+      }
+      // The record names both bodies: the one the lane gave up, and the one the player
+      // asked for. A player who reads the row later sees why it moved.
+      log('claimTakeover', { body, givenUp: ended.body, state: session.state, name })
     }
     const dial = { host: target.host, port: target.port }
     // A claim is a fresh login on a server that never saw the puppet: no transfer
@@ -3015,10 +3050,7 @@ export function createMonoplayer ({
       log('bodyDisconnectRefused', { body, server, name, reason: 'body_not_served', claimed: claimedBody })
       return { ended: false, reason: 'body_not_served', body: claimedBody }
     }
-    // The session owns the invariant: a body a client is standing in is refused
-    // here whatever the caller asked, because the request would take a world away
-    // from a client that still holds the claim on it.
-    const ended = session.end({ reason: 'requested' })
+    const ended = endServedBody({ reason: 'requested', teardownReason: 'requested_disconnect', kickReason: 'body_disconnected' })
     if (ended.ended !== true) {
       log('bodyDisconnectRefused', {
         body: claimedBody,
@@ -3030,18 +3062,6 @@ export function createMonoplayer ({
       return { ended: false, reason: ended.reason, body: claimedBody, state: session.state }
     }
     const body_ = claimedBody
-    teardownBackend({ reason: 'requested_disconnect', kickReason: 'body_disconnected' })
-    // The core ended this leg on purpose. Its late end event belongs to the
-    // session that is gone, and must not be read as the body faulting.
-    legHandover = true
-    // The body ended, so no landing is waiting on it: the late end event above is
-    // swallowed, and it is the one path that would otherwise clear this.
-    claimDial = null
-    try {
-      backendLeg.end('requested_disconnect')
-    } catch (error) {
-      log('bodyDisconnectEndFailed', { error: String(error?.message ?? error).slice(0, 200) })
-    }
     // The driver's seat is empty by the session's own refusal above, so this ends
     // the spectators: a body that ends takes every channel watching it.
     try {
@@ -3053,6 +3073,35 @@ export function createMonoplayer ({
     log('bodyDisconnected', { body: body_, server, name, state: session.state })
     emit('body_disconnected', { body: body_, server, name })
     return { ended: true, reason: 'requested', body: body_, state: session.state }
+  }
+
+  // #261/#1063: the lane gives up the body it is on. Two callers reach it: the picker's
+  // Disconnect verb, and a claim taking a body nobody holds. What they share is the end
+  // itself, and the session owns the invariant it runs on: a body a client is standing in,
+  // or one a move is in flight over, is refused here whatever the caller asked, because
+  // ending it would take a world away from a client that still holds it. So the caller
+  // passes the refusal on rather than predicting it.
+  //
+  // What is not shared is the verb's own: Disconnect ends the front's channels after this,
+  // because a body that ends takes its watchers with it, and a claim must not, because the
+  // claimant is parked on one of them.
+  function endServedBody ({ reason, teardownReason = reason, kickReason }) {
+    const ended = session.end({ reason })
+    if (ended.ended !== true) return { ended: false, reason: ended.reason, state: session.state }
+    const body = claimBodyId()
+    teardownBackend({ reason: teardownReason, kickReason })
+    // The core ended this leg on purpose. Its late end event belongs to the session
+    // that is gone, and must not be read as the body faulting.
+    legHandover = true
+    // The body ended, so no landing is waiting on it: the late end event above is
+    // swallowed, and it is the one path that would otherwise clear this.
+    claimDial = null
+    try {
+      backendLeg.end(teardownReason)
+    } catch (error) {
+      log('bodyEndFailed', { body, reason: teardownReason, error: String(error?.message ?? error).slice(0, 200) })
+    }
+    return { ended: true, reason, body, state: session.state }
   }
 
   // --- #269/#259: a spectator, and the channel it watches through ---
