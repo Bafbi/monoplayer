@@ -1529,6 +1529,12 @@ export function createMonoplayer ({
   // this synchronously before ending the leg, because a socket end event can
   // be skipped when the next connect replaces the client first.
   function teardownBackend ({ reason, kickReason = 'backend_disconnected', retainFront = false } = {}) {
+    // #1095: whether the client's session continues onto another server, which is a followed
+    // transfer and not a session ending. The service's own two fields say so, and a move sets
+    // one or both: a follow with no driver on the body has only its target (`pendingTransfer`),
+    // and a follow that keeps the client's connection has its kind as well (`moveKind`). Read
+    // before the branches below, one of which discards the move.
+    const followedTransfer = pendingTransfer !== null || moveKind !== null
     // Per-connection client identity (#17/#18): the next connection announces
     // its own brand and learns its own view distance. The human's client
     // information survives, because the human is still the one playing.
@@ -1540,10 +1546,17 @@ export function createMonoplayer ({
     backendSessionOpen = false
     awaitingBackendLogin = true
     // A dialog belongs to the backend session that asked it; the next session
-    // asks its own. A pack is the same: the next session pushes its own, and a
-    // copy from the dead one would be offered beside it.
+    // asks its own.
     pendingDialog.clear()
-    pendingPacks.clear()
+    // #1095: a pack is not a dialog here. The next session pushes its own pack, which is why
+    // an ordinary teardown drops this one: a copy from the session that died would be offered
+    // beside it. A followed transfer pushes nothing. The server a transfer lands on keeps its
+    // own idea of what the player has loaded, so the new connection is never told about the
+    // pack again and this copy is the only one there is. It crosses the transfer, and the
+    // client that lands after it is offered it at its replay (resendPendingPacks). A transfer
+    // is the only end that keeps it: a restore onto the server the transfer left drops it in
+    // failTransfer, so a pack the dead target pushed is never offered as that server's (#98).
+    if (!followedTransfer) pendingPacks.clear()
     puppetAnsweredDialog = null
     // A move that reaches an ordinary teardown has already lost its client:
     // the snapshot is no longer a state anyone holds. A retained teardown is

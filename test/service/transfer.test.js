@@ -5,10 +5,12 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { loadConfig } from '../../src/service/monoplayer.js'
 import { pickSlug } from '../../src/core/picker.js'
-import { makeCore, warmACore } from '../support/harness.js'
+import { followATransfer, makeCore, warmACore } from '../support/harness.js'
 
 const PLAYER = '0d8ea4d6-0b44-472b-b0d3-bb3db38c2a44'
 const BUFFER = name => Buffer.from(`backend:${name}`)
+// The address every transfer in this file names, unless the case states another.
+const MOVED_TO = Object.freeze({ host: 'sky-2.excalia.fr', port: 25565 })
 
 // The kept connection (#22) is the default. The detach-path tests state it off,
 // because that path still exists and a kept connection restores to it.
@@ -25,7 +27,7 @@ function attach ({ frontLeg, core }) {
   return result
 }
 
-function transfer (host = 'sky-2.excalia.fr', port = 25565) {
+function transfer (host = MOVED_TO.host, port = MOVED_TO.port) {
   return { name: 'transfer', buffer: BUFFER('transfer'), data: { host, port } }
 }
 
@@ -717,6 +719,126 @@ test('with the kept connection off, a reconfiguration detaches and reconnects', 
   assert.equal(rig.core.session.state, 'reconnecting')
   assert.equal(rig.clock.pending, 1, 'exactly one reconnect')
   assert.match(String(rig.frontLeg.endReasons().at(-1)?.reason), /reconfigured this session/i)
+})
+
+// #1095: the pack the old server pushed, under the uuid the issue's sequence names. One
+// frame, one uuid, and the puppet answered it because nobody was there to.
+const PACK = Object.freeze({
+  state: 'play',
+  name: 'add_resource_pack',
+  buffer: Buffer.from('pack:c1ee6e3e'),
+  data: {
+    uuid: 'c1ee6e3e-0000-4000-8000-00000000c1ee',
+    url: 'https://example.invalid/c1ee6e3e.zip',
+    hash: '',
+    forced: false,
+    prompt: null
+  }
+})
+
+// #1095: the issue's sequence, in order. The old server pushed a pack once, on the connection
+// it held, and the puppet answered it. Then the server moved the session and the lane
+// followed, with the client detached and rejoining — the kept connection off, as the issue's
+// own log shows it. A transfer's target keeps its own idea of what the player has loaded and
+// pushes nothing on the new connection, so the copy the lane holds is the only copy there is:
+// a followed transfer is not a teardown, and this copy crosses it.
+test('#1095 a followed transfer keeps the held pack, and the client that lands after it is offered it', async () => {
+  const rig = makeCore({ config: { transfer: { keepConnection: false } } })
+  warmACore(rig)
+
+  rig.backendLeg.deliver(PACK)
+  assert.equal(rig.core.pendingPacks.held, true, 'the puppet answered the pack, so the copy is the client\'s')
+
+  await followATransfer(rig, MOVED_TO)
+  assert.equal(rig.core.pendingPacks.held, true, 'a transfer is not a teardown: the held pack crosses it')
+  assert.deepEqual(rig.core.pendingPacks.peek().map(entry => entry.uuid), [PACK.data.uuid])
+
+  // The client that lands on the moved lane gets the pack, and the frame is the one the
+  // old server sent: nothing re-encodes it on the way.
+  const resentBefore = rig.core.metrics.resourcePacksResent
+  attach(rig)
+  assert.ok(rig.core.metrics.resourcePacksResent > resentBefore,
+    'resourcePacksResent rises for the landing client')
+  const offered = rig.frontLeg.frames().filter(frame => frame.name === 'add_resource_pack')
+  assert.equal(offered.length, 1, 'the client was offered the pack once')
+  assert.equal(offered[0].buffer.toString(), PACK.buffer.toString(), 'byte for byte, the frame the old server sent')
+  assert.equal(rig.core.pendingPacks.held, true, 'and it stays held for the next client (#98)')
+})
+
+// #1095: the kept connection's first dial can close before a single frame — the race the
+// move's own retry exists for — and that is a teardown while the transfer is still in flight.
+// It keeps the pack too: the follow is not over, and the client that lands on the retry is
+// still the one the pack belongs to.
+test('#1095 a kept transfer whose first dial closes keeps the pack for the retry', () => {
+  const rig = makeSeamless()
+  warmACore(rig)
+  rig.backendLeg.deliver(PACK)
+  assert.equal(rig.core.pendingPacks.held, true, 'the puppet answered it, and the copy is held')
+
+  attach(rig)
+  rig.backendLeg.deliver({ state: 'play', ...transfer() })
+  assert.equal(rig.core.moveKind, 'transfer')
+  rig.clock.tick(1000)
+  rig.backendLeg.deliverEnd({ reason: 'socketClosed' })
+  assert.equal(rig.core.moveKind, 'transfer', 'the closed dial did not end the transfer')
+  assert.equal(rig.core.pendingPacks.held, true, 'and it did not take the held pack with it')
+
+  // The retry answers and the client completes the round on the target.
+  rig.clock.tick(2000)
+  landOnTarget(rig)
+  assert.equal(rig.core.metrics.reconfigurationsCompleted, 1)
+  assert.equal(rig.core.pendingPacks.held, true, 'the pack is still there for the next client (#98)')
+})
+
+// #1095, the other half: the new session does push a pack of its own. The holder replaces by
+// uuid, so a server that repeats itself is not doubled, and the landing client still sees one
+// copy of it.
+test('#1095 a session that repeats the held pack replaces it by uuid, and the client sees one', async () => {
+  const rig = makeCore({ config: { transfer: { keepConnection: false } } })
+  warmACore(rig)
+  rig.backendLeg.deliver(PACK)
+
+  await followATransfer(rig, MOVED_TO)
+  // The moved-to server pushes the same pack: a different connection, the same uuid.
+  rig.backendLeg.deliver({ ...PACK, buffer: Buffer.from('pack:c1ee6e3e:again') })
+  assert.equal(rig.core.pendingPacks.size, 1, 'replaced by uuid, not doubled')
+  assert.deepEqual(rig.core.pendingPacks.peek().map(entry => entry.uuid), [PACK.data.uuid])
+
+  attach(rig)
+  const offered = rig.frontLeg.frames().filter(frame => frame.name === 'add_resource_pack')
+  assert.equal(offered.length, 1, 'one copy reaches the client')
+  assert.equal(offered[0].buffer.toString(), 'pack:c1ee6e3e:again', 'the copy the latest session sent')
+})
+
+// #98, kept by #1095: the client is restored onto the state of the server the transfer left,
+// and a pack the dead target pushed is not that server's. A transfer keeps a server's own idea
+// of the pack honest; a restore does not, so `failTransfer` drops the holder and the restored
+// client is offered nothing.
+test('#1095 a restore drops the pack the dead target pushed, and offers it to nobody', () => {
+  const rig = makeSeamless()
+  warmACore(rig)
+  attach(rig)
+
+  rig.backendLeg.deliver({ state: 'play', ...transfer() })
+  rig.clock.tick(1000)
+  // The target pushed a pack before it died. A play-state frame cannot be written to a
+  // client in its configuration round, so it is withheld and this client never saw it.
+  rig.backendLeg.deliver(PACK)
+  assert.equal(rig.core.pendingPacks.held, true, 'the target\'s pack is held while the target lives')
+  assert.equal(rig.frontLeg.namesOf().includes('add_resource_pack'), false,
+    'a client in its configuration round did not take the play-state frame')
+
+  const resentBefore = rig.core.metrics.resourcePacksResent
+  const mark = rig.frontLeg.frames().length
+  rig.core.abortTransfer('target_unreachable')
+
+  assert.equal(rig.core.pendingPacks.held, false, 'the target that pushed it is gone, so the copy dies with it')
+  // The client is restored onto the source server's snapshot, and that round offers it no
+  // pack: the source server never pushed this one.
+  rig.frontLeg.clientReconfigured({ name: 'Bafbi', uuid: PLAYER })
+  assert.equal(rig.core.metrics.resourcePacksResent, resentBefore, 'the restore counted no offer')
+  assert.deepEqual(rig.frontLeg.frames().slice(mark).filter(frame => frame.name === 'add_resource_pack'), [],
+    'and the restored client was written no pack frame')
 })
 
 test('the kept connection is on by default and validated', () => {
