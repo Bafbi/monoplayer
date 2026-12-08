@@ -275,16 +275,21 @@ function pack () {
   }
 
   const residue = read().external - before.external
+  const held = holder.list('play').length
   print({ phase: 'summary', verb: 'pack', units: count, packMB: mb(PACK_BYTES), heldMB: mb(residue),
     copiesPerPack: Math.round(residue / PACK_BYTES / count * 100) / 100,
-    entriesAfterClear: 0, freedBy: 'clear(), which an ordinary teardown calls and a followed transfer does not (#1095)',
+    entriesHeld: held,
+    freedBy: 'clear(), which an ordinary teardown calls and a followed transfer does not (#1095)',
     // No threshold here, unlike the other verbs: the holder keeps every frame it is
     // handed, so the number is the entry count times the pack size by construction.
-    verdict: 'retained: ' + mb(residue) + ' MB of pack bytes held verbatim, one copy each' })
+    verdict: 'retained: ' + held + ' packs and ' + mb(residue) + ' MB of their bytes, held verbatim' })
 
+  // The clear is measured, not asserted. A summary that claims an entry count it did not
+  // read is the kind of number this tree refuses everywhere else.
   holder.clear()
   const cleared = read()
-  print({ phase: 'cleared', externalAfterClearMB: mb(cleared.external), entriesAfterClear: holder.list('play').length })
+  print({ phase: 'cleared', externalAfterClearMB: mb(cleared.external), entriesAfterClear: holder.list('play').length,
+    freedMB: mb(residue - (cleared.external - before.external)) })
 }
 
 // n wire-checked frames. The checker copies the buffer and parses a packet per frame, so
