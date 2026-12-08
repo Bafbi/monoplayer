@@ -78,6 +78,8 @@ of a `grep | tail -1 | python3 -c` pipeline.
 
 [docs/telemetry.md](docs/telemetry.md) holds the commands and the record shapes.
 
+`mise run usage` counts what agents ran, per tool, per `mise run` task and per page: a report, not a gate.
+
 ## Agent skills
 
 ### Issue tracker

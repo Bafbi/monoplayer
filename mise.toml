@@ -130,6 +130,38 @@ scripts/online-cluster.sh hold node src/ladder/online.js "$@" || node src/ladder
 description = "Run the online rung from a throwaway pod against the gate backend, leaving the deployment serving. It holds the account lease, so a second run waits or is refused (#280). It refuses an expired cached token for either account, because a login there would rotate that account's chain away from the copy that stays live. Pass --rotate to accept the rotation and copy it back (#389)."
 run = "scripts/online-cluster.sh"
 
+# The two CLIs AGENTS.md orders an agent to use, and the report that answers what
+# agents actually ran, each reachable from `mise tasks ls`. That is the list an
+# agent reads first (#1077). A shebang script forwards its arguments as script
+# arguments ($1, $@), so `mise run protocol -- packets 26.1 play toServer` reaches
+# the tool with its three words intact. An inline command would get them appended
+# after the command, which is the defect #320 closed for the rungs.
+#
+# protocol waits for the install because it reads minecraft-data, the package the
+# install puts there (#1077).
+
+[tasks.usage]
+description = "Report what agents actually ran: per tool, per `mise run` task, and per page, counted from this machine's session files. Pass a session directory or one session file to read another: mise run usage -- <dir>. A report, not a gate."
+run = '''
+#!/usr/bin/env bash
+node tools/usage.mjs "$@"
+'''
+
+[tasks.protocol]
+description = "Ask one protocol question of the installed data: packets, frame or diff, for 26.1 and the vendored 26.2 tree. Forwards every argument to tools/protocol.mjs: mise run protocol -- packets 26.1 play toServer."
+depends = ["install"]
+run = '''
+#!/usr/bin/env bash
+node tools/protocol.mjs "$@"
+'''
+
+[tasks.journal]
+description = "Read the packet journal or the JSONL log: tail, heartbeat, names, window or manifest. Forwards every argument to tools/journal.mjs: mise run journal -- names --path <dir>."
+run = '''
+#!/usr/bin/env bash
+node tools/journal.mjs "$@"
+'''
+
 [tasks."panel:css"]
 description = "Compile the panel's Tailwind source into the committed src/panel/public/app.css. Pass -- --check to recompile and fail when the committed bundle is stale, which is what the lint rung runs."
 run = "node tools/panel-css.mjs"
