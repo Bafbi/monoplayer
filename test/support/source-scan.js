@@ -13,9 +13,9 @@
 //
 // A scan that reads a block or a call throws, naming the byte or the thing it looked for,
 // rather than returning a partial read: a case that passes on an empty list is the defect these
-// guards exist to catch. The two readers of a literal's names answer without a throw for a literal
-// that holds none, because a literal can be partial by nature; each says in its own comment what it
-// does not read, and payloadNames throws for every shape it cannot name.
+// guards exist to catch. A literal that holds no name is the one answer that is [] rather than a
+// throw, because a literal can be partial by nature; topLevelNames and payloadNames each say in
+// their own comment what they do not read, and payloadNames throws for a shape it cannot name.
 // test/tooling/manifest-reader.js states the same policy for the manifests it reads.
 //
 // Not a test file: `mise run test` runs `test/*/*.test.js`, so nothing here runs on its own.
@@ -69,9 +69,9 @@ export function topLevelNames (body) {
 }
 
 // The names a `log()` call's payload literal holds, at its own depth: the fields the record
-// writes. The literal is brace matched inside the call, so a payload that spills past it is a throw
-// rather than a list taken from whatever follows, and it is then split at the commas that sit
-// outside brackets, braces and strings.
+// writes. The literal is brace matched inside the argument the call passes, so a payload that spills
+// past it is a throw rather than a list taken from whatever follows, and it is then split at the
+// commas that sit outside brackets, braces and strings.
 //
 // That split is the whole point: a value holds commas of its own, and a field is not the tail of the
 // value before it. `contentType: contentType.slice(0, 100)` is one field, and a reader that splits
@@ -86,10 +86,11 @@ export function topLevelNames (body) {
 // after the call opens: that brace belongs to a template literal in the event name when there is one,
 // and `log(\`… ${host} …\`)` would hand back a name from the wrong argument.
 //
-// What it cannot read is a spread. `log('pickerVerbRefused', { ...fields, ...refusal })` names keys
-// that are built at run time, so that is a throw and not a silent subset. A payload that names no
-// field at all is [] and not a throw, the way topLevelNames' is: `log('sendClearDialog', {})` is a
-// record with nothing to say, and it is legal.
+// What it cannot read is a spread, and a key that is not an identifier. `log('pickerVerbRefused',
+// { ...fields, ...refusal })` names keys built at run time, and `{ 'a-b': 1 }` names one no guard
+// can compare, so each is a throw and not a silent subset. A payload that names no field at all is []
+// and not a throw, the way topLevelNames' is: `log('sendClearDialog', {})` is a record with nothing
+// to say, and it is legal.
 //
 // topLevelNames is the other reader of a literal's names, and it reads a line at a time: it exists
 // for the multi-line payloads docs/telemetry.md is held against, its own comment says what it does
@@ -113,6 +114,10 @@ export function payloadNames (call, what) {
     }
     const named = part.match(/^([A-Za-z_$][\w$]*)\s*(?::|$)/)
     if (named !== null) names.push(named[1])
+    else if (part.includes(':')) {
+      throw new Error('source scan: ' + what + ' names a field this reader cannot read: ' + part +
+        '. A quoted key is a field whose name no guard can compare, so write it as an identifier')
+    }
   }
   return names
 }
