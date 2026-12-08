@@ -129,6 +129,21 @@ re-run, rather than a figure to trust.
   chat session, and [#22](https://github.com/Bafbi/monoplayer/issues/22) owns the
   kept-connection transfer path, which this row does not measure.
 
+## 2026-12-08 — the lane's memory across a transfer
+
+- **Command:** `node --expose-gc tools/heap-curve.mjs <transfer|channels|replay|pack|wirecheck> <n>`,
+  each verb after the commit that added it (#1119).
+- **Proved:** the heap across a transfer returns to its baseline instead of ratcheting,
+  so the death at 505-517 MB was neither a per-transfer leak nor a per-channel copy of the
+  replay. A replayed frame carries the cache's buffer, so a channel cannot hold a copy of
+  the terrain. What the run did find is the other half of the same question: a resource
+  pack is held verbatim, one entry per uuid, with no bound on how many, and only a
+  `clear()` frees it, which a followed transfer skips (#1095). That reading is in
+  `external` and not in `heapUsed`, which is why a heap curve alone would have missed it.
+- **Ticket:** [#1119](https://github.com/Bafbi/monoplayer/issues/1119), and
+  [#1121](https://github.com/Bafbi/monoplayer/issues/1121) for the front leg's connection
+  registry, which the same measurement found.
+
 ## 2026-11-10 — the puppet's skin, kept whole
 
 Not folded into this page. [skin-verdict.md](skin-verdict.md) stays whole because

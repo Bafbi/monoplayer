@@ -127,6 +127,31 @@ test('#1119 the wire checker refuses an oversized frame before it parses one', (
   assert.equal(result.total, oversized.length, 'and it names the size it refused')
 })
 
+// The reading the next death is taken with has to outlive this branch, and the scripts it
+// was taken with did not: they were `.scratch/`, which is gitignored. `tools/heap-curve.mjs`
+// is the committed form, and this holds its verbs to the subjects it names, so the command a
+// reader is given is one that answers.
+test('#1119 the curve tool answers each question the ticket asked, by name', () => {
+  const source = fs.readFileSync(path.join(ROOT, 'tools', 'heap-curve.mjs'), 'utf8')
+  const verbs = source.match(/const VERBS = \[([^\]]+)\]/)
+  assert.ok(verbs !== null, 'tools/heap-curve.mjs declares its verbs in one list')
+  const named = verbs[1].split(',').map(verb => verb.trim().replace(/^'|'$/g, '')).filter(Boolean)
+
+  assert.deepEqual(named.sort(), ['channels', 'pack', 'replay', 'transfer', 'wirecheck'],
+    'one verb per candidate the ticket named, and the wire checker beside them')
+
+  // Each verb is dispatched, so a name in the list that no function answers would exit 0
+  // having measured nothing.
+  for (const verb of named) {
+    assert.match(source, new RegExp('(?:' + verb + ' ?\\(|function ' + verb + ' ?\\()'),
+      'tools/heap-curve.mjs has no reader for the verb ' + verb)
+  }
+  assert.match(source, /global\.gc\(\)/,
+    'and every reading follows a collect, because an uncollected figure is the one figure that is never the answer')
+  assert.match(source, /--expose-gc/,
+    'and the tool refuses to run without it rather than printing a number a reader would trust')
+})
+
 test('#1119 every field the heartbeat record writes is named in its table', () => {
   const source = fs.readFileSync(path.join(ROOT, 'src', 'service', 'start-live.js'), 'utf8')
   const written = topLevelNames(blockAfter(source, "log('heartbeat', {", "log('heartbeat', { in src/service/start-live.js").body)
