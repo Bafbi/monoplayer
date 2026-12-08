@@ -111,12 +111,18 @@ this page repeats none of them:
   section of a snapshot is flat and in capture order even though the domain is a
   keyed map: `restore` rebuilds the map from that array through the same keying
   the capture path uses.
-- Not cacheable (from `clientbound-policy.js`): per-leg mechanics
-  (`keep_alive`, `position`, `ping`, bundle delimiters), live-only chat and
-  per-request answers (`system_chat`, `profileless_chat`, `player_chat`,
-  `ping_response`, `nbt_query_response`), and every blocked connection-control
-  frame. Chat is relayed live, never replayed; the chat mode decides which of
-  the three frames crosses.
+- Not cacheable: whatever `clientbound-policy.js` answers `cache: false` for —
+  per-leg mechanics, live-only chat and per-request answers, every blocked
+  connection-control frame, and the id-keyed families below. That table is the
+  list; a copy here drifts. Chat is relayed live, never replayed; the chat mode
+  decides which chat frame crosses.
+- A frame keyed by an id that carries an operation on a record the client keeps
+  is a family a reply from a recency ring cannot carry: its operation can outlive
+  the add it mutates, and the client then reads a record it does not have. Each
+  such frame is declared in `KEYED_OPERATION_FRAMES` (`src/core/state-cache.js`)
+  with the disposition that keeps the property and the reason for it, and the
+  audit in `test/core/state-cache.test.js` holds the declaration to the policy
+  (#1027, #1028).
 
 ### One cache per body (`body-caches`)
 

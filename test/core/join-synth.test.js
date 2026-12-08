@@ -24,7 +24,7 @@ function freshSnapshot () {
     entities: [entry('entity_metadata', { entityId: 42 })],
     inventories: [entry('window_items', { windowId: 0 })],
     latest: [entry('health')],
-    generic: [entry('bossbar')]
+    generic: [entry('sound_effect')]
   }
 }
 
@@ -48,7 +48,7 @@ test('replay order: config replay prefix, join prefix, synthesized position, war
     'entity_metadata',
     'window_items',
     'health',
-    'bossbar'
+    'sound_effect'
   ])
 
   // Exactly one position frame, synthesized at the current pose, with a fresh

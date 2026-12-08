@@ -85,6 +85,20 @@ const CONTROL_ANY = [...CONTROL_FRAMES, ...RESOURCE_PACK_FRAMES]
 // (src/legs/live-front.js, `bodyFrameWithheld`), which #1014 owns. Until then a
 // session has no waypoints, which is the trade this ticket took: a locator bar
 // is a nicety, a crash is not.
+//
+// #1028: `boss_bar` is the second family of that shape, and the same trade. It
+// is keyed by bar uuid and carries an operation, and the client's overlay
+// dereferences the bar every update names, so an update whose add it never
+// received ends the session — the owner's report (2026-12-08) is that stack,
+// and the row's reason in src/core/state-cache.js names the class that shows
+// it. Whether the update came from a replay or from the live stream, the add it
+// needed arrived before the client attached, so a live update is as fatal as a
+// replayed one. A session therefore has no boss bar at all: a bar is a nicety, a
+// crash is not.
+//
+// `bossbar` is the spelling the spike fakes use for the same state, and it is
+// here beside the 26.2 name so a fake cannot replay the family the policy
+// refuses.
 export const PLAY_BLOCK = new Set([
   'transfer',
   'start_configuration',
@@ -92,7 +106,9 @@ export const PLAY_BLOCK = new Set([
   'cookie_request',
   'store_cookie',
   'hide_message',
-  'tracked_waypoint'
+  'tracked_waypoint',
+  'boss_bar',
+  'bossbar'
 ])
 
 // Relayed live, never cached: chat, answers to a request the *front* client
@@ -131,7 +147,24 @@ export const PLAY_LIVE_ONLY = new Set([
   // and its disposition per name are declared in src/core/state-cache.js
   // (KEYED_OPERATION_FRAMES), and test/core/state-cache.test.js holds this table
   // to it.
-  'player_info'
+  //
+  // #1028: `teams` and `scoreboard_objective` are the other two families of that
+  // class, and here the client tolerates the half pair: an update for a team or
+  // an objective it does not have is logged and dropped rather than
+  // dereferenced, and the two rows name the class that shows it. So the live
+  // frame is safe for both and only the replay is refused, which means a team or
+  // an objective added while a client is attached arrives in full.
+  //
+  // What a spectator loses is the ones added before it attached: no nametags or
+  // colours for those teams, no sidebar for those objectives. The ring replayed
+  // only the adds younger than its 512 frames, and sent the newest change alone
+  // when it had lost the add, so this trades the adds it would have carried for
+  // a replay that cannot carry an operation without the record it mutates. A
+  // record per team name and per objective name is the third answer, and #1030
+  // argues the same shape for the player list.
+  'player_info',
+  'teams',
+  'scoreboard_objective'
 ])
 
 // Owned by each connection.
@@ -150,7 +183,7 @@ export const PLAY_CACHE_ONLY = new Set(['login'])
 export const PLAY_ORDINARY = new Set([
   'abilities', 'acknowledge_player_digging', 'action_bar',
   'advancements', 'animation', 'attach_entity', 'block_action',
-  'block_break_animation', 'block_change', 'boss_bar', 'camera',
+  'block_break_animation', 'block_change', 'camera',
   'chat_suggestions', 'chunk_batch_finished', 'chunk_batch_start',
   'chunk_biomes', 'clear_titles', 'close_window', 'collect',
   'craft_progress_bar', 'craft_recipe_response', 'custom_payload',
@@ -169,14 +202,14 @@ export const PLAY_ORDINARY = new Set([
   'player_rotation', 'playerlist_header', 'recipe_book_add',
   'recipe_book_remove', 'recipe_book_settings', 'rel_entity_move',
   'remove_entity_effect', 'reset_score', 'respawn',
-  'scoreboard_display_objective', 'scoreboard_objective', 'scoreboard_score',
+  'scoreboard_display_objective', 'scoreboard_score',
   'select_advancement_tab', 'server_data', 'server_links', 'set_cooldown',
   'set_cursor_item', 'set_passengers', 'set_player_inventory',
   'set_projectile_power', 'set_slot', 'set_ticking_state',
   'set_title_subtitle', 'set_title_text', 'set_title_time',
   'simulation_distance', 'sound_effect', 'spawn_entity', 'spawn_position',
   'statistics', 'step_tick', 'stop_sound', 'sync_entity_position',
-  'tab_complete', 'tags', 'teams', 'test_instance_block_status',
+  'tab_complete', 'tags', 'test_instance_block_status',
   'tile_entity_data', 'trade_list', 'unload_chunk',
   'update_health', 'update_light', 'update_time', 'update_view_distance',
   'update_view_position', 'vehicle_move', 'window_items',
@@ -186,9 +219,10 @@ export const PLAY_ORDINARY = new Set([
   // Legacy spellings still used by the spike fakes and older fixtures.
   // The wire protocol for 26.1/26.2 uses update_health, spawn_entity,
   // entity_destroy, entity_teleport, block_change, and boss_bar; these are the
-  // same state under their pre-rename names.
+  // same state under other names. One of those other names is not here:
+  // `bossbar` is the fakes' spelling of the blocked `boss_bar`, so PLAY_BLOCK
+  // carries it and no fake can replay the family the policy refuses.
   'block_update',
-  'bossbar',
   'health',
   'add_entity',
   'remove_entities',
