@@ -322,11 +322,12 @@ function enclosingFunction (source, at) {
 // #708: the ends the shared scan cannot judge on its own are listed here, with what the
 // guard knows about them and how it knows it.
 //
-// A picker client is ended in three shapes. Eight of them pass a local the counted
+// A picker client is ended in four shapes. Eight of them pass a local the counted
 // helper returned in the same function; two pass the `.text` a function handed back
 // (`recordClaim`'s refusal, which is the claim's, and `landSpectator`'s, which is the
-// Spectate landing's); and one composes its own sentence and counts nothing, which is the
-// verb guard no client reaches (#670). Anything else is a sentence written at the call
+// Spectate landing's); and two compose their own sentence and count nothing, because
+// neither is a refusal: the verb guard no client reaches (#670), and the picker's exit
+// (#1013), which is a clean end. Anything else is a sentence written at the call
 // site, which is #708: `endConfiguration(client, 'claim_failed', claimFailureText({ ... }))`
 // told the client why it was leaving and left both the count and the record short.
 //
@@ -343,6 +344,7 @@ test('#708 every sentence an ended picker client is given comes from a counted r
   assert.deepEqual(sites.map(site => site.args[1]), [
     "'picker_empty'",
     "'picker_unavailable'",
+    "'picker_quit'",
     "'picker_refused'",
     "'picker_unavailable'",
     "'verb_refused'",
@@ -352,7 +354,7 @@ test('#708 every sentence an ended picker client is given comes from a counted r
     "'verb_' + answer.verb + '_unbuilt'",
     "'claim_failed'",
     "'pick_refused'"
-  ], 'the leg ends a picker client from eleven places, in this order, with these reasons')
+  ], 'the leg ends a picker client from twelve places, in this order, with these reasons')
 
   // The two names a sentence arrives under when the function that composes it is not the
   // one that ends the client, and the function each one is handed by.
@@ -366,7 +368,15 @@ test('#708 every sentence an ended picker client is given comes from a counted r
     // `unknown_verb` for a verb it does not carry before this branch can run (#670).
     if (reason === "'verb_' + answer.verb + '_unbuilt'") {
       assert.equal(sentence, 'pickerBoard.refuse({ verb: answer.verb, server: server.name })',
-        'the unbuilt-verb guard is the one end that composes its sentence and counts nothing')
+        'the unbuilt-verb guard is one end that composes its sentence and counts nothing')
+      continue
+    }
+    // #1013: the picker's exit is the other. The client asked to leave and the lane did
+    // what it asked, so nothing is counted; the sentence is the module's own, and
+    // `pickerQuit` beside `configurationEnded` is the record a reader greps.
+    if (reason === "'picker_quit'") {
+      assert.equal(sentence, 'pickerQuitText()',
+        'the exit is the second end that composes its sentence and counts nothing')
       continue
     }
     const local = sentence.match(/^(\w+)$/)

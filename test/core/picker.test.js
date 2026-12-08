@@ -12,6 +12,7 @@ import {
   PICK_ACTION_TYPE,
   PICK_DIALOG_TYPE,
   PICK_NAMESPACE,
+  PICK_QUIT_ID,
   PICK_VERBS,
   buildPickAnswer,
   claimFailureText,
@@ -27,6 +28,7 @@ import {
   pickerDialogParams,
   pickerLabel,
   pickerOfferedRows,
+  pickerQuitText,
   pickerRowForBody,
   pickerRows,
   readPickAction,
@@ -136,7 +138,54 @@ test('#257 a pick answer is the vanilla layout, and it reads back', () => {
   assert.equal(answer[1], 'monoplayer:pick/sky'.length)
   assert.equal(answer.at(-2), 0x01, 'payload length 1')
   assert.equal(answer.at(-1), 0x00, 'an END tag, which is an absent payload')
-  assert.deepEqual(readPickAction(answer), { id: 'monoplayer:pick/sky', slug: 'sky' })
+  assert.deepEqual(readPickAction(answer), { id: 'monoplayer:pick/sky', slug: 'sky', quit: false })
+})
+
+// #1013: the picker is a multi_action dialog, and a client that opens it can decide not
+// to claim. Every other way out of the picker is a click: claiming a server, or the
+// verb on a server's own dialog. Escape stays off, because a screen that closes itself
+// leaves the connection in configuration with nothing on it. So the dialog carries an
+// exit action, and a click on it ends the client rather than closing the screen.
+//
+// The exit is its own id under its own namespace, so the reader tells a quit from a
+// pick at the first field (#266's one-namespace-per-verb rule, extended to the level
+// the pick lives at). The exit_action is the dialog's own button type: the committed
+// 26.2 baseline's `exit_action` carries `label` and `width` inline, and the action
+// beside them is the same compound the servers' buttons carry.
+test('#1013 the dialog carries an exit action, and its click is not a pick', () => {
+  const dialog = pickerDialog({ rows })
+  assert.deepEqual(dialog.value.exit_action, {
+    type: 'compound',
+    value: {
+      label: { type: 'string', value: 'Quit' },
+      width: { type: 'int', value: 200 },
+      action: {
+        type: 'compound',
+        value: {
+          type: { type: 'string', value: PICK_ACTION_TYPE },
+          id: { type: 'string', value: PICK_QUIT_ID }
+        }
+      }
+    }
+  })
+  // The reason Escape was disabled survives the exit: the dialog is still not
+  // dismissible, because the exit the lane can act on is the click.
+  assert.deepEqual(dialog.value.can_close_with_escape, { type: 'byte', value: 0 })
+
+  // The reader tells the exit from a pick, and from a verb's id.
+  assert.deepEqual(readPickAction(clickFor(PICK_QUIT_ID)), { id: PICK_QUIT_ID, slug: null, quit: true })
+  assert.equal(readPickAction(buildPickAnswer({ name: 'sky' })).quit, false)
+  assert.equal(readServerAction(clickFor(PICK_QUIT_ID)).reason, 'malformed',
+    'read as a verb the exit names no server, which is why the pick is read first')
+
+  // The board answers the quit whatever the list holds: a client that decided not to
+  // claim leaves, including on a lane whose offer emptied while the dialog was open.
+  const quit = createPickerBoard().click({ buffer: clickFor(PICK_QUIT_ID), rows })
+  assert.deepEqual(quit, { kind: 'quit', level: 'pick', id: PICK_QUIT_ID })
+  assert.equal(createPickerBoard().click({ buffer: clickFor(PICK_QUIT_ID), rows: [] }).kind, 'quit')
+
+  // The sentence the client is given is the module's, not the leg's.
+  assert.equal(pickerQuitText(), 'Monoplayer: you left the picker.')
 })
 
 test('#257 the reader takes the id and nothing else', () => {

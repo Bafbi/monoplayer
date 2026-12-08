@@ -45,7 +45,7 @@ import { createOfflineFrontLeg } from '../../src/legs/live-front.js'
 import { readConfigurationBaseline } from '../../src/legs/configuration-baseline.js'
 import { offlineUuid } from '../../src/legs/offline-identity.js'
 import { buildCustomClickAction } from '../../src/core/dialog-codec.js'
-import { buildPickAnswer, pickIdFor, pickSlug, pickTarget, verbIdFor } from '../../src/core/picker.js'
+import { PICK_QUIT_ID, buildPickAnswer, pickIdFor, pickSlug, pickTarget, pickerQuitText, verbIdFor } from '../../src/core/picker.js'
 import { CHANNEL_ROLES } from '../../src/core/channels.js'
 
 const VERSION = '26.2'
@@ -77,6 +77,12 @@ function dialogIds (dialog) {
 function dialogLabels (dialog) {
   return (dialog?.dialog?.value?.actions?.value?.value ?? [])
     .map(entry => entry?.label?.value ?? null)
+}
+
+// The exit action's id, read off the frame the client decoded: the way out the client
+// was offered, not a constant this file chose (#1013).
+function dialogExitId (dialog) {
+  return dialog?.dialog?.value?.exit_action?.value?.action?.value?.id?.value ?? null
 }
 
 function dialogTitle (dialog) {
@@ -473,6 +479,41 @@ test('#615 a verb this dialog does not offer is refused in words that name it', 
     assert.equal(refusalText(disconnects), refused.text)
     assert.equal(leg.metrics.pickerVerbs, 0)
     assert.equal(records(lines, 'configurationEnded')[0].reason, 'picker_refused')
+    assert.deepEqual(clientErrors, [])
+  })
+})
+
+// #1013: a client that opens the picker and decides not to claim has a way out. The exit
+// is a click the front receives, not a screen that closes itself, so the connection ends
+// with the reason the record names. Nothing is picked, no server dialog opens, and the
+// end is not a refusal: the client asked to leave and the lane did what it asked.
+test('#1013 a click on the picker\'s exit ends the client, and it is not a pick', async () => {
+  await withPickerLane(async ({ leg, lines, picks, verbs, dialogs, disconnects, clientErrors, click }) => {
+    const exit = dialogExitId(dialogs[0])
+    assert.equal(exit, PICK_QUIT_ID, 'the dialog the client read offers the exit under its own id')
+
+    click(exit)
+    await settleUntil(() => records(lines, 'configurationEnded').length === 1, 'the client ended by its own click')
+    await settleUntil(() => disconnects.length === 1, 'the sentence at the client')
+
+    const [quit] = records(lines, 'pickerQuit')
+    assert.equal(quit.id, PICK_QUIT_ID, 'the picker records the click that ended it')
+    assert.equal(quit.username, NAME)
+    const [ended] = records(lines, 'configurationEnded')
+    assert.equal(ended.reason, 'picker_quit', 'the end carries the word the click chose')
+    assert.equal(refusalText(disconnects), pickerQuitText(),
+      'and the sentence the client decoded is the module\'s, so the two cannot disagree')
+
+    // A quit is not a pick, a verb, or a refusal: none of the three moved.
+    assert.deepEqual(records(lines, 'pickerPick'), [])
+    assert.deepEqual(records(lines, 'pickerVerb'), [])
+    assert.deepEqual(records(lines, 'pickerVerbRefused'), [])
+    assert.equal(leg.metrics.pickerPicks, 0)
+    assert.equal(leg.metrics.pickerVerbs, 0)
+    assert.equal(leg.metrics.pickerRefusals, 0)
+    assert.deepEqual(leg.metrics.pickerRefusalsByReason, {})
+    assert.deepEqual(picks, [])
+    assert.deepEqual(verbs, [])
     assert.deepEqual(clientErrors, [])
   })
 })

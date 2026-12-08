@@ -431,15 +431,17 @@ questions that one record field answers, because the lane starts on the backend
 its config document names (#331). A 400-line log tail usually predates a pod's
 start, so a start record is absent from a tail more often than not.
 
-A picker join writes its own four records, and they are the whole story of one
+A picker join writes its own five records, and they are the whole story of one
 client that never reached a backend (#257): `pickerServed` (the recording's frame
-count and the number of servers offered), `pickerDialog` (the action ids the
+count and the number of servers offered), `pickerDialog` (the server action ids the
 client was given, and `bytes`, the encoded dialog frame it was shown, absent when
 the frame was never built), `pickerPick` (the id the client answered, the server it
 maps to, whether that server was on the list, and `loginToPickMs`, that
 connection's own time from its login to its pick, absent when the leg stamped no
 login), and `pickerPickRecorded` from the service, which is the pick as product
-state rather than as a frame. A picker that collapses on the way writes
+state rather than as a frame. A client that leaves by the picker's own exit writes
+`pickerQuit` (the id the click carried), ends under `picker_quit`, and counts no
+refusal: leaving is not a refusal. A picker that collapses on the way writes
 `pickerEmpty`, `pickerDialogFailed`, `pickerServerDialogFailed`, or
 `pickerPickIgnored`. The first three end the client with a configuration
 `disconnect` the log names. `pickerPickIgnored` keeps the dialog on screen instead,
@@ -517,7 +519,7 @@ the two words differ, a line that answers one question does not answer the other
 word is the same on both sides: a dialog the leg could not write ends
 `picker_unavailable`, and the map counts it under `picker_unavailable`.
 
-Nine words and one pattern reach that `reason`, and `src/legs/live-front.js` mints every
+Ten words and one pattern reach that `reason`, and `src/legs/live-front.js` mints every
 one of them. No library word reaches this field: an unfamiliar string here is this repo's
 own, and a `grep` of `src/` finds the site that wrote it, except for the one pattern,
 whose site `grep '_unbuilt' src/legs/live-front.js` finds. The set is closed, and
@@ -529,6 +531,7 @@ whose site `grep '_unbuilt' src/legs/live-front.js` finds. The set is closed, an
 | `picker_empty` | The lane's offer held no rows, so there was no dialog to show (`pickerEmpty`). | no |
 | `picker_unavailable` | The leg could not write the picker's dialog or a server's dialog (`pickerDialogFailed`, `pickerServerDialogFailed`). | no |
 | `picker_refused` | A click the picker board could not read, under `unknown_id`, `malformed` or `unknown_verb` (`pickerVerbRefused`). | no |
+| `picker_quit` | The client clicked the picker's exit action, and the lane ended the connection (`pickerQuit`). | no |
 | `pick_refused` | A pick naming a server the offer does not carry (`pickerPickRefused`). | no |
 | `verb_refused` | A verb naming a server the offer does not carry (`pickerVerbRefused`). | no |
 | `disconnect_refused` | A Disconnect verb on a body a claim holds (`pickerDisconnectRefused`). | no |
@@ -537,9 +540,9 @@ whose site `grep '_unbuilt' src/legs/live-front.js` finds. The set is closed, an
 | `claim_failed` | A granted claim whose `finish_configuration` write threw (`pickerClaimFinishFailed`). | no |
 | `verb_<verb>_unbuilt` | A verb in `PICK_VERBS` with no branch in `handlePickerVerb`. | no |
 
-Only one of the ten is an interface. `src/ladder/loopback.js` filters `configurationEnded`
+Only one of the eleven is an interface. `src/ladder/loopback.js` filters `configurationEnded`
 on `spectate_refused`, so renaming that word moves the loopback's evidence with it. The
-other nine are the record of a decision no branch reads, so renaming one costs an edit to
+other ten are the record of a decision no branch reads, so renaming one costs an edit to
 this table and to the tests that pin the word, and nothing in `src/`.
 
 `verb_<verb>_unbuilt` is the one pattern: `<verb>` is a member of `PICK_VERBS` (`claim`,

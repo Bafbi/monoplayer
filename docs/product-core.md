@@ -393,6 +393,8 @@ unclaimed, which is a body a client may watch.
   `minecraft:multi_action` dialog. It carries a string `title`, one column, and
   `can_close_with_escape` false. Each server is one action button, with its label
   and width written inline beside an action of type `minecraft:dynamic/custom`.
+  An `exit_action` of that same shape ends the connection rather than closing the
+  screen, so a player who decides not to claim can leave (#1013).
   Paper 26.2 loads the same dialog as a datapack registry entry, and its
   `RegistryDataLoader` refuses a copy with no `title`. Loading this one unchanged
   is how the shape was checked without a client.
