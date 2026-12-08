@@ -1,6 +1,6 @@
 # One entry per run: the date, the command, what it proved, and the ticket
 
-> **Record, not documentation.** Taken 2026-11-05 to 2026-11-10 by the commands
+> **Record, not documentation.** Taken 2026-11-05 to 2026-12-08 by the commands
 > named on each entry. This page is the index of the runs this repo kept. It
 > carries the four things history is ever asked for: the date, the command, what
 > it proved, and the ticket or ladder row it answers. Every number those commands
@@ -131,8 +131,9 @@ re-run, rather than a figure to trust.
 
 ## 2026-12-08 — the lane's memory across a transfer
 
-- **Command:** `node --expose-gc tools/heap-curve.mjs <transfer|channels|replay|pack|wirecheck> <n>`,
-  each verb after the commit that added it (#1119).
+- **Command:** `node --expose-gc tools/heap-curve.mjs <verb> <count>`, where the
+  verbs are `transfer`, `channels`, `replay`, `pack` and `wirecheck`, from the
+  commit that added the tool (#1119).
 - **Proved:** the heap across a transfer returns to its baseline instead of ratcheting,
   so the death at 505-517 MB was neither a per-transfer leak nor a per-channel copy of the
   replay. A replayed frame carries the cache's buffer, so a channel cannot hold a copy of
