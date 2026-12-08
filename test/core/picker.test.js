@@ -17,6 +17,7 @@ import {
   buildPickAnswer,
   claimFailureText,
   claimRestoreTitle,
+  CLAIM_LANDING_FAMILIES,
   createPickerBoard,
   disconnectRefusalText,
   pickEmptyText,
@@ -370,10 +371,23 @@ test('#1015 the restore title names which fact refused the landing', () => {
       reason
     )
   }
-  // The facts a reader could confuse are never the same words.
-  const titles = new Set(['one_body', 'connect_failed', 'body_not_warm', 'no_lander']
-    .map(reason => claimRestoreTitle({ server: 'funblocks.fr:25565', reason, on: 'sky-2.excalia.fr:25565' })))
-  assert.equal(titles.size, 4, 'four families, four sentences')
+  // #1120: the lane's own custody refused the dial. That is the lane coming up, and the
+  // server the player picked was never asked — the outage's player was told it did not
+  // answer.
+  assert.equal(
+    claimRestoreTitle({ server: 'funblocks.fr:25565', reason: 'custody_busy' }),
+    'Choose a server - this lane is starting up, so funblocks.fr:25565 is not ready'
+  )
+  // The facts a reader could confuse are never the same words: one family, one sentence,
+  // read from the map itself so a family added later cannot arrive unguarded.
+  const familyOf = new Map(Object.entries(CLAIM_LANDING_FAMILIES))
+  const families = new Set(familyOf.values())
+  const titles = new Set([...families].map(family => claimRestoreTitle({
+    server: 'funblocks.fr:25565',
+    reason: [...familyOf].find(([, named]) => named === family)[0],
+    on: 'sky-2.excalia.fr:25565'
+  })))
+  assert.equal(titles.size, families.size, 'one family, one sentence')
 })
 
 test('#258 a row with no address is offered and cannot be landed', () => {

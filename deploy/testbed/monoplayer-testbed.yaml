@@ -58,6 +58,9 @@ spec:
           volumeMounts:
             - name: custody
               mountPath: /data
+        # The second opinion on the custody writer lock (src/custody/cache.js, #1120):
+        # the testbed's two Papers take turns on this volume, so a lock is cleared here
+        # before either starts rather than proved stale.
         - name: clear-stale-lock
           image: ghcr.io/bafbi/monoplayer:main
           imagePullPolicy: Always

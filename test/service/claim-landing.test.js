@@ -7,6 +7,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { CLAIM_REFUSAL, createClaims } from '../../src/core/claims.js'
+import { CUSTODY_LOCK_HELD } from '../../src/custody/cache.js'
 import { pickSlug } from '../../src/core/picker.js'
 import { CLAIM_WARM_GRACE_MS, CLAIM_WARM_TIMEOUT_MS, createMonoplayer, loadConfig } from '../../src/service/monoplayer.js'
 import { createFakeBackendLeg, createFakeFrontLeg } from '../../src/legs/fake-legs.js'
@@ -644,6 +645,40 @@ test('#631 a claim planted on the fake is the claim the board records', async ()
   const copy = frontLeg.claimOn(body)
   copy.holder = 'someone-else'
   assert.equal(frontLeg.claimOn(body).holder, 'holder-7', 'a reader cannot write into the claim it read')
+})
+
+// #1120: the twin of #1016 for the other fault with a word of its own. A custody lock
+// refusal is the lane's account, not the server the player picked, and the outage's player
+// was told a working server did not answer. The guard in
+// test/tooling/claim-landing-title.test.js reads the *words* on this line and never which
+// one the predicate picks, so inverting the ternary there has to fail here.
+test('#1120 a claim whose dial the custody lock refused names the lane, not the server', async () => {
+  const logLines = []
+  const { core, backendLeg } = makeCore({ config: { picker: true }, logLines })
+  // The real leg throws this from acquireTokens, before it opens a socket
+  // (test/legs/custody-lock-claim.test.js is the leg's own case). This double stands in
+  // for that error: what this file pins is what the claim reports about it.
+  backendLeg.connect = () => Promise.reject(Object.assign(
+    new Error('puppet token custody writer lock held (refusing to touch tokens; holder pid 1; pid_reused)'),
+    {
+      code: CUSTODY_LOCK_HELD,
+      custody: { reason: 'writer_lock_held', holder: { pid: 1, acquiredAt: '2026-12-08T22:12:44.170Z' } }
+    }
+  ))
+  const outcome = await core.connectClaimedBody({
+    body: pickSlug('funblocks.fr:25565'),
+    server: 'funblocks.fr:25565',
+    target: { host: 'funblocks.fr', port: 25565 }
+  })
+  assert.equal(outcome.connected, false)
+  assert.equal(outcome.reason, 'custody_busy',
+    'the lane\'s own account is named, not a server that was never asked')
+  const failed = logLines.find(line => line.event === 'claimDialFailed')
+  assert.ok(failed, 'the dial failure is recorded')
+  assert.equal(failed.reason, 'custody_busy')
+  assert.deepEqual(failed.custody,
+    { reason: 'writer_lock_held', pid: 1, acquiredAt: '2026-12-08T22:12:44.170Z' },
+    'the operator reads the holder the owner\'s log carries')
 })
 
 test('#1016 a claim whose dial the resolver refused names the record to fix', async () => {

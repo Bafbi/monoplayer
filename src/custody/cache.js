@@ -315,22 +315,162 @@ export function writeIdentityMeta (dir, meta, opts = {}) {
 // is the only writer while it runs; the CLI's device-code / --refresh paths
 // acquire this lock and refuse while it is held. Locks live inside the
 // account directory, so account A's lock never blocks account B.
+
+// One pid, one process per boot (#1120). A pid alone cannot answer "is the writer still
+// there": the proxy is pid 1 inside its container, so after an OOM-killed container is
+// restarted in place, pid 1 exists again and `process.kill(1, 0)` answers for the new
+// process, not the dead one. Every dial failed until somebody deleted the pod.
+//
+// The lock therefore records the writer's own start time, read from the kernel: field 22
+// of `/proc/<pid>/stat`, in clock ticks since boot. Two live processes on one boot never
+// share a pid *and* a start tick, so the pair names one process or nobody. That answers
+// the outage: the file names this pid, and the start tick in it is not this process's.
+// `scripts/online-cluster.sh` reads that file's state field, because a zombie still
+// answers `kill -0`; the tick is this module's own.
+//
+// Ticks count from this boot, so the pair is only compared within one. A lock from before
+// this boot carries a larger tick than anything here, so it is held, never taken — the
+// safe direction, and an init container is what clears it. Two machines on one account
+// directory would be the other direction, and a lock taken by a live writer there would
+// look dead; the one-replica Recreate rule in the manifest is what rules that out.
+//
+// What it cannot decide, it refuses: a lock with no start time that does not predate this
+// process, a damaged file, a pid this process may not read. The cost of a wrong "free" is
+// two writers rotating one rolling token chain; the cost of a wrong "held" is a refusal an
+// operator can see (the holder's pid, and now its start time, are in the file and in
+// `status`). So the rule only says `stale` when it can prove it, and every other answer
+// keeps the lock.
+// Field 22 of `/proc/<pid>/stat`, counted after the comm field that ends at the last ')'.
+const PROCESS_START_FIELD_INDEX = 19
+
+export function readProcessStat (pid, { readFile = fs.readFileSync } = {}) {
+  let raw
+  try {
+    raw = String(readFile(`/proc/${pid}/stat`, 'utf8'))
+  } catch (error) {
+    return { readable: false, gone: error?.code === 'ENOENT', state: null, startedAt: null }
+  }
+  // The comm field is parenthesised and may hold spaces and parentheses, so the fields
+  // after it are read from the last ')' — the parse `scripts/online-cluster.sh` uses.
+  const fields = raw.slice(raw.lastIndexOf(')') + 2).split(' ')
+  return {
+    readable: true,
+    gone: false,
+    state: fields[0] ?? null,
+    startedAt: fields[PROCESS_START_FIELD_INDEX] ?? null,
+  }
+}
+
+// This process as a lock owner: the pid, the kernel's start tick when there is a /proc to
+// read, and a wall clock for the lock files written before the start tick was recorded.
+export function describeProcess ({
+  pid = process.pid,
+  now = Date.now,
+  uptime = () => process.uptime(),
+  readStat = readProcessStat,
+} = {}) {
+  const stat = readStat(pid)
+  return {
+    pid,
+    startedAt: stat.readable && typeof stat.startedAt === 'string' ? stat.startedAt : null,
+    startedAtMs: now() - Math.round(uptime() * 1000),
+  }
+}
+
+// One identity per process, so two lock objects in one process agree about it.
+let selfIdentity = null
+export function processIdentity () {
+  if (selfIdentity === null) selfIdentity = describeProcess()
+  return selfIdentity
+}
+
+// #1120: the word a refused dial carries, and the reader that gets it back. The writer
+// lock is per account directory, so a refusal means this lane cannot touch that account
+// yet — not that the server the player picked failed to answer. It lives here, with the
+// lock whose refusals it names, so the next reason `acquire()` can return has one home.
+export const CUSTODY_LOCK_HELD = 'custody_writer_lock_held'
+
+export function custodyRefusalOf (error) {
+  if (error?.code !== CUSTODY_LOCK_HELD) return null
+  const holder = error.custody?.holder ?? null
+  return {
+    reason: typeof error.custody?.reason === 'string' ? error.custody.reason : 'writer_lock_held',
+    pid: typeof holder?.pid === 'number' ? holder.pid : null,
+    acquiredAt: typeof holder?.acquiredAt === 'string' ? holder.acquiredAt : null,
+  }
+}
+
+function isPidAlive (pid) {
+  if (typeof pid !== 'number' || pid <= 0) return false
+  try { process.kill(pid, 0); return true } catch (error) {
+    return error.code === 'EPERM' // exists, we cannot signal it: treat as alive
+  }
+}
+
+// What a lock on disk says about its owner, from the point of view of the process that is
+// asking. `stale` is the only verdict that lets a writer take the file.
+export function assessHolder (holder, {
+  self = processIdentity(),
+  isProcessAlive = isPidAlive,
+  readStat = readProcessStat,
+} = {}) {
+  if (!holder) return { stale: false, reason: 'unreadable' }
+
+  // A lock that recorded the writer's start tick cannot be argued with.
+  if (typeof holder.startedAt === 'string') {
+    const stat = readStat(holder.pid)
+    if (!stat.readable) {
+      // No /proc to read, or a pid this process may not inspect. Only a pid the kernel
+      // says is gone is stale; anything else keeps the lock.
+      return stat.gone
+        ? { stale: true, reason: 'pid_gone' }
+        : { stale: false, reason: 'pid_unreadable' }
+    }
+    if (stat.state === 'Z') return { stale: true, reason: 'pid_zombie' }
+    if (String(stat.startedAt) === String(holder.startedAt)) return { stale: false, reason: 'same_process' }
+    // The tick counter only grows on one boot, so a holder that started before the
+    // process now holding the pid is a writer that died and lost the pid to it.
+    const held = Number(holder.startedAt)
+    const seen = Number(stat.startedAt)
+    if (Number.isFinite(held) && Number.isFinite(seen) && held < seen) {
+      return { stale: true, reason: 'pid_reused' }
+    }
+    // A holder that claims to have started after the occupant cannot have died before
+    // it on this boot: the file is a pid from somewhere this process cannot see — another
+    // pid namespace, another machine — so it settles nothing.
+    return { stale: false, reason: 'pid_foreign' }
+  }
+
+  // A lock from before the start tick was recorded — the file the outage left. It names
+  // the pid this process has now; if it was acquired before this process started, its
+  // writer was an earlier process that held the same pid.
+  if (holder.pid === self.pid) {
+    const acquired = Date.parse(holder.acquiredAt ?? '')
+    if (Number.isFinite(acquired) && acquired < self.startedAtMs) {
+      return { stale: true, reason: 'acquired_before_start' }
+    }
+    return { stale: false, reason: 'pid_undecided' }
+  }
+
+  return isProcessAlive(holder.pid)
+    ? { stale: false, reason: 'pid_alive' }
+    : { stale: true, reason: 'pid_gone' }
+}
+
 export function createWriterLock ({
   dir,
   name = WRITER_LOCK_FILE,
   now = Date.now,
-  // Injectable liveness check for the polling case; default: same-machine pid.
-  isProcessAlive = pid => {
-    if (typeof pid !== 'number' || pid <= 0) return false
-    try { process.kill(pid, 0); return true } catch (error) {
-      return error.code === 'EPERM' // exists, we cannot signal it: treat as alive
-    }
-  },
+  identity = null,
+  // Injectable staleness reads, so a test can drive every case without a /proc of its own.
+  isProcessAlive = isPidAlive,
+  readStat = readProcessStat,
   open = fs.openSync,
   close = fs.closeSync,
   unlink = fs.unlinkSync,
 } = {}) {
   const file = path.join(String(dir), name)
+  const self = identity ?? processIdentity()
   // The id of the lock this instance currently owns (per-instance, so two
   // lock objects in one process still cannot release each other).
   let mine = null
@@ -344,45 +484,54 @@ export function createWriterLock ({
     }
   }
 
-  function isHeld () {
-    if (!fs.existsSync(file)) return false
-    const holder = readHolder()
-    if (!holder) return true // unreadable/damaged lock: treat as held, fail closed
-    return isProcessAlive(holder.pid)
+  function assess (holder) {
+    return assessHolder(holder, { self, isProcessAlive, readStat })
   }
 
-  function stealStaleLock () {
+  function isHeld () {
+    if (!fs.existsSync(file)) return false
+    // A damaged lock is held: assess() answers 'unreadable', and only 'stale' frees it.
+    return assess(readHolder()).stale !== true
+  }
+
+  function takeStaleLock () {
     const holder = readHolder()
-    if (holder && isProcessAlive(holder.pid)) return null
+    const verdict = assess(holder)
+    if (verdict.stale !== true) return null
     try { unlink(file) } catch { /* someone else may have removed it */ }
-    return holder
+    return { holder, reason: verdict.reason }
   }
 
   function acquire () {
+    let tookOver = null
     if (fs.existsSync(file)) {
-      const stale = stealStaleLock()
-      if (!stale && fs.existsSync(file)) {
+      tookOver = takeStaleLock()
+      if (tookOver === null && fs.existsSync(file)) {
         // Still present: someone holds it.
-        return { ok: false, reason: 'writer_lock_held', holder: readHolder(), file }
+        const holder = readHolder()
+        return { ok: false, reason: 'writer_lock_held', holder, verdict: assess(holder).reason, file }
       }
     }
     const ownerId = crypto.randomUUID()
+    const acquiredAt = new Date(now()).toISOString()
+    const holder = { pid: self.pid, id: ownerId, acquiredAt, startedAt: self.startedAt }
     let fd = null
     try {
       fd = open(file, 'wx', CACHE_FILE_MODE)
-      fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, id: ownerId, acquiredAt: new Date(now()).toISOString() }))
+      fs.writeFileSync(fd, JSON.stringify(holder))
     } catch (error) {
       if (fd !== null) try { close(fd) } catch { /* ignore */ }
       fd = null
       if (error.code === 'EEXIST') {
-        return { ok: false, reason: 'writer_lock_held', holder: readHolder(), file }
+        const current = readHolder()
+        return { ok: false, reason: 'writer_lock_held', holder: current, verdict: assess(current).reason, file }
       }
       throw error
     } finally {
       if (fd !== null) close(fd)
     }
     mine = ownerId
-    return { ok: true, holder: { pid: process.pid, id: ownerId, acquiredAt: new Date(now()).toISOString() }, file }
+    return { ok: true, holder, tookOver, file }
   }
 
   // Ownership-checked release: a party that does not own the lock must not

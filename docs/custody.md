@@ -78,11 +78,17 @@ escape hatch: the directory must already contain a readable `profile.json`.
 
 - Directory `0700`; every cache/lock/profile file `0600`; writes are
   temp + fsync + rename; a failed write leaves the previous cache intact.
-- **One writer per account.** `writer.lock` (pid + random owner id, dead
-  holders are stale-stealable) lives inside the account directory, so account
-  A's lock never blocks account B. It is held around a device-code bootstrap or
-  a silent refresh, then released (`src/custody/msa.js`); the proxy does not hold
-  it for its life. A second writer is refused (`writer_lock_held`), never queued.
+- **One writer per account.** `writer.lock` (pid, the writer's own start tick,
+  and a random owner id) lives inside the account directory, so account A's lock
+  never blocks account B. A holder is stale only when the file proves it: a pid
+  the kernel reports gone or zombie, a start tick older than that pid's own, or
+  a lock acquired before this process started (#1120). Anything the file cannot
+  settle keeps the lock, because two writers cost the token chain more than a
+  refusal costs a dial. The proxy holds it from a body's dial until that
+  connection ends, or until the proxy ends it (`src/legs/live-backend.js`), so a
+  crash with a player connected is what leaves one behind; the CLI holds it around a device-code
+  bootstrap or a silent refresh (`src/custody/msa.js`). A second writer is
+  refused (`writer_lock_held`), never queued.
 - **UUID is the identity.** A login that resolves to a different UUID is
   refused (`identity_mismatch`) and `profile.json` is not overwritten.
 - **No restore of old caches.** After a refresh the old refresh token is

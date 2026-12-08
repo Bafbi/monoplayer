@@ -495,13 +495,15 @@ export function pickUnknownText ({ id = null } = {}) {
 // in. The title names that body, so a failed landing is a choice the client can
 // make again rather than a dialog nobody will read.
 //
-// #1015: four facts refuse a landing, and a player acts on each one differently. The
+// #1015: five facts refuse a landing, and a player acts on each one differently. The
 // lane has no free body, so the title names the server that body is on, and the player
 // can go and end it. The dial never answered, so the player's next move is to check the
 // server. The server answered and would not take the client in, so the machine is up and
 // the join is what failed. The lane itself failed and the server was never asked, which
-// is nobody's server's fault. One title for all of them told a player with a working
-// server in front of them that it was down, which sends them to debug the wrong machine.
+// is nobody's server's fault. The lane cannot touch the account yet (#1120), so it is
+// still coming up and the server was never asked either. One title for all of them told a
+// player with a working server in front of them that it was down, which sends them to
+// debug the wrong machine.
 //
 // One reason, one family, in the map below, so a reason a caller starts returning fails
 // the guard in test/tooling/claim-landing-title.test.js rather than falling into a
@@ -519,6 +521,10 @@ export const CLAIM_LANDING_FAMILIES = Object.freeze({
   srv_unresolved: 'dial',
   no_target: 'dial',
   no_address: 'dial',
+  // The lane's own custody writer lock refused the dial (#1120). It is the lane's
+  // account, not the server the player picked, and the lane holds the lock while it
+  // brings that account up — so the player reads that the lane is not ready yet.
+  custody_busy: 'starting',
   // The session opened and the client could not be put into the body. This is the one
   // family whose sentence says the machine answered, which is the whole point of it.
   body_not_warm: 'answered',
@@ -548,6 +554,11 @@ export function claimRestoreTitle ({ server = null, reason = null, on = null } =
       return 'Choose a server - the server at ' + named + ' answered and could not be entered'
     case 'lane':
       return 'Choose a server - this lane could not join ' + named
+    case 'starting':
+      // #1120: the lane cannot touch the account yet. It is coming up, and the server
+      // the player picked was never asked. No "yet": the same family covers a lock the
+      // rule refuses to prove stale, which a wait alone does not clear.
+      return 'Choose a server - this lane is starting up, so ' + named + ' is not ready'
     default:
       // A dial that never opened a session: answered nothing, refused the socket, or
       // named no address. They are one fact to the player.
