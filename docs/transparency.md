@@ -11,11 +11,14 @@ reaches the server, so a spectator carries no claim on this page.
 One thing a spectator sends is read now, and it changes nothing on this page. Its
 client says where it is, and the proxy draws it for the body's other channels: the
 driver sees who is watching, and two spectators see each other
-([#636](https://github.com/Bafbi/monoplayer/issues/636)). The front reads the pose
-and drops the frame as it always dropped it (#269), the frame never enters the
-relay's serverbound pipeline, and no frame on the puppet's connection names that
-player. A server that sees a spectator's coordinates would be a server that knows
-the player exists, which is the difference this page is about. `O71` reads the
+([#636](https://github.com/Bafbi/monoplayer/issues/636)). The front takes the pose
+out of that frame and passes the frame to nothing else (#269). A pose frame is used
+for that draw and counted as used, and every other frame that client sends is
+dropped ([#1022](https://github.com/Bafbi/monoplayer/issues/1022)). None of them
+enters the relay's serverbound pipeline, and no frame on the puppet's connection
+names that player. A server that sees a spectator's coordinates would be a server
+that knows the player exists, which is the difference this page is about. `O71`
+reads the
 fake backend's own counters across a spectator's landing and its movement to prove
 the stream is untouched, and it reads the frames the draw is made of on the
 driver's socket.

@@ -49,6 +49,7 @@ import { addressName, pickIdFor, pickSlug, pickTarget, verbIdFor } from '../core
 import { clientboundPolicy } from '../core/clientbound-policy.js'
 import { createPickerServerReader } from '../service/start-live.js'
 import { FIRST_VIRTUAL_ENTITY_ID, MOVE_INTERVAL_MS } from '../core/virtual-players.js'
+import { POSE_FRAME_NAMES } from '../core/relay.js'
 import minecraftData from 'minecraft-data'
 import mc from 'minecraft-protocol'
 
@@ -4018,12 +4019,13 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     // Read after the driver's own rewrite, which is a forward: what the spectator
     // sends must add nothing to it.
     const forwardedBeforeWatch = pickerCore.metrics.serverboundForwarded
-    // A spectator's own input changes nothing: the front drops it before the core's
-    // pipeline, so the body does not move and nothing is forwarded.
+    // A spectator's own input changes nothing: the front keeps it out of the core's
+    // pipeline, so the body does not move and nothing is forwarded. The position is the one
+    // frame it uses, for the pose the body's other channels are drawn from (#636, #1022).
     pickerBot6.sendPosition({ x: 1.5, y: 2.5, z: 3.5 })
     await waitFor(
-      () => pickerFront.metrics.spectatorFramesDropped >= 1,
-      'the spectator frame the front refused',
+      () => pickerFront.metrics.spectatorFramesUsed >= 1,
+      'the spectator pose the front read',
       10_000
     )
     // The surface #269 does not decide, and #259 does: another client reaches the
@@ -4103,6 +4105,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
       input: {
         forwardedBefore: forwardedBeforeWatch,
         forwardedAfter: pickerCore.metrics.serverboundForwarded,
+        used: pickerFront.metrics.spectatorFramesUsed,
         dropped: pickerFront.metrics.spectatorFramesDropped,
         poseBefore: poseBeforeWatch,
         poseAfter: poseAfterWatch
@@ -4172,7 +4175,8 @@ export async function runLoopback (argv = process.argv.slice(2)) {
         backendSettings[0].locale === 'en_gb' &&
         // A spectator changes nothing.
         pickerCore.metrics.serverboundForwarded === forwardedBeforeWatch &&
-        pickerFront.metrics.spectatorFramesDropped >= 1 &&
+        // #1022: the position is used for the pose, in its own count.
+        pickerFront.metrics.spectatorFramesUsed >= 1 &&
         JSON.stringify(poseAfterWatch) === JSON.stringify(poseBeforeWatch) &&
         pickerFront.metrics.spectatorJoins === 1 &&
         pickerCore.metrics.spectatorViews === 1 &&
@@ -4427,7 +4431,9 @@ export async function runLoopback (argv = process.argv.slice(2)) {
       settings: pickerBodyFake.received.settings.length
     })
     const backendReceivedBefore = backendReceived()
+    const watchUsedBefore = pickerFront.metrics.spectatorFramesUsed
     const watchDroppedBefore = pickerFront.metrics.spectatorFramesDropped
+    const watchMark = logs.length
     if (lookerVerb !== null) pickerBot8.answerDialog(lookerVerb.id, null, 'configuration')
     await pickerBot8.waitFor(
       () => pickerBot8.received.login !== null && pickerBot8.received.positions.length > 0,
@@ -4479,17 +4485,30 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     )
     const toldAfterBodyMode = toldFrames.gameModes.length
     // A spectator's input changes nothing, and the proof is the backend: movement, chat,
-    // a command and a dig, then the fake's own counters.
+    // a command and a dig, then the fake's own counters. The counts are read as floors, because
+    // the client sends frames of its own besides these four, and the list holds none of them.
+    // What is not a floor is the rule, and the records below carry it (#1022).
     const spectatorInput = { x: 9.5, y: 10.5, z: 11.5 }
     pickerBot8.sendPosition(spectatorInput)
     pickerBot8.sendChat('a spectator cannot speak')
     pickerBot8.sendCommand('/gamemode creative')
     pickerBot8.sendDig({ x: 5, y: 64, z: -5 })
     await waitFor(
-      () => pickerFront.metrics.spectatorFramesDropped >= watchDroppedBefore + 4,
-      'the four frames the front refused from the spectator',
+      () => pickerFront.metrics.spectatorFramesUsed >= watchUsedBefore + 1 &&
+        pickerFront.metrics.spectatorFramesDropped >= watchDroppedBefore + 3,
+      'the four spectator frames: the position used for the pose, and three refused',
       10_000
     )
+    // The rule the two counts are read against, off the records this window wrote: every frame
+    // the leg used is one the list names, and no frame it dropped is. That is what "a used frame
+    // is not a dropped frame" means, and a count alone cannot say it (#1022).
+    const watchLines = logs.slice(watchMark)
+    const usedPoseNames = watchLines
+      .filter(entry => entry.event === 'spectatorFrameUsed')
+      .map(entry => entry.fields.name)
+    const droppedFrameNames = watchLines
+      .filter(entry => entry.event === 'spectatorFrameDropped')
+      .map(entry => entry.fields.name)
     // A drop writes nothing, so the wait is for the absence of a frame rather than for
     // one: the socket needs a moment to prove nothing is coming.
     await new Promise(resolve => setTimeout(resolve, 300))
@@ -4575,7 +4594,10 @@ export async function runLoopback (argv = process.argv.slice(2)) {
         sent: spectatorInput,
         forwardedBefore: forwardedBeforeVerb,
         forwardedAfter: pickerCore.metrics.serverboundForwarded,
+        used: pickerFront.metrics.spectatorFramesUsed - watchUsedBefore,
         dropped: pickerFront.metrics.spectatorFramesDropped - watchDroppedBefore,
+        usedPoseNames,
+        droppedFrameNames,
         backend: { before: backendReceivedBefore, after: backendReceivedAfter }
       },
       row: {
@@ -4639,7 +4661,13 @@ export async function runLoopback (argv = process.argv.slice(2)) {
         pickerFront.metrics.spectatorModeWithheld >= withheldBefore + 2 &&
         // Nothing it sends reaches the backend: the fake counts the frames it received,
         // and not one of them moved.
-        pickerFront.metrics.spectatorFramesDropped >= watchDroppedBefore + 4 &&
+        // #1022: the position is used, the other three are dropped, and no frame is in both.
+        // The counts are floors; the names are the rule.
+        pickerFront.metrics.spectatorFramesUsed >= watchUsedBefore + 1 &&
+        pickerFront.metrics.spectatorFramesDropped >= watchDroppedBefore + 3 &&
+        usedPoseNames.includes('position') &&
+        usedPoseNames.every(name => POSE_FRAME_NAMES.includes(name)) &&
+        droppedFrameNames.every(name => !POSE_FRAME_NAMES.includes(name)) &&
         pickerCore.metrics.serverboundForwarded === forwardedBeforeVerb &&
         backendReceivedAfter.positions === backendReceivedBefore.positions &&
         backendReceivedAfter.chats === backendReceivedBefore.chats &&
@@ -4776,6 +4804,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     pickerBot5.client.on('packet', (data, meta) => driverSaw.push({ name: meta?.name ?? null, packet: data }))
     const backendBeforeNeighbour = backendReceived()
     const forwardedBeforeNeighbour = pickerCore.metrics.serverboundForwarded
+    const usedBeforeNeighbour = pickerFront.metrics.spectatorFramesUsed
     const droppedBeforeNeighbour = pickerFront.metrics.spectatorFramesDropped
     pickerBot22 = createBot({ port: picker.port, username: 'Nearby', version: pickerVersion })
     await pickerBot22.waitFor(
@@ -4840,6 +4869,21 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     )
     const nearbyMove = driverSaw.slice(movesFromHere).find(frame =>
       frame.name === 'entity_teleport' && frame.packet.entityId === nearbySpawn.entityId).packet
+    // The list carries rotation too (#1022). A spectator that only turns sends `look`, and the
+    // driver's copy of that body is moved to the angles its client sent. The wait is one
+    // coalescing window, as above: the move that just arrived opened one.
+    await new Promise(resolve => setTimeout(resolve, MOVE_WINDOW_WAIT_MS))
+    const nearbyTurn = { yaw: 90, pitch: -10 }
+    const turnsFromHere = driverSaw.length
+    pickerBot22.client.write('look', { yaw: nearbyTurn.yaw, pitch: nearbyTurn.pitch, flags: { onGround: true } })
+    await waitFor(
+      () => nearbySpawn !== null && driverSaw.slice(turnsFromHere).some(frame =>
+        frame.name === 'entity_teleport' && frame.packet.entityId === nearbySpawn.entityId),
+      "the spectator's own rotation, at the driver",
+      20_000
+    )
+    const nearbyTurned = driverSaw.slice(turnsFromHere).find(frame =>
+      frame.name === 'entity_teleport' && frame.packet.entityId === nearbySpawn.entityId).packet
     // And when that client goes, the body it was drawn as ends, on the socket that was shown it.
     await pickerBot22.close()
     await waitFor(
@@ -4856,7 +4900,9 @@ export async function runLoopback (argv = process.argv.slice(2)) {
         : { uuid: nearbySpawn.objectUUID, entityId: nearbySpawn.entityId, x: nearbySpawn.x, y: nearbySpawn.y, z: nearbySpawn.z },
       order: { entryAt, spawnAt },
       move: { entityId: nearbyMove.entityId, x: nearbyMove.x, y: nearbyMove.y, z: nearbyMove.z },
+      turn: { entityId: nearbyTurned.entityId, yaw: nearbyTurned.yaw, pitch: nearbyTurned.pitch },
       sent: nearbyPose,
+      sentTurn: nearbyTurn,
       otherWatchers,
       landingSaw: {
         spawns: nearbySaw.spawns.map(packet => packet.objectUUID),
@@ -4864,12 +4910,13 @@ export async function runLoopback (argv = process.argv.slice(2)) {
       },
       backend: { before: backendBeforeNeighbour, after: backendAfterNeighbour },
       forwarded: pickerCore.metrics.serverboundForwarded - forwardedBeforeNeighbour,
+      used: pickerFront.metrics.spectatorFramesUsed - usedBeforeNeighbour,
       dropped: pickerFront.metrics.spectatorFramesDropped - droppedBeforeNeighbour,
       driverEnded: pickerBot5.received.ended === null ? null : String(pickerBot5.received.ended).slice(0, 120)
     }
     check(
       'O71',
-      "the driver sees who is watching: an entry naming the spectator, then a body for it, then a move to where that client sent it; the spectator that lands sees the other one; and the puppet's own connection is told nothing about either",
+      "the driver sees who is watching: an entry naming the spectator, then a body for it, then a move to where that client sent it and a turn to the angles it sent; the spectator that lands sees the other one; and the puppet's own connection is told nothing about either",
       nearbyLanding.watching === true &&
         entryAt !== -1 &&
         spawnAt === entryAt + 1 &&
@@ -4885,11 +4932,16 @@ export async function runLoopback (argv = process.argv.slice(2)) {
         nearbyMove.x === nearbyPose.x &&
         nearbyMove.y === nearbyPose.y &&
         nearbyMove.z === nearbyPose.z &&
+        // The rotation the same client sent, at the same entity, read as the angles themselves.
+        nearbyTurned.entityId === nearbySpawn.entityId &&
+        nearbyTurned.yaw === nearbyTurn.yaw &&
+        nearbyTurned.pitch === nearbyTurn.pitch &&
         // The server never admitted this player: no frame on the puppet's connection names it,
         // and none of its own frames was relayed.
         JSON.stringify(backendAfterNeighbour) === JSON.stringify(backendBeforeNeighbour) &&
         pickerCore.metrics.serverboundForwarded === forwardedBeforeNeighbour &&
-        pickerFront.metrics.spectatorFramesDropped > droppedBeforeNeighbour &&
+        // #1022: the frames those moves were read from are ones the front used.
+        pickerFront.metrics.spectatorFramesUsed > usedBeforeNeighbour &&
         pickerBot5.received.ended === null,
       evidence.driverView
     )
