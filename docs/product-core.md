@@ -149,8 +149,8 @@ body elsewhere releases the claim nobody is left in.
 ### Attach stream order (`join-synth.synthAttach`)
 
 1. configuration replay prefix (ordered; leg-owned frames stripped — again, defensively)
-2. join prefix verbatim (`login`, `game_state_change`, chunks; the backend
-   `position` is never replayed)
+2. join prefix in capture order (`login`, `game_state_change`, chunks; the backend
+   `position` is never replayed), each frame's bytes unchanged
 3. **one** synthesized position at the current pose, injected just before the
    first chunk-bearing frame (`chunk_batch_start`/`map_chunk`), else at the
    tail — with a fresh, proxy-owned teleportId (IDs are consumed only when a
@@ -161,6 +161,10 @@ body elsewhere releases the claim nobody is left in.
    replays with `entities` in capture order (`ENTITY_GENERIC_FRAMES`). The
    entity domain is keyed by entity, so its section is rebuilt in capture order
    before it leaves the cache
+
+A `chunk_batch_start` that no later `chunk_batch_finished` closes is withheld,
+wherever its section put it (#1096). The rule and its reason are in
+`src/core/join-synth.js`.
 
 The merge is the one exception to the fixed order. The cache routes an entity's
 absolute position frames to `entity` and its relative-move deltas to `generic`,
