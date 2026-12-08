@@ -99,6 +99,11 @@ test('the domains sum to what the replay writes', () => {
       generic: [move(99, 1), entry('bossbar'), move(99, 2)]
     }),
     preWarm: snapshot({ prefix: [entry('login', { entityId: 42 }), spawn(99), metadata(55)] }),
+    // #1096: the replay withholds a batch start no finish closes, so the prefix count
+    // must not name it either: the sum is what the client was told.
+    withheldStart: snapshot({
+      prefix: [entry('login', { entityId: 42 }), entry('chunk_batch_start'), entry('map_chunk', { x: 0, z: 0 })]
+    }),
     empty: snapshot({ config: [], prefix: [], chunks: [], blocks: [], entities: [], inventories: [], latest: [], generic: [] })
   }
 

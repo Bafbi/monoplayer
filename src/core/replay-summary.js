@@ -23,9 +23,9 @@
 //
 // One function counts the sections and then walks the frames again, rather than
 // counting in the single pass over `replayFrames`. Counting a section means
-// counting what the snapshot holds in it, and a frame's section is not a property
-// of the frame: the relative-move frames sit in `generic` and are sent with the
-// entity domain. The walk answers the other question, which is what the client
+// counting what the snapshot holds in it that the replay carries, and a frame's
+// section is not a property of the frame: the relative-move frames sit in `generic`
+// and are sent with the entity domain. The walk answers the other question, which is what the client
 // was told, in order. The test that the two agree (`domains` sums to what the
 // replay writes) is what keeps them from drifting apart.
 
@@ -54,9 +54,10 @@ const TAB_LIST_FRAME = 'player_info'
 // bodies.
 //
 //   domains[domain]     frames the attach stream carries from that section, with
-//                       the frames a leg owns excluded. Their sum is the number
-//                       the replay writes minus its synthesized position, which
-//                       is not a snapshot entry and has its own counter.
+//                       the frames a leg owns or the replay withholds excluded.
+//                       Their sum is the number the replay writes minus its
+//                       synthesized position, which is not a snapshot entry and
+//                       has its own counter.
 //   entities.replayed   distinct entity ids the attach stream gives a spawn.
 //                       This is bodies where `domains` counts frames, and it is
 //                       the number `players.bodies` is a subset of.
@@ -83,11 +84,16 @@ export function replaySummary (snapshot, { includeConfig = true } = {}) {
   if (!snapshot || typeof snapshot !== 'object') throw new TypeError('snapshot is required')
   if (typeof includeConfig !== 'boolean') throw new TypeError('includeConfig must be a boolean')
 
+  // The frames the replay carries, read once, so the per-domain counts below cannot
+  // describe a stream the replay withheld a frame from (#1096) or a section the caller
+  // left out.
+  const carriedFrames = replayFrames(snapshot, { includeConfig })
+  const carried = new Set(carriedFrames)
   const domains = {}
   for (const domain of REPLAY_DOMAINS) {
     domains[domain] = domain === 'config' && !includeConfig
       ? 0
-      : countReplayed(snapshot[domain])
+      : countReplayed(snapshot[domain], carried)
   }
 
   const spawned = new Set()
@@ -96,7 +102,7 @@ export function replaySummary (snapshot, { includeConfig = true } = {}) {
   let withoutSpawn = 0
 
   // One pass, in attach-stream order, over the frames the client will receive.
-  for (const frame of replayFrames(snapshot, { includeConfig })) {
+  for (const frame of carriedFrames) {
     const name = frame?.name
     if (LEG_OWNED.has(name)) continue
     const data = frame?.data
@@ -128,13 +134,14 @@ export function replaySummary (snapshot, { includeConfig = true } = {}) {
   }
 }
 
-// The frames one section contributes. A frame a leg owns is never written to a
-// client and `synthAttach` skips it, so counting it would describe a stream that
-// was not sent.
-function countReplayed (entries) {
+// The frames one section contributes. A frame the replay does not carry is not one
+// the client is told: a leg owns it, or the replay withheld it (#1096), and counting
+// either would describe a stream that was not sent. Membership is the test; the walk
+// above keeps the replay's own order and its duplicates.
+function countReplayed (entries, carried) {
   if (!Array.isArray(entries)) return 0
   let count = 0
-  for (const entry of entries) if (!LEG_OWNED.has(entry?.name)) count++
+  for (const entry of entries) if (carried.has(entry) && !LEG_OWNED.has(entry?.name)) count++
   return count
 }
 

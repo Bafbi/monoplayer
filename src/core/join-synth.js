@@ -3,14 +3,19 @@
 // Produces the ordered clientbound attach stream a reattaching client receives:
 //   1. configuration replay prefix (per-leg keep-alives/pings already stripped
 //      by the cache; join-synth strips them again defensively)
-//   2. the join prefix verbatim (login/game_state/chunks)
+//   2. the join prefix in capture order (login/game_state/chunks), bytes unchanged
 //   3. ONE synthesized position at the current pose, injected before the first
-//      chunk-batch start (spike semantics); a fresh teleportId is issued
+//      chunk frame (spike semantics); a fresh teleportId is issued
 //      per attach and is owned by the proxy, never replayed from the prefix
 //   4. warm-state domains in snapshot order (chunks, blocks, entities,
 //      inventories, latest, generic), except that a generic frame carrying a
 //      body's state replays with the entity state in capture order
 //      (`ENTITY_GENERIC_FRAMES`, `replayFrames`)
+//
+// A `chunk_batch_start` that no later `chunk_batch_finished` closes is withheld,
+// wherever a section put it (#1096): the start is the client's loading screen, the
+// live backend never sends the finish, and a replay must not open a screen it cannot
+// dismiss.
 //
 // Never replayed, by cache and (defensively) here: frames the clientbound
 // policy marks not replayable — per-leg mechanics, live-only chat, and blocked
@@ -60,9 +65,59 @@ const REPLAY_SECTIONS = Object.freeze([
 export const VIEW_CENTRE_FRAME = 'update_view_position'
 export const VIEW_RADIUS_FRAME = 'update_view_distance'
 
+// The pair that opens and closes a chunk batch (#1096).
+const BATCH_START_FRAME = 'chunk_batch_start'
+const BATCH_FINISHED_FRAME = 'chunk_batch_finished'
+
 // The frames a chunk's terrain or light arrives with, in the order the client reads
 // them. The declaration goes in front of the first one.
-const CHUNK_BEARING = new Set(['chunk_batch_start', 'map_chunk', 'update_light'])
+const CHUNK_BEARING = new Set([BATCH_START_FRAME, 'map_chunk', 'update_light'])
+
+// #1096: a chunk batch opens a loading screen, and only its finish closes it.
+//
+// A vanilla client shows "Loading terrain" from `chunk_batch_start` until
+// `chunk_batch_finished`. The live backend never sends the finish — the note on the
+// cache's `forceWarm` records it — so a body that warmed on that fallback holds a
+// start with nothing to close it. The cache moving on to its warm domains is the
+// right answer for the cache and no answer for the client: a replay that carried the
+// start would hand the landing client a screen no later frame can leave.
+//
+// So the replay withholds every start that no later finish is left to close. A client
+// that never enters the screen never waits, and the terrain that follows loads as
+// ordinary state.
+//
+// The frame is withheld rather than closed with an invented finish, because the two
+// frames cannot be invented alike. The start carries no fields, so dropping it states
+// nothing false. The finish carries a `batchSize`, which only the backend can state: a
+// cached finish is replayed as it was received, count included, because the replay
+// relays backend state and does not author it. An invented one would make the proxy
+// speak for a batch the backend never sent.
+//
+// The mirror case is left alone: a finish the ring kept after its start was evicted
+// replays as an orphan. A client with no screen open has nothing to close, and a
+// withheld finish can break nothing while an invented one can.
+//
+// The walk is backwards so each start is paired with the nearest finish after it. A
+// stream can hold two starts and one finish — a start pinned before the warm, then a
+// whole batch after it — and only the second start has a finish left to close it.
+function withholdUnclosedBatchStarts (frames) {
+  const kept = []
+  let openFinishes = 0
+  for (let index = frames.length - 1; index >= 0; index--) {
+    const frame = frames[index]
+    if (frame?.name === BATCH_FINISHED_FRAME) {
+      openFinishes++
+      kept.push(frame)
+      continue
+    }
+    if (frame?.name === BATCH_START_FRAME) {
+      if (openFinishes === 0) continue
+      openFinishes--
+    }
+    kept.push(frame)
+  }
+  return kept.reverse()
+}
 
 // Move the square's two statements in front of the first chunk frame. The newest of
 // each name is kept and every earlier copy is dropped: a body that moved stated the
@@ -137,7 +192,9 @@ export const ENTITY_GENERIC_FRAMES = new Set([
 // it reaches this function, so the two lists are both in `seq` order and the
 // merge compares like with like.
 //
-// One function for the replay and for the parity expectation: two orders would
+// A chunk batch start that no later finish is left to close is withheld, and
+// `withholdUnclosedBatchStarts` says why (#1096). The rule lives here rather than
+// in `synthAttach` because this is also the parity expectation: two orders would
 // drift, and the parity check would then compare against a replay nobody sends.
 export function replayFrames (snapshot, { includeConfig = true } = {}) {
   if (!snapshot || typeof snapshot !== 'object') throw new TypeError('snapshot is required')
@@ -164,7 +221,7 @@ export function replayFrames (snapshot, { includeConfig = true } = {}) {
     }
     frames.push(...(snapshot[section] ?? []))
   }
-  return declareViewSquare(frames)
+  return declareViewSquare(withholdUnclosedBatchStarts(frames))
 }
 
 // Two lists, each already in capture order, merged into one. A frame without a
@@ -237,9 +294,9 @@ export function synthAttach ({
       counts.skipped++ // belt-and-suspenders: the cache should have dropped it
       continue
     }
-    if (!positionInjected && (frame.name === 'chunk_batch_start' || frame.name === 'map_chunk')) {
+    if (!positionInjected && (frame.name === BATCH_START_FRAME || frame.name === 'map_chunk')) {
       injectPositionIfNeeded()
-      sawBatchStart = sawBatchStart || frame.name === 'chunk_batch_start'
+      sawBatchStart = sawBatchStart || frame.name === BATCH_START_FRAME
     }
     frames.push({ name: frame.name, buffer: frame.buffer })
     counts.replayed++

@@ -2,6 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { synthAttach, synthBackendPosition, LEG_OWNED } from '../../src/core/join-synth.js'
+import { createStateCache } from '../../src/core/state-cache.js'
 import { NOT_REPLAYABLE } from '../../src/core/clientbound-policy.js'
 
 const b = n => Buffer.from(`frame:${n}`)
@@ -200,4 +201,74 @@ test('LEG_OWNED is exactly the never-replayed set the plan demands', () => {
     assert.equal(NOT_REPLAYABLE.has(name), true, name)
   }
   assert.deepEqual([...LEG_OWNED].sort(), [...NOT_REPLAYABLE].sort())
+})
+
+// #1096: a replay can open a screen it has no way to close, so it withholds the start.
+// `withholdUnclosedBatchStarts` says why the start goes and the finish is not invented.
+// The cache here is the live lane's: it warmed by `forceWarm` because the backend never
+// sent the finish.
+test('#1096 a replay withholds a chunk batch start no finish closes', () => {
+  const cache = createStateCache()
+  cache.push('play', 'login', b('login'), { entityId: 42 })
+  cache.push('play', 'game_state_change', b('game_state_change'), { reason: 13 })
+  cache.push('play', 'chunk_batch_start', b('chunk_batch_start'))
+  cache.push('play', 'map_chunk', b('join-chunk'), { x: 0, z: 0 })
+  // The backend never sends the finish: the cache moves on by the fallback, which is
+  // the right answer for the cache and no answer for the client.
+  assert.deepEqual(cache.forceWarm(), { forced: true, warm: true })
+  cache.push('play', 'map_chunk', b('warm-chunk'), { x: 1, z: 0 })
+
+  const { frames, counts, sawBatchStart } = synthAttach({ snapshot: cache.snapshot(), pose: POSE, teleportId: 0 })
+  const names = frames.map(frame => frame.name)
+
+  assert.equal(sawBatchStart, false, 'the stream opened no batch')
+  assert.equal(names.includes('chunk_batch_start'), false, 'no loading screen without an exit')
+  assert.equal(names.filter(name => name === 'map_chunk').length, 2, 'the terrain still replays')
+  assert.equal(names[names.indexOf('map_chunk') - 1], 'position',
+    'the pose still lands in front of the first chunk frame')
+  // login, game_state_change, two chunks: the start is the one frame withheld.
+  assert.equal(counts.replayed, 4)
+
+  // A start a finish closes stays: the batch the backend did end is the replay's to
+  // replay. Only a start with no finish after it is withheld, including one that
+  // trails a batch the backend finished.
+  const closed = {
+    config: [],
+    prefix: [
+      { name: 'login', buffer: b('login'), data: { entityId: 42 } },
+      { name: 'chunk_batch_start', buffer: b('start-1') },
+      { name: 'map_chunk', buffer: b('chunk-1'), data: { x: 0, z: 0 } },
+      { name: 'chunk_batch_finished', buffer: b('finish-1') }
+    ],
+    chunks: [], blocks: [], entities: [], inventories: [], latest: [],
+    generic: [{ name: 'chunk_batch_start', buffer: b('start-2') }]
+  }
+  const afterFinishAttach = synthAttach({ snapshot: closed, pose: POSE, teleportId: 0 })
+  const afterFinish = afterFinishAttach.frames.map(frame => frame.name)
+  assert.equal(afterFinishAttach.sawBatchStart, true, 'a batch the backend closed is the replay\'s to send')
+  assert.equal(afterFinish.filter(name => name === 'chunk_batch_start').length, 1,
+    'the closed batch keeps its start; the trailing one is withheld')
+  assert.equal(afterFinish.includes('chunk_batch_finished'), true, 'and its finish is untouched')
+
+  // Two starts and one finish: one batch is closed, the other screen was never closed by
+  // the backend. The start the finish is left to close is the one that stays, so a client
+  // opens exactly one screen and leaves it.
+  const doubled = {
+    config: [],
+    prefix: [
+      { name: 'login', buffer: b('login'), data: { entityId: 42 } },
+      { name: 'chunk_batch_start', buffer: b('start-pinned') },
+      { name: 'map_chunk', buffer: b('chunk-pinned'), data: { x: 0, z: 0 } }
+    ],
+    chunks: [], blocks: [], entities: [], inventories: [], latest: [],
+    generic: [
+      { name: 'chunk_batch_start', buffer: b('start-later') },
+      { name: 'chunk_batch_finished', buffer: b('finish-later') }
+    ]
+  }
+  const paired = synthAttach({ snapshot: doubled, pose: POSE, teleportId: 0 }).frames.map(frame => frame.name)
+  assert.equal(paired.filter(name => name === 'chunk_batch_start').length, 1,
+    'one screen opened: the start no finish closed is withheld')
+  assert.equal(paired.indexOf('chunk_batch_start') < paired.indexOf('chunk_batch_finished'), true,
+    'and the one kept is the start the finish closes')
 })
