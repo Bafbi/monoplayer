@@ -39,6 +39,56 @@ const REPLAY_SECTIONS = Object.freeze([
   'config', 'prefix', 'chunks', 'blocks', 'entities', 'inventories', 'latest', 'generic'
 ])
 
+// #1014: the two frames that state which square of chunks the client keeps, and the
+// frames a chunk arrives around.
+//
+// A client keeps one square: the centre it was last told (`update_view_position`)
+// and the radius (`update_view_distance`, or the play login's own view distance).
+// Every chunk frame outside it is answered with "Ignoring chunk since it's not in
+// the view range" and stored nowhere.
+//
+// Until this rule existed, the two statements replayed in the `generic` section,
+// which is the last one: a client read every chunk in the replay, then learned which
+// square those chunks were supposed to be in. The cache made that worse rather than
+// better, because its ring is the server's square plus one and holds the trailing
+// rows of a body that moved, and the join prefix holds the square the body joined in
+// for as long as the session lives.
+//
+// So the replay states the square at the one point it states the pose, before the
+// first chunk. A client then reads the terrain it is given against the square it was
+// given, which is the only pairing either of them can be right about.
+export const VIEW_CENTRE_FRAME = 'update_view_position'
+export const VIEW_RADIUS_FRAME = 'update_view_distance'
+
+// The frames a chunk's terrain or light arrives with, in the order the client reads
+// them. The declaration goes in front of the first one.
+const CHUNK_BEARING = new Set(['chunk_batch_start', 'map_chunk', 'update_light'])
+
+// Move the square's two statements in front of the first chunk frame. The newest of
+// each name is kept and every earlier copy is dropped: a body that moved stated the
+// square more than once, and a client keeps the last statement it reads.
+//
+// Nothing moves when no play state is open ahead of the chunks: a play frame written
+// before the `login` is one the client reads through the login table, which is the
+// connection-killing shape `writeRawTo` refuses elsewhere.
+function declareViewSquare (frames) {
+  const declarations = []
+  const rest = []
+  for (const frame of frames) {
+    const name = frame?.name
+    if (name === VIEW_CENTRE_FRAME || name === VIEW_RADIUS_FRAME) declarations.push(frame)
+    else rest.push(frame)
+  }
+  if (declarations.length === 0) return frames
+  const firstChunk = rest.findIndex(frame => CHUNK_BEARING.has(frame?.name))
+  const login = rest.findIndex(frame => frame?.name === 'login')
+  const at = firstChunk === -1 ? rest.length : firstChunk
+  if (login === -1 || login > at) return frames
+  const newest = name => declarations.filter(frame => frame.name === name).at(-1) ?? null
+  const ordered = [newest(VIEW_CENTRE_FRAME), newest(VIEW_RADIUS_FRAME)].filter(frame => frame !== null)
+  return [...rest.slice(0, at), ...ordered, ...rest.slice(at)]
+}
+
 // The `generic` frames that replay with entity state, because their value belongs
 // to a body the client already holds. A fixed section order sends every one of
 // them after every entity-domain frame, whatever order they were captured in, and
@@ -114,7 +164,7 @@ export function replayFrames (snapshot, { includeConfig = true } = {}) {
     }
     frames.push(...(snapshot[section] ?? []))
   }
-  return frames
+  return declareViewSquare(frames)
 }
 
 // Two lists, each already in capture order, merged into one. A frame without a
