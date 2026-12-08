@@ -388,27 +388,27 @@ test('#618 a landing handed no skin writes no entry of its own, and never the pu
   assert.equal(landed.some(frame => frame.packet.data[0].uuid === WATCHER), false)
 })
 
-// #218's shape, on a spectator's socket. The relayed `player_info` is ordinary state in
-// the cache's generic ring, and a live session evicts that ring in about ninety seconds,
-// so a spectator that lands afterwards replays no entry naming the puppet. That is the
-// reported "cannot see the puppet in the world": the proxy's own entry is what puts it
-// back, because it is written on the landing rather than replayed from the cache.
-test('#614 a spectator that lands after the cache forgot the puppet is still told who it is', async () => {
+// #218's shape, on a spectator's socket. A client that lands is replayed no entry naming
+// the puppet, and that is the reported "cannot see the puppet in the world". The proxy's
+// own entry is what puts it back, because it is written on the landing rather than replayed
+// from the cache.
+//
+// #1027: the client is replayed no entry at any age now, not only after the generic ring
+// evicted it. `player_info` is live-only, so a live session's length no longer decides
+// anything here and the frames that used to fill the ring are gone from this case.
+test('#614 a spectator is told who the body is, because no replay names it', async () => {
   const rig = makeCore({ config: skinConfig() })
   await landABody(rig)
   deliverPlayerInfo(rig)
   rig.core.attachPlayer({ name: 'Pilot', uuid: PLAYER })
-  for (let i = 0; i < 600; i++) {
-    rig.backendLeg.deliver({ state: 'play', name: 'sound_effect', data: { soundId: 'minecraft:block.note_block.harp', x: i } })
-  }
 
   const mark = rig.frontLeg.frames().length
   rig.core.spectateView({ name: 'Watcher', uuid: WATCHER, channel: 'spectator-channel' })
   const landed = rig.frontLeg.frames().slice(mark)
   assert.equal(landed.some(frame => frame.name === 'player_info' && frame.kind === 'raw'), false,
-    'the replay carries no relayed entry: the generic ring evicted it an hour of frames ago')
+    'the replay carries no relayed entry: the cache holds none to replay')
   const entries = landed.filter(frame => frame.name === 'player_info')
-  assert.equal(entries.length, 1, 'and the proxy writes the entry the replay lost')
+  assert.equal(entries.length, 1, 'and the proxy writes the entry the replay has none of')
   assert.equal(entries[0].packet.data[0].uuid, PUPPET)
 })
 

@@ -70,17 +70,34 @@ const CONTROL_ANY = [...CONTROL_FRAMES, ...RESOURCE_PACK_FRAMES]
 
 // Never relayed to the front client. `hide_message` carries the puppet
 // connection's message index, so relaying it would hide the wrong message.
+//
+// #1027: `tracked_waypoint` is here for the same reason as the rest, and it is
+// the one gameplay frame in the set. It is a family keyed by waypoint id with
+// TRACK, UNTRACK and UPDATE operations, and every client of this leg joins a
+// session that is already running: the TRACKs it missed are gone, so the first
+// live UPDATE it receives is a null map read and a disconnect
+// (ClientWaypointManager.updateWaypoint, then "Network Protocol Error"). A
+// spectator is the reported case and the driver has the same exposure, because
+// an attach and a spectate both land mid-session.
+//
+// Withholding it from a spectator alone is the better answer for the driver's
+// locator bar, and that is the front leg's per-channel set
+// (src/legs/live-front.js, `bodyFrameWithheld`), which #1014 owns. Until then a
+// session has no waypoints, which is the trade this ticket took: a locator bar
+// is a nicety, a crash is not.
 export const PLAY_BLOCK = new Set([
   'transfer',
   'start_configuration',
   'kick_disconnect',
   'cookie_request',
   'store_cookie',
-  'hide_message'
+  'hide_message',
+  'tracked_waypoint'
 ])
 
-// Relayed live, never cached: chat, and answers to a request the *front*
-// client made.
+// Relayed live, never cached: chat, answers to a request the *front* client
+// made, and one frame whose family is an operation on a record the client keeps
+// per id (#1027).
 //
 // `player_chat` is the server's signed chat. This table says it is a frame
 // that may cross; the chat mode decides whether the session includes it, and
@@ -94,7 +111,27 @@ export const PLAY_LIVE_ONLY = new Set([
   'profileless_chat',
   'player_chat',
   'ping_response',
-  'nbt_query_response'
+  'nbt_query_response',
+  // #1027: the cache's replay from a bounded window is one frame per name. That
+  // is right only where a later frame supersedes the earlier one. This one is
+  // keyed by player uuid and carries ADD_PLAYER and seven UPDATE_* actions, so a
+  // replay handed a spectator an UPDATE whose ADD the window had dropped. A
+  // client ignores an update for a player it never met, and then skips the body
+  // that follows, so the puppet itself does not render.
+  //
+  // player_info still crosses live, so the tab list moves while a client is
+  // attached, and it is the driver's own tab list among others. The record per id
+  // that a faithful replay needs is not worth the state. One frame lists several
+  // players, and a replay replays bytes rather than rebuilding frames. The entry
+  // a spectator actually needs for the body is the one the proxy writes per
+  // attach (#614, #618), and the backend's own textures property is what makes
+  // that frame writable at all (docs/transparency.md).
+  //
+  // tracked_waypoint does not cross at all: PLAY_BLOCK has the reason. The family
+  // and its disposition per name are declared in src/core/state-cache.js
+  // (KEYED_OPERATION_FRAMES), and test/core/state-cache.test.js holds this table
+  // to it.
+  'player_info'
 ])
 
 // Owned by each connection.
@@ -128,7 +165,7 @@ export const PLAY_ORDINARY = new Set([
   'game_test_highlight_pos', 'held_item_slot', 'hurt_animation',
   'initialize_world_border', 'low_disk_space_warning', 'map', 'map_chunk',
   'move_minecart', 'multi_block_change', 'open_book', 'open_horse_window',
-  'open_sign_entity', 'open_window', 'player_info', 'player_remove',
+  'open_sign_entity', 'open_window', 'player_remove',
   'player_rotation', 'playerlist_header', 'recipe_book_add',
   'recipe_book_remove', 'recipe_book_settings', 'rel_entity_move',
   'remove_entity_effect', 'reset_score', 'respawn',
@@ -140,7 +177,7 @@ export const PLAY_ORDINARY = new Set([
   'simulation_distance', 'sound_effect', 'spawn_entity', 'spawn_position',
   'statistics', 'step_tick', 'stop_sound', 'sync_entity_position',
   'tab_complete', 'tags', 'teams', 'test_instance_block_status',
-  'tile_entity_data', 'tracked_waypoint', 'trade_list', 'unload_chunk',
+  'tile_entity_data', 'trade_list', 'unload_chunk',
   'update_health', 'update_light', 'update_time', 'update_view_distance',
   'update_view_position', 'vehicle_move', 'window_items',
   'world_border_center', 'world_border_lerp_size', 'world_border_size',

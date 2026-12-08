@@ -2399,10 +2399,11 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     // --- O50: what an attach says its attach stream contained (#218) ---
     // A report said a player could not see another player after attaching. The
     // state cache's entity domain keeps a bounded window (#213), so a body that
-    // spawned earlier has no `spawn_entity` left to send, while `player_info` is
-    // a keyed domain and behaves. Nothing recorded what an attach stream
-    // actually carried, so the prediction could not be checked against
-    // production.
+    // spawned earlier has no `spawn_entity` left to send. The report read
+    // `player_info` as a keyed domain that behaves, and it was neither: it is not
+    // replayed at all now (#1027), which is why this record's `players` counts are
+    // zero (#1029). Nothing recorded what an attach stream actually carried, so
+    // the prediction could not be checked against production.
     //
     // Its own rig, for the reason O48 and O49 have one. The main rig has been
     // through nine attaches, two transfers, and three other backends, so a count

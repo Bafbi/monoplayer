@@ -112,9 +112,14 @@ invocation is refused: with no `MONOPLAYER_BACKEND_HOST` and no `--config`,
 - Not cacheable (from `clientbound-policy.js`): per-leg mechanics
   (`keep_alive`, `position`, `ping`, bundle delimiters), live-only chat and
   per-request answers (`system_chat`, `profileless_chat`, `player_chat`,
-  `ping_response`, `nbt_query_response`), and every blocked connection-control
-  frame. Chat is relayed live, never replayed; the chat mode decides which of
-  the three frames crosses.
+  `ping_response`, `nbt_query_response`), every blocked connection-control
+  frame, and `tracked_waypoint` (#1027). Chat is relayed live, never replayed;
+  the chat mode decides which of the three frames crosses.
+- `player_info` relays live and is not cacheable (#1027). It is a record per
+  player uuid with an `ADD_PLAYER` and seven `UPDATE_*` actions, and a replay
+  from a bounded window handed a client an update whose add it had dropped: the
+  client ignored the update and skipped that body. A spectator's entry for the
+  body is the one the proxy writes per attach.
 
 ### One cache per body (`body-caches`)
 

@@ -36,6 +36,11 @@ const PUPPET = 'ea45ba2e-f47d-43ee-9604-b20af90be1f1'
 const WATCHER = '11111111-2222-3333-4444-555555555555'
 const CLAIMED = { body: pickSlug(TARGET.host + ':' + TARGET.port), target: TARGET }
 const CHANNEL = 'spectator-channel'
+// The property the backend states for the puppet. #614's entry carries it, and a backend
+// frame that states no property is a frame the proxy writes nothing from. The entry these
+// cases read comes from the skin path, never from a replay, because #1027 keeps
+// player_info out of the cache and a fixture that states no skin has no entry to find.
+const TEXTURES = { name: 'textures', value: 'eyJ0aW1lc3RhbXAiOjEsInRleHR1cmVzIjp7fX0=' }
 
 const config = () => ({
   picker: true,
@@ -76,7 +81,7 @@ function spectate (rig) {
     buffer: Buffer.from('play:player_info'),
     data: {
       action: { _value: 14, add_player: true, update_listed: true },
-      data: [{ uuid: PUPPET, player: { name: 'Wiriaw', properties: [] } }]
+      data: [{ uuid: PUPPET, player: { name: 'Wiriaw', properties: [TEXTURES] } }]
     }
   })
   const view = rig.core.spectateView({ name: 'Watcher', uuid: WATCHER, channel: CHANNEL })
@@ -99,12 +104,20 @@ test('#635 a spectator is told the puppet\'s body, after the entry that names it
   assert.deepEqual([spawn.packet.x, spawn.packet.y, spawn.packet.z], [1, 2, 3], 'where the body is')
 
   // The order on that socket: the entry, then the body, and the mode frames stay last.
-  const names = rig.frontLeg.frames()
-    .filter(frame => frame.channel === CHANNEL)
-    .map(frame => frame.name)
-  const entry = names.lastIndexOf('player_info')
-  assert.ok(entry !== -1, 'the entry #614 wrote is on this channel')
-  assert.ok(entry < names.indexOf('spawn_entity'), 'the entry comes before the body it is a face for')
+  //
+  // #1027: the entry is the skin path's now, and that path writes one packet for the whole
+  // body rather than one per channel, so the pair's order is read off the whole record. It
+  // used to be read off this channel's, because the backend's player_info was ordinary
+  // cached state and the attach replay carried it; the cache does not hold it now.
+  const written = rig.frontLeg.frames()
+  const entry = written.findLastIndex(frame => frame.name === 'player_info')
+  const body = written.findIndex(frame => frame.name === 'spawn_entity')
+  assert.ok(entry !== -1, 'the entry #614 wrote went out')
+  assert.equal(written[entry].channel, null, 'and it is the body-wide one, not another player\'s channel-local entry')
+  assert.ok(entry < body, 'the entry comes before the body it is a face for')
+
+  // And this channel's own tail, which is the mode pair no other channel receives (#259).
+  const names = written.filter(frame => frame.channel === CHANNEL).map(frame => frame.name)
   assert.ok(names.indexOf('spawn_entity') < names.length - 2, 'and the world is not the last thing said')
   assert.equal(names.at(-2), 'game_state_change', 'the spectator is told what it is, last (#259)')
   assert.equal(names.at(-1), 'abilities')

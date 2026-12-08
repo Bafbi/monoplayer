@@ -1,7 +1,17 @@
 // B1 target: state-cache classification, bounds, overflow, snapshot grouping.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createStateCache, classifyPlay, classifyConfig } from '../../src/core/state-cache.js'
+import fs from 'node:fs'
+import {
+  createStateCache,
+  classifyPlay,
+  classifyConfig,
+  KEYED_OPERATION_FRAMES,
+  LATEST_FRAMES,
+  OPERATION_SELECTORS
+} from '../../src/core/state-cache.js'
+import { DECISION, NOT_REPLAYABLE, clientboundPolicy, mayCrossToFront } from '../../src/core/clientbound-policy.js'
+import { replayFrames } from '../../src/core/join-synth.js'
 
 const buf = label => Buffer.from(`cache:${label}`)
 const frame = name => ({ name, buffer: buf(name), data: {} })
@@ -535,3 +545,187 @@ test('restore rejects a value that is not a snapshot', () => {
   assert.throws(() => cache.restore(null), /snapshot/)
   assert.throws(() => cache.restore({ prefix: [] }), /snapshot\.config must be an array/)
 })
+
+// #1027: a frame family keyed by an id is not last-wins, and the cache's replay
+// bound is a recency window: one frame per name in `latest`, one FIFO in
+// `generic`. That is right only where a later frame supersedes the earlier one.
+// `player_info` and `tracked_waypoint` are operations on a record the client
+// keeps per id, so an `UPDATE` whose `ADD` the bound evicted is a disconnect for
+// one family and a silently skipped body for the other.
+//
+// Both cases are red by construction: the ring is small enough that the add is
+// evicted, and the assertion is on the stream the cache replays, not on a count.
+
+const PUPPET = '73e0e19b-d4e4-4cc1-a553-a3952f0c1aed'
+const WAYPOINT = '6f6a1d70-8d1e-4b0e-9a51-2f3f3dd0a1b2'
+
+// A live session fills the generic ring with frames about nothing in particular,
+// which is what evicted the add in the report.
+function fillRing (cache, count = 4) {
+  for (let i = 0; i < count; i++) cache.push('play', 'sound_effect', buf(`sound-${i}`), { soundId: 'minecraft:block.note_block.harp' })
+}
+
+test('#1027 a replay carries no player_info update with no add_player behind it', () => {
+  const cache = createStateCache({ maxGeneric: 4 })
+  cache.push('play', 'chunk_batch_finished', buf('marker'), {})
+  cache.push('play', 'player_info', buf('add'), {
+    action: { add_player: true },
+    data: [{ uuid: PUPPET }]
+  })
+  // A live session runs long enough for the ring to drop the add, which is the
+  // reported shape: the entry arrived at the join, and the update arrived an
+  // hour later.
+  fillRing(cache)
+  cache.push('play', 'player_info', buf('update'), {
+    action: { update_display_name: true },
+    data: [{ uuid: PUPPET }]
+  })
+
+  // The shape the client builds from the replay, frame by frame: a uuid it was
+  // told about, and every later operation on it.
+  const announced = new Set()
+  for (const entry of replayFrames(cache.snapshot())) {
+    if (entry.name !== 'player_info') continue
+    const adds = entry.data?.action?.add_player === true
+    for (const player of entry.data?.data ?? []) {
+      if (adds) {
+        announced.add(player.uuid)
+        continue
+      }
+      assert.equal(
+        announced.has(player.uuid),
+        true,
+        `an update for ${player.uuid} with no ADD_PLAYER before it: the client ignores it and skips the body that follows`
+      )
+    }
+  }
+  // And the decision behind it: a spectator's player_info arrives as the frame
+  // the proxy writes per attach (#614, #618), so the cached copy is not replayed
+  // at all. A record per uuid would have to rebuild frames, because one frame
+  // lists several players, and the payoff is a tab list line.
+  assert.deepEqual(
+    replayFrames(cache.snapshot()).filter(entry => entry.name === 'player_info'),
+    [],
+    'a replay carries no player_info: the proxy writes the puppet entry per attach'
+  )
+})
+
+test('#1027 a replay carries no tracked_waypoint update with no track behind it', () => {
+  const cache = createStateCache({ maxGeneric: 4 })
+  cache.push('play', 'chunk_batch_finished', buf('marker'), {})
+  cache.push('play', 'tracked_waypoint', buf('track'), {
+    operation: 'track',
+    waypoint: { hasUUID: true, uuid: WAYPOINT }
+  })
+  fillRing(cache)
+  cache.push('play', 'tracked_waypoint', buf('update'), {
+    operation: 'update',
+    waypoint: { hasUUID: true, uuid: WAYPOINT }
+  })
+
+  const tracked = new Set()
+  for (const entry of replayFrames(cache.snapshot())) {
+    if (entry.name !== 'tracked_waypoint') continue
+    const id = entry.data?.waypoint?.uuid ?? entry.data?.waypoint?.id ?? null
+    if (entry.data?.operation === 'track') {
+      tracked.add(id)
+      continue
+    }
+    if (entry.data?.operation !== 'update') continue
+    assert.equal(
+      tracked.has(id),
+      true,
+      `an update for waypoint ${id} with no track before it: the client reads an empty map and disconnects`
+    )
+  }
+  // The decision: a session has no waypoints at all. Not replayed, because the
+  // window lost the track, and not relayed live either, because a client that
+  // joins mid-session missed the track the same way.
+  assert.deepEqual(
+    replayFrames(cache.snapshot()).filter(entry => entry.name === 'tracked_waypoint'),
+    [],
+    'a replay carries no waypoint: a locator bar is a nicety, a crash is not'
+  )
+  assert.equal(mayCrossToFront('play', 'tracked_waypoint'), false, 'and no live update reaches a client that missed the track')
+})
+
+test('#1027 one frame per name holds only last-wins frames, checked against the frame table', () => {
+  // The property the cache relies on, as a check rather than a comment. A name
+  // the frame table gives an operation selector to is a family the client keeps
+  // per id, so it may sit in neither the one-per-name map nor an undeclared
+  // recency replay.
+  const protocol = JSON.parse(fs.readFileSync(
+    new URL('../../vendor/minecraft-data-26.2/data/pc/26.2/protocol.json', import.meta.url)
+  ))
+  const names = Object.values(protocol.play.toClient.types.packet[1][0].type[1].mappings)
+  const selectorsOf = name => {
+    const layout = protocol.play.toClient.types[`packet_${name}`]
+    if (!Array.isArray(layout?.[1])) return []
+    return layout[1]
+      .filter(field => OPERATION_SELECTORS.has(field.name))
+      .map(field => field.name)
+  }
+
+  const selectored = []
+  for (const name of names) {
+    const selectors = selectorsOf(name)
+    if (selectors.length === 0) continue
+    selectored.push(name)
+    assert.equal(KEYED_OPERATION_FRAMES.has(name), true, `${name} carries an operation selector and is undeclared`)
+    const row = KEYED_OPERATION_FRAMES.get(name)
+    assert.equal(selectors.includes(row.operation), true, `${name} declares ${row.operation}, the table has ${selectors.join(', ')}`)
+  }
+  // And the other direction, on the one-per-name map itself: a name that selects
+  // an operation is a family, so it may not be the value a later frame replaces.
+  // The selector is a detector for the family, not a verdict on the frame: two of
+  // the declarations above are whole values a later frame does supersede, and
+  // they sit in the generic ring rather than here.
+  //
+  // A frame that names a UUID is the other way a record is keyed, and it is
+  // checked too, because the selector is a spelling a protocol bump can change
+  // and a key is not. What neither check sees is a key nested inside a container,
+  // which is why the declaration above stays the place a new family is argued.
+  const keyFieldsOf = name => {
+    const layout = protocol.play.toClient.types[`packet_${name}`]
+    if (!Array.isArray(layout?.[1])) return []
+    return layout[1]
+      .filter(field => field.type === 'UUID' || (Array.isArray(field.type) && field.type[0] === 'UUID'))
+      .map(field => field.name)
+  }
+  for (const name of LATEST_FRAMES) {
+    if (!names.includes(name)) continue // a legacy spelling the fakes still send
+    assert.deepEqual(selectorsOf(name), [], `${name} is one frame per name and selects an operation`)
+    assert.deepEqual(keyFieldsOf(name), [], `${name} is one frame per name and names a UUID`)
+  }
+  assert.deepEqual([...KEYED_OPERATION_FRAMES.keys()].sort(), selectored.sort(),
+    'every declared name is a frame the table still carries a selector for')
+
+  // Each disposition is what the cache and the policy actually do, so a
+  // declaration cannot describe a behaviour nobody implements. The reason is
+  // read here too, because a row without one is a disposition nobody argued for.
+  for (const [name, row] of KEYED_OPERATION_FRAMES) {
+    const policy = clientboundPolicy('play', name)
+    assert.equal(typeof row.reason === 'string' && row.reason.length > 0, true, `${name} declares a disposition with no reason`)
+    if (row.disposition === 'live-only') {
+      assert.equal(policy.decision, DECISION.LIVE_ONLY, `${name} is declared live-only and its decision is ${policy.decision}`)
+      assert.equal(policy.cache, false, `${name} is declared live-only and is cached`)
+      assert.equal(policy.replay, false, `${name} is declared live-only and is replayed`)
+      assert.equal(policy.relay, true, `${name} still crosses live`)
+      assert.equal(classifyPlay(name).domain, 'drop', `${name} is declared live-only and is filed`)
+      assert.equal(NOT_REPLAYABLE.has(name), true, `${name} is declared live-only and may be replayed by join-synth`)
+      continue
+    }
+    if (row.disposition === 'blocked') {
+      assert.equal(policy.decision, DECISION.BLOCK, `${name} is declared blocked and its decision is ${policy.decision}`)
+      assert.equal(policy.cache, false, `${name} is declared blocked and is cached`)
+      assert.equal(policy.replay, false, `${name} is declared blocked and is replayed`)
+      assert.equal(mayCrossToFront('play', name), false, `${name} is declared blocked and crosses`)
+      assert.equal(NOT_REPLAYABLE.has(name), true, `${name} is declared blocked and may be replayed by join-synth`)
+      continue
+    }
+    assert.equal(row.disposition, 'replayed-from-recency', `${name} declares a disposition this test does not know`)
+    assert.equal(policy.cache, true, `${name} is declared replayed and is not cached`)
+    assert.equal(policy.replay, true, `${name} is declared replayed and is not replayed`)
+  }
+})
+

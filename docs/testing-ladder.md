@@ -646,7 +646,8 @@ first dial and its target warms in five seconds.
   with no spawn to send is visible in it (#218). A report said a player could not
   see another player after attaching. The state cache's entity domain keeps a
   bounded window, so a body that spawned earlier has no `spawn_entity` left to
-  send, while `player_info` is a keyed domain and behaves. Until this record,
+  send. The report read `player_info` as a keyed domain that behaves. It was
+  neither, and it is not replayed at all now (#1027, #1030). Until this record,
   nothing said what an attach stream carried, so that prediction could not be
   checked against production. The rig is its own, and the smallest one that
   attaches twice: a fake backend, a front leg, a core, and two clients behind one

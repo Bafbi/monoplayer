@@ -130,44 +130,31 @@ test('a frame a leg owns is not counted: it is never written to a client', () =>
   assert.equal(domainTotal(summary), replayed(dirty))
 })
 
-test('the tab list and the bodies are counted apart, and matched by UUID', () => {
-  const listed = snapshot({
+// #1027: no attach stream announces a tab-list identity any more. player_info is
+// a record per player uuid with an add and seven updates, so a replay from a
+// bounded window handed the client an update whose add it had dropped: the client
+// ignored it and then skipped the body that followed. The frame is live-only now
+// (src/core/clientbound-policy.js), and the entry a client actually needs is the
+// one the proxy writes per attach (#614, #618).
+//
+// A snapshot can still hold the frame. One taken before this change does, and a
+// test can build one, so these counts still say what the replay writes of it:
+// nothing. What they covered on the way here, that two identities are two
+// and not one frame's worth, has no reader left, and #1029 is the ticket that
+// retires the count rather than leaving it at zero.
+test('#1027 a snapshot that holds player_info leaves the client no tab list', () => {
+  const summary = replaySummary(snapshot({
     entities: [spawn(99, { objectUUID: UUID_A }), spawn(98, { objectUUID: UUID_B })],
     generic: [
       entry('player_info', { action: { add_player: true }, data: [{ uuid: UUID_A }, { uuid: UUID_B.toUpperCase() }] }),
       entry('player_info', { action: { update_latency: true }, data: [{ uuid: UUID_A }] })
     ]
-  })
-  const summary = replaySummary(listed)
+  }))
 
-  // Two identities, however many frames announce them.
-  assert.equal(summary.players.info, 2)
-  // Both bodies are named by the tab list. A spawn whose UUID the tab list does
-  // not name is a body for something that is not a listed player.
-  assert.equal(summary.players.bodies, 2)
+  assert.equal(summary.players.info, 0)
+  assert.equal(summary.players.bodies, 0)
+  // The bodies are still counted, and the frame that names them is the spawn.
   assert.equal(summary.entities.replayed, 2)
-
-  const unlisted = replaySummary(snapshot({
-    entities: [spawn(99, { objectUUID: UUID_A }), spawn(70, { objectUUID: '33333333-3333-3333-3333-333333333333' })],
-    generic: [entry('player_info', { action: { add_player: true }, data: [{ uuid: UUID_A }] })]
-  }))
-  assert.equal(unlisted.players.info, 1)
-  assert.equal(unlisted.players.bodies, 1, 'a body the tab list does not name is not a player body')
-})
-
-test('an identity a later frame unlists leaves the tab list it was listed on', () => {
-  // "Present in the tab list" is the report's own phrase, so the count is what
-  // the client is left listing, not what any one frame mentioned.
-  const summary = replaySummary(snapshot({
-    entities: [spawn(99, { objectUUID: UUID_A }), spawn(70, { objectUUID: UUID_B })],
-    generic: [
-      entry('player_info', { action: { add_player: true, update_listed: true }, data: [{ uuid: UUID_A, listed: 1 }, { uuid: UUID_B, listed: 1 }] }),
-      entry('player_info', { action: { update_listed: true }, data: [{ uuid: UUID_B, listed: 0 }] })
-    ]
-  }))
-
-  assert.equal(summary.players.info, 1)
-  assert.equal(summary.players.bodies, 1, 'the unlisted body is not a listed player any more')
 })
 
 test('a partial player_info update does not invent a listed identity', () => {
