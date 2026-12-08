@@ -157,6 +157,29 @@ test('#1119 the curve tool answers each question the ticket asked, by name', () 
     'and the tool refuses to run without it rather than printing a number a reader would trust')
 })
 
+// A measurement labelled with a number it did not produce is the defect this case exists
+// for, and it was live in the first version: every verb printed `prefixFrames: 5357` while
+// the chunk ring (`maxChunks: 1024`) evicted the terrain down to 1033 replayed frames. The
+// run was sound and its label was not, and no case could tell, because nothing compared the
+// prefix a verb asks for against the frames the core says it replayed.
+test('#1119 a curve verb reports the replay it measured, not the prefix it asked for', () => {
+  const source = fs.readFileSync(path.join(ROOT, 'tools', 'heap-curve.mjs'), 'utf8')
+
+  // Both verbs that replay a prefix, so a third cannot be added with the old label.
+  for (const verb of ['transfer', 'watchers']) {
+    const at = source.indexOf('function ' + verb + ' ()')
+    assert.ok(at > -1, 'tools/heap-curve.mjs declares a ' + verb + ' verb')
+    const body = blockAfter(source.slice(at), 'function ' + verb + ' ()', 'the ' + verb + ' verb').body
+    assert.match(body, /framesReplayedLastTransfer: replayed/,
+      verb + ' reports the frames the core replayed, read from its counter')
+    assert.match(body, /prefixFramesRequested: PREFIX_FRAMES/,
+      verb + ' names the prefix it asked for as exactly that, a request')
+    assert.match(body, /replayShorterThanPrefix: replayed < PREFIX_FRAMES/,
+      verb + ' says so on the record when the replay is shorter than the prefix, which is how ' +
+      'a run that measured the cache bound instead of the prefix is caught by reading')
+  }
+})
+
 test('#1119 every field the heartbeat record writes is named in its table', () => {
   const source = fs.readFileSync(path.join(ROOT, 'src', 'service', 'start-live.js'), 'utf8')
   const written = topLevelNames(blockAfter(source, "log('heartbeat', {", "log('heartbeat', { in src/service/start-live.js").body)

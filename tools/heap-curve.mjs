@@ -43,6 +43,13 @@
 // --prefix-frames is the join prefix's size, and the lane's own readiness line read
 // `prefixFrames=5357`. --frame-bytes and --pack-bytes set the weight of one frame.
 //
+// `prefixFrames` is what the engagement REPORTED, and a rig that stacks a bigger prefix
+// than the cache can hold measures the cache's bound instead of the prefix. The chunk ring
+// is `maxChunks: 1024` (`src/core/state-cache.js`), so 5357 chunks delivered after the warm
+// are evicted down to 1024 and the replay carries 1033 frames, not 5357. The summaries print
+// `framesReplayed` beside the label for exactly this reason: read the two together, and a
+// replay far shorter than the prefix says the run measured the ring and not the prefix.
+//
 // `transfer` and `watchers` are the ticket's own comparison, and it names both: "the heap
 // after a full transfer with one client, and with three. That tells a multiplier from a
 // leak." `transfer` is one driver. `watchers` is one driver and two spectators on a
@@ -192,7 +199,13 @@ function transfer () {
   }
 
   const residue = settles.at(-1) - settles[0]
+  // The replay's own length, read from the core's counter rather than from the argument. A
+  // summary that says `prefixFrames: 5357` beside a 1033-frame replay is two statements that
+  // disagree, and only one of them is measured.
+  const replayed = rig.core.metrics.framesReplayed
   print({ phase: 'summary', verb: 'transfer', units: count,
+    prefixFramesRequested: PREFIX_FRAMES, framesReplayedLastTransfer: replayed,
+    replayShorterThanPrefix: replayed < PREFIX_FRAMES,
     firstSettleMB: mb(settles[0]), lastSettleMB: mb(settles.at(-1)), ratchetMB: mb(residue),
     multiplierOverRun: Math.round((settles.at(-1) / settles[0]) * 100) / 100,
     verdict: verdictOf({ residue }) })
@@ -237,7 +250,10 @@ function watchers () {
     }
 
     const residue = settles.at(-1) - settles[0]
+    const replayed = rig.core.metrics.framesReplayed
     print({ phase: 'summary', verb: 'watchers', units: count, channels: 3,
+      prefixFramesRequested: PREFIX_FRAMES, framesReplayedLastTransfer: replayed,
+      replayShorterThanPrefix: replayed < PREFIX_FRAMES,
       firstSettleMB: mb(settles[0]), lastSettleMB: mb(settles.at(-1)), ratchetMB: mb(residue),
       verdict: verdictOf({ residue }) })
   })
