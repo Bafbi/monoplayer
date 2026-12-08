@@ -106,7 +106,10 @@ export const LOOPBACK_ASSERTION_IDS = Object.freeze([
   // O66, before O66 empties the lane's allowed-server list.
   // #710: O77 reads the count behind O66's refusal, so it runs on the lane O66 leaves
   // empty and after it.
-  'O63', 'O69', 'O64', 'O65', 'O73', 'O76', 'O66', 'O77'
+  // #1075: O78 builds its own picker lane, and the picker's machinery (the version, the
+  // committed baseline, the list writer) is what O55-O62 build, so it runs after them and
+  // after O77 leaves the empty list it does not read.
+  'O63', 'O69', 'O64', 'O65', 'O73', 'O76', 'O66', 'O77', 'O78'
 ])
 
 // #681: the highest number an assertion id has ever used. A new assertion takes the
@@ -116,7 +119,7 @@ export const LOOPBACK_ASSERTION_IDS = Object.freeze([
 // test/ladder/loopback-contract.test.js keeps the record of every id ever declared and
 // reads both rules against it; docs/testing-ladder.md says which edit each failure asks
 // for.
-export const LOOPBACK_ASSERTION_HIGH_WATER = 77
+export const LOOPBACK_ASSERTION_HIGH_WATER = 78
 
 // #623: the list is the run order, and this is the rule that holds the run to it. The
 // run asks once, with the ids it recorded in the order it recorded them, so the
@@ -362,6 +365,15 @@ export async function runLoopback (argv = process.argv.slice(2)) {
   // #710: a second client on #315's empty lane, whose join is the one O77 reads the count
   // from.
   let pickerBot26 = null
+  // #1075: the lane O78 builds, the fakes beside it, and the control directory the row
+  // writes. The lane is its own entry in `lanes`, so it owns its core, its legs and its
+  // two clients; the fakes, the proxy and the directory are the row's, and the teardown
+  // list closes those.
+  let takeoverControlDir = null
+  let takeoverBodyFake = null
+  let takeoverMovedFake = null
+  let takeoverMovedProxy = null
+  let takeoverNextFake = null
   // #602: the leg and the client O72 builds. They are this check's own because its
   // body configuration is, and createLoopbackLane takes a rig, whose front leg reads
   // the core's cache.
@@ -394,7 +406,9 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     attachRecord: null,
     controlDocument: null,
     bodyCaches: null,
-    channels: null
+    channels: null,
+    // #1075: the claim that takes a lane a followed transfer left.
+    claimAfterTransfer: null
   }
 
   const log = (event, fields = {}) => {
@@ -6162,6 +6176,243 @@ export async function runLoopback (argv = process.argv.slice(2)) {
       evidence.emptyCount
     )
 
+    // --- O78: a claim for another server takes the lane a followed transfer left (#1075) ---
+    // The mechanism, in three steps. A client claims a body through the picker. The body's
+    // fake sends a transfer, and nothing here re-points the leg or warms a body: the core
+    // decides the follow, and the leg's next dial is the reconnect this lane wires the way
+    // start-live does. A second client then claims another server, and the row reads what
+    // the core wrote.
+    //
+    // `test/service/claim-landing.test.js` asserts the same takeover and reaches the state
+    // by hand, with `setTarget` then `warmABody`. That is what #1076 changes about it.
+    // What this row adds is the state the mechanism builds, over real legs and a real
+    // front.
+    //
+    // A claim needs the picker, and a picker lane keeps a body only while a claim holds it
+    // (#261). So this row cannot borrow the picker lane, whose list is the empty one O66
+    // and O77 leave, or the main rig's two backends, which has no picker and therefore no
+    // claim board. It builds its own lane and runs at the end, because the picker's
+    // machinery is what O55-O62 build. The reasoning is docs/testing-ladder.md's to carry.
+    // A 26.2 body, like O58's: prismarine-chunk has no 26.2 implementation, so the batch
+    // carries its start and finish and no terrain. No pose is asserted here, so none is
+    // stated.
+    takeoverBodyFake = await createFakeBackend({ port: 0, version: pickerVersion, chunks: 'empty', logStream: null })
+    takeoverMovedFake = await createFakeBackend({ port: 0, version: pickerVersion, chunks: 'empty', logStream: null })
+    takeoverNextFake = await createFakeBackend({ port: 0, version: pickerVersion, chunks: 'empty', logStream: null })
+    // The moved-to server is reached through the proxy O22 uses: the follow dial asks for
+    // handshake intent 3, which the fake server cannot read, and the proxy records the
+    // intent on the wire and rewrites it for the target.
+    takeoverMovedProxy = await createHandshakeProxy({ targetPort: takeoverMovedFake.port, log })
+    const takeoverBodyName = '127.0.0.1:' + takeoverBodyFake.port
+    const takeoverNextName = '127.0.0.1:' + takeoverNextFake.port
+    const takeoverBodySlug = pickSlug(takeoverBodyName)
+    const takeoverNextSlug = pickSlug(takeoverNextName)
+    // The lane's own body: a port nothing listens on, so a claim is the first dial.
+    const nothingListens = { host: '127.0.0.1', port: 1 }
+    // Two rows on a lane of this row's own, written through the same writer O61's edits
+    // use: the body the first claim lands, and the server the second claim names.
+    takeoverControlDir = fs.mkdtempSync(path.join(os.tmpdir(), 'monoplayer-takeover-'))
+    const takeoverListFile = path.join(takeoverControlDir, 'allowed-servers.json')
+    writeAllowedServers(takeoverListFile, [takeoverBodyName, takeoverNextName])
+    const takeoverControl = createControlDocument({ allowedServersFile: takeoverListFile, log })
+    const takeoverWhitelist = [offlineUuid('Claimant'), offlineUuid('NextClaimant')]
+    // A lane, not a bare rig: it owns the clients this row drives and the timers they
+    // leave, and its close is a record (loopback-lane.js, #594).
+    const takeover = await createLoopbackLane({
+      name: 'takeoverCore',
+      log,
+      logs,
+      fake: null,
+      config: loadConfig({
+        version: pickerVersion,
+        // The one switch that lets a login with no backend through, and the reason this
+        // lane can be claimed at all.
+        picker: true,
+        attachWhitelist: takeoverWhitelist,
+        front: { host: '127.0.0.1', port: 0 },
+        // The lane's own body is a port nothing listens on: a picker lane dials nothing
+        // before a claim does (#258), and the dials this row counts are the two claims'.
+        backend: { ...nothingListens },
+        puppet: { username: 'GlowSquidye', uuid: puppetUuid },
+        transfer: { keepConnection: false }
+      }),
+      whitelist: takeoverWhitelist,
+      backend: { port: nothingListens.port },
+      // It never dials and never warms at start, for the same reason O55's lane does not.
+      order: ['listen'],
+      // A picker lane, so a claim is a click. The lane wires the reader into the front.
+      picker: createPickerServerReader({ control: takeoverControl, log }),
+      front: { configurationBaseline: pickerBaseline },
+      // start-live's handler, in the shape the loopback already gives the main rig: the
+      // core decides a body moved, and this is the dial it is handed. A transfer target
+      // asks for the transfer handshake and keeps the cookies. Nothing else reaches here:
+      // the moved body is the only fault this rig has.
+      reconnect: async ({ rig, target } = {}) => {
+        rig.core.session.backendConnecting({ initial: false })
+        try {
+          rig.backend.setTarget(target ?? nothingListens, {
+            keepCookies: target !== undefined && target !== null,
+            transfer: target !== undefined && target !== null
+          })
+          await rig.backend.connect()
+        } catch (error) {
+          log('takeoverReconnectFailed', { error: String(error?.message ?? error).slice(0, 300) })
+          rig.core.session.fail()
+        }
+      }
+    })
+    lanes.push(takeover)
+    const takeoverFront = takeover.front
+    const takeoverBackend = takeover.backend
+    const takeoverCore = takeover.core
+
+    // The claim that starts it: a player picks the body's row and claims it.
+    const takeoverBot = takeover.bot({ username: 'Claimant', version: pickerVersion })
+    await takeoverBot.waitFor(() => takeoverBot.received.dialogs.length === 1, 'the picker at the client that claims the body', 15_000)
+    const takeoverPick = chooseDialogAction(takeoverBot.received.dialogs[0], takeoverBodyName)
+    if (takeoverPick !== null) takeoverBot.answerDialog(takeoverPick.id, null, 'configuration')
+    await takeoverBot.waitFor(() => takeoverBot.received.dialogs.length === 2, "the claimed body's own dialog", 15_000)
+    const takeoverClaim = chooseDialogAction(takeoverBot.received.dialogs[1], 'claim')
+    if (takeoverClaim !== null) takeoverBot.answerDialog(takeoverClaim.id, null, 'configuration')
+    await takeoverBot.waitFor(() => takeoverBot.received.login !== null, 'the play login of the body the claim landed', 40_000)
+    await waitFor(
+      () => takeoverCore.attached === true && takeoverCore.claimedBody === takeoverBodySlug,
+      'the claim to land its driver in the body',
+      15_000
+    )
+    // The claim the board holds, which is also what buys the body its retry when the
+    // transfer ends the session (#261). Without it the follow arms no dial at all, and
+    // this row would be about a lane that never moved.
+    const claimHeldBeforeTransfer = takeoverFront.claimOn(takeoverBodySlug) !== null
+
+    // The follow, performed by the core: a frame to the body's fake, and the core's own
+    // decision is what moves the leg.
+    takeoverBodyFake.sendTransfer('127.0.0.1', takeoverMovedProxy.port)
+    await waitFor(() => takeoverCore.metrics.transfersFollowed === 1, 'the core to decide the follow', 20_000)
+    await waitFor(() => takeoverMovedFake.received.logins === 1, "the puppet login on the body's new server", 40_000)
+    await waitFor(
+      () => takeoverCore.session.warmReady === true && takeoverCore.session.state === 'warm',
+      'the moved body warm',
+      30_000
+    )
+    await takeoverBot.waitFor(() => takeoverBot.received.ended !== null, 'the driver the transfer detached', 20_000)
+    // Nobody is standing in the body, so the claim the move left has nothing under it: the
+    // board stops reading the body as claimed, and the body the lane is on is a body no
+    // claim holds. That is the state #1063 is about.
+    await waitFor(() => takeoverFront.claimOn(takeoverBodySlug) === null, 'the claim the move released', 15_000)
+    // The leg is on the moved server at this moment, which is what the takeover ends: a
+    // claim that took over a leg still pointed at the body's old server would be a
+    // different fact.
+    const movedTargetBefore = takeoverBackend.target
+    const givenUpBefore = takeoverCore.claimedBody
+    const dialsBefore = takeoverCore.metrics.claimDials
+
+    // The claim that takes it: another client picks another row and claims that server.
+    const takeoverBot2 = takeover.bot({ username: 'NextClaimant', version: pickerVersion })
+    await takeoverBot2.waitFor(() => takeoverBot2.received.dialogs.length === 1, 'the picker at the client that claims another server', 15_000)
+    const takeoverNextPick = chooseDialogAction(takeoverBot2.received.dialogs[0], takeoverNextName)
+    if (takeoverNextPick !== null) takeoverBot2.answerDialog(takeoverNextPick.id, null, 'configuration')
+    await takeoverBot2.waitFor(
+      () => takeoverBot2.received.dialogs.length === 2,
+      'the dialog of the server the second claim names',
+      15_000
+    )
+    const takeoverNextClaim = chooseDialogAction(takeoverBot2.received.dialogs[1], 'claim')
+    if (takeoverNextClaim !== null) takeoverBot2.answerDialog(takeoverNextClaim.id, null, 'configuration')
+    // A claim answers one of two ways, and the row reads the answer as the records the
+    // core wrote: it took the lane, or it refused. Bounded, so a lane that answers neither
+    // is a failing check rather than a wait that runs out, and the refusal's own word rides
+    // the evidence instead of a client's timeline (#1075).
+    await settleUntil(
+      () => takeover.events().some(record =>
+        record.event === 'claimTakeover' || record.event === 'claimDialRefused'),
+      20_000
+    )
+
+    // The records the core wrote, read the way a diagnosis reads them: the body it gave
+    // up, the dial it made, and no refusal on the way.
+    const takeoverRecords = takeover.events().filter(record => record.event === 'claimTakeover')
+    // The dials this lane made, and the one this claim made: the first claim's dial is a
+    // record of its own, and reading the list as one would have this row assert a count
+    // that belongs to the lane's history rather than to the claim under test.
+    const takeoverDials = takeover.events().filter(record => record.event === 'claimDial')
+    const nextDials = takeoverDials.filter(record => record.body === takeoverNextSlug)
+    const takeoverRefusals = takeover.events().filter(record => record.event === 'claimDialRefused')
+    // The client is only waited for once the lane says it landed. A refusal ends the
+    // dialogue with the list, and a row that waited for a login the refusal never promised
+    // would time out before it could name the sentence.
+    if (takeoverRecords.length === 1) {
+      await takeoverBot2.waitFor(
+        () => takeoverBot2.received.login !== null,
+        'the play login of the server the second claim named',
+        40_000
+      )
+    }
+    evidence.claimAfterTransfer = {
+      body: takeoverBodyName,
+      next: takeoverNextName,
+      // The address the leg dials, which is the proxy's, and the fake behind it.
+      moved: addressName('127.0.0.1', takeoverMovedProxy.port),
+      movedFake: addressName('127.0.0.1', takeoverMovedFake.port),
+      followed: takeoverCore.metrics.transfersFollowed,
+      transferIntents: takeoverMovedProxy.nextStates,
+      driver: {
+        login: takeoverBot.received.login === null ? null : takeoverBot.received.login.entityId,
+        ended: takeoverBot.received.ended === null ? null : String(takeoverBot.received.ended).slice(0, 120)
+      },
+      claimHeldBeforeTransfer,
+      movedTargetBefore,
+      givenUpBefore,
+      takeover: takeoverRecords.map(record => ({ body: record.body, givenUp: record.givenUp, state: record.state })),
+      dialRecords: takeoverDials.map(record => ({ body: record.body, host: record.host, port: record.port })),
+      refusals: takeoverRefusals.map(record => ({ body: record.body, reason: record.reason, error: record.error ?? null })),
+      target: takeoverBackend.target,
+      logins: { body: takeoverBodyFake.received.logins, moved: takeoverMovedFake.received.logins, next: takeoverNextFake.received.logins },
+      claimed: takeoverCore.claimedBody,
+      state: takeoverCore.session.state,
+      dials: { before: dialsBefore, after: takeoverCore.metrics.claimDials },
+      records: takeoverDials.length,
+      claims: takeoverFront.claims,
+      nextClaimant: {
+        login: takeoverBot2.received.login === null ? null : takeoverBot2.received.login.entityId,
+        ended: takeoverBot2.received.ended === null ? null : String(takeoverBot2.received.ended).slice(0, 120)
+      }
+    }
+    check(
+      'O78',
+      'a claim for another server takes the lane a followed transfer left: the record names the body it gave up, and the dial reaches a leg that accepts it',
+      // The move was the core's, and it landed on the server the body was handed to.
+      claimHeldBeforeTransfer === true &&
+        takeoverCore.metrics.transfersFollowed === 1 &&
+        takeoverMovedProxy.nextStates.includes(3) &&
+        takeoverMovedFake.received.logins === 1 &&
+        takeoverBot.received.ended !== null &&
+        // The leg was on the server the body moved to, and the lane still names the body it
+        // serves: the state the claim has to take over, not one the row planted.
+        movedTargetBefore.host === '127.0.0.1' &&
+        movedTargetBefore.port === takeoverMovedProxy.port &&
+        givenUpBefore === takeoverBodySlug &&
+        // The claim takes it, and the record names both bodies: the one it asked for, and
+        // the one the transfer moved.
+        takeoverRecords.length === 1 &&
+        takeoverRecords[0].body === takeoverNextSlug &&
+        takeoverRecords[0].givenUp === takeoverBodySlug &&
+        takeoverRefusals.length === 0 &&
+        // The dial the claim made, and the leg that accepted it: a connected leg refuses a
+        // target, so a retarget that landed is a body that ended before it.
+        nextDials.length === 1 &&
+        nextDials[0].host === '127.0.0.1' &&
+        nextDials[0].port === takeoverNextFake.port &&
+        takeoverBackend.target.host === '127.0.0.1' &&
+        takeoverBackend.target.port === takeoverNextFake.port &&
+        takeoverCore.metrics.claimDials === dialsBefore + 1 &&
+        takeoverNextFake.received.logins === 1 &&
+        takeoverCore.claimedBody === takeoverNextSlug &&
+        takeoverBot2.received.login !== null &&
+        takeoverBot2.received.ended === null,
+      evidence.claimAfterTransfer
+    )
+
   } catch (error) {
     runError = error
     exitCode = phase === 'setup' ? 2 : 1
@@ -6204,6 +6455,10 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     try { fake?.close?.() } catch { /* best effort */ }
     try { seamlessBase?.close?.() } catch { /* best effort */ }
     try { handshakeProxy?.close?.() } catch { /* best effort */ }
+    try { await takeoverBodyFake?.close?.() } catch { /* best effort */ }
+    try { await takeoverMovedFake?.close?.() } catch { /* best effort */ }
+    try { await takeoverNextFake?.close?.() } catch { /* best effort */ }
+    try { takeoverMovedProxy?.close?.() } catch { /* best effort */ }
     try { fake2?.close?.() } catch { /* best effort */ }
     try { fakeCold?.close?.() } catch { /* best effort */ }
     try { coldProxy?.close?.() } catch { /* best effort */ }
@@ -6220,6 +6475,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
       // leaves nothing behind; a failing one keeps them for the report.
       try { if (controlDir) fs.rmSync(controlDir, { recursive: true, force: true }) } catch { /* best effort */ }
       try { if (pickerControlDir) fs.rmSync(pickerControlDir, { recursive: true, force: true }) } catch { /* best effort */ }
+      try { if (takeoverControlDir) fs.rmSync(takeoverControlDir, { recursive: true, force: true }) } catch { /* best effort */ }
       try { if (laneJournalDir) fs.rmSync(laneJournalDir, { recursive: true, force: true }) } catch { /* best effort */ }
     }
 

@@ -1441,6 +1441,33 @@ first dial and its target warms in five seconds.
   and the lane with no rows, each driven at a real front leg with the record and the count read off
   one run.
 
+- `O78` a claim for another server takes the lane a followed transfer left: the record names the
+  body it gave up, and the dial reaches a leg that accepts it (#1075).
+
+  The run could follow a transfer (O21-O24) and could claim a body (O58-O68), and it had never done
+  both in one run. That pair is the one the offline ladder could have caught: #1063 was reported on
+  the live lane twice, and both times the lane had moved with a transfer before the claim that named
+  another server landed nothing. `test/service/claim-landing.test.js` asserts the same
+  takeover and reaches the state by hand, with `setTarget` then `warmABody`, so it asserts a
+  state the case builds. That case stays and #1076 is the row that changes it. What this row adds
+  is the same state built by the mechanism, over real legs and a real front.
+
+  A real front leg records a claim only where a client clicks one, so this row is a picker lane of
+  its own: one body and its own allowed-server list. A client picks the body's row, clicks `Claim`,
+  and the claim lands it in the body. The body's server then sends a transfer, and the row does
+  nothing else: the core decides the follow, and the rig is wired the way `start-live` is, so the
+  dial comes back through the reconnect the core asked for. The moved body is warm, its driver is
+  detached, and the claim the move left is released, so the lane is on a body no claim holds. A
+  second client picks the other row, clicks `Claim`, and the row asserts what that claim did: one
+  `claimTakeover` record naming the body the claim asked for and the body the transfer moved, no
+  refusal, one `claimDial` at the address the row names, and a leg that took the retarget. The
+  retarget is the proof that the body ended first: a connected leg refuses one
+  (`src/legs/live-backend.js`).
+
+  What it cannot prove: the real server's transfer handshake. Both bodies are fakes, so this is the
+  fake's transfer and the live lane still owns the real one. The state machine is the same one, and
+  it is the state machine that failed.
+
 ## The client parity rung
 
 `mise run parity:run` answers one question: what does a client that joined a
