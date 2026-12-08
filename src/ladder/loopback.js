@@ -32,7 +32,7 @@ import { replayFrames } from '../core/join-synth.js'
 import { createOfflineFrontLeg } from '../legs/live-front.js'
 import { createRig } from './rig.js'
 import { createLoopbackLane, droppedReconnect } from './loopback-lane.js'
-import { recordAttachCut } from './online.js'
+import { recordAttachCut } from '../core/attach-cut.js'
 import { offlineUuid } from '../legs/offline-identity.js'
 import { sameUuid } from '../custody/util.js'
 import { createWireChecker } from '../core/wire-check.js'
@@ -540,8 +540,8 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     // #954: the cut belongs to the first attach. O27 and O28 compare the frames a
     // client decoded against the replay that produced them, and this rig reattaches
     // later, so the second replay is different frames. recordAttachCut is the rule's
-    // one home, and it is the online rung's too (#934); test/ladder/loopback-cut.test.js
-    // holds this file to it.
+    // one home, in src/core/attach-cut.js, where N13 reads it too (#934), and a rung
+    // owns neither (#994); test/ladder/loopback-cut.test.js holds this file to it.
     const attachCutOf = recordAttachCut(main.core)
     fake = main.base
     front = main.front

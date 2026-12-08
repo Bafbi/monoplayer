@@ -5,8 +5,9 @@
 // rung kept every event in an array and read `attachCuts[0]`, and both reads run before
 // the main rig's second attach (src/ladder/loopback.js), so a reader that took the last
 // element would pass every case and every rung. The rule now lives in
-// `recordAttachCut` (#934, src/ladder/online.js), and the loopback rung reads through
-// it: one reader, two lanes.
+// `recordAttachCut` (#934), which #994 moved into src/core/attach-cut.js for this
+// reason: the loopback rung imported it from the online rung, and a rung brings its
+// own graph. Both lanes read it there, and neither owns it.
 //
 // Two cases, because they hold two things. The first drives two attaches on a lane's own
 // core and holds the second out of the cut. The second holds src/ladder/loopback.js to
@@ -26,7 +27,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { createLoopbackLane } from '../../src/ladder/loopback-lane.js'
-import { recordAttachCut } from '../../src/ladder/online.js'
+import { recordAttachCut } from '../../src/core/attach-cut.js'
 import { offlineUuid } from '../../src/legs/offline-identity.js'
 import { callSpans } from '../support/source-scan.js'
 
