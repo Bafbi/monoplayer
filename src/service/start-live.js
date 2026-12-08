@@ -74,6 +74,7 @@
 //      or a bounded grace window
 //   5. front leg listen, readiness log (no secrets), process stays alive
 import fs from 'node:fs'
+import v8 from 'node:v8'
 
 import { addressSentence, createMonoplayer, hostRefusal, loadConfig, portRefusal } from './monoplayer.js'
 import { createControlDocument, dialIntent, revertAfterRestore } from './control.js'
@@ -236,6 +237,45 @@ export function unidentifiedSkinWarning ({ skin, puppet } = {}) {
     'and the human keeps a default skin. Prefer selecting the account with ' +
     'MONOPLAYER_PUPPET_ACCOUNT, which resolves the UUID. On the raw cacheDir override there is ' +
     'no account to check against, and MONOPLAYER_PUPPET_UUID is taken as given.'
+}
+
+// #1119: the process's own memory, read at each heartbeat.
+//
+// The lane OOM-killed itself during a transfer at 505-517 MB, 94 s after start, and
+// nothing in this tree measured memory: the heartbeat carried 39 counters and no heap.
+// The death left a stack trace and no curve, so this reading exists to turn the next
+// death into a graph.
+//
+// `heapSizeLimit` answers the question the death raised. V8 sizes its old space from
+// the cgroup when no flag names one, so a lane that dies at 505 MB under a 1 GiB
+// container limit died at about half of what it was allowed, and the cap was not the
+// container's. At the next death this number says which of the two it was. No
+// reconstruction from the manifests can say that, because the answer lives in the
+// process and not in the deployment.
+//
+// Every field is a byte count at one instant. `heapUsed` and `external` are what this
+// thread is using. `rss` is the whole resident set: it holds those two and the code
+// segment, the stack, and every buffer freed but not yet returned. So a gap between
+// `rss` and the rest asks about a buffer this process did not return, and a rise in
+// `heapUsed` beside a flat `rss` asks about the V8 heap.
+//
+// Five numbers, because five are what the ticket names and what a question reads. A
+// sixth that nothing asks about is a number an operator has to explain.
+//
+// `docs/telemetry.md`, under "The heartbeat record", defines every field below. That
+// page is their home: a list repeated here would drift from it.
+export function sampleMemory ({
+  memory = process.memoryUsage,
+  heapStatistics = v8.getHeapStatistics
+} = {}) {
+  const used = memory()
+  return {
+    heapUsed: used.heapUsed,
+    heapTotal: used.heapTotal,
+    rss: used.rss,
+    external: used.external,
+    heapSizeLimit: heapStatistics().heap_size_limit
+  }
 }
 
 // #415: the per-body and per-channel groups the heartbeat carries.
@@ -1653,6 +1693,11 @@ async function runForever ({
     const groups = sampleHeartbeatGroups({ core, front })
     emitGauges(groups.bodies)
     log('heartbeat', {
+      // #1119: what this process holds now, so the next death of a lane is a curve
+      // and not a stack trace. Sampled here, in the tick, so every reading in the
+      // record is one instant: a sample taken at startup and repeated would answer
+      // for a process that no longer exists.
+      memory: sampleMemory(),
       attached: core.attached,
       backendLogins: core.session.backendLogins,
       warm: stats.warm,

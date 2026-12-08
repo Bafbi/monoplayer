@@ -1,6 +1,6 @@
 # One entry per run: the date, the command, what it proved, and the ticket
 
-> **Record, not documentation.** Taken 2026-11-05 to 2026-11-10 by the commands
+> **Record, not documentation.** Taken 2026-11-05 to 2026-12-08 by the commands
 > named on each entry. This page is the index of the runs this repo kept. It
 > carries the four things history is ever asked for: the date, the command, what
 > it proved, and the ticket or ladder row it answers. Every number those commands
@@ -145,3 +145,22 @@ make it redundant.
   too. With no injection the human's own body rendered a vanilla default skin
   rather than their account's.
 - **Ticket:** [#1068](https://github.com/Bafbi/monoplayer/issues/1068).
+
+## 2026-12-08 — the lane's memory across a transfer
+
+- **Command:** `mise run heap -- <verb> <count>`, where the verbs are `transfer`,
+  `watchers`, `channels`, `replay`, `pack` and `wirecheck`, from the commit that
+  added the task (#1119). `transfer` and `watchers` are the pair the ticket asked
+  for, one client against three.
+- **Proved:** on the fake rig, the heap across a transfer returns to its baseline instead
+  of ratcheting, with one client and with three channels, so neither the per-transfer leak
+  nor the per-channel copy is a shape these paths have. A replayed frame carries the
+  cache's buffer, so a channel cannot hold a copy of the terrain. **This does not explain
+  the 505-517 MB death**: the rig never holds 505 MB, and two candidate shapes were tested
+  and excluded rather than the cause found. What the run did find is a holder with no
+  bound: a resource pack is kept verbatim, one entry per uuid, and only a `clear()` frees
+  it, which a followed transfer skips (#1095, #1123). That reading is in `external` and not
+  in `heapUsed`, which is why a heap curve alone would have missed it.
+- **Ticket:** [#1119](https://github.com/Bafbi/monoplayer/issues/1119), and
+  [#1121](https://github.com/Bafbi/monoplayer/issues/1121) for the front leg's connection
+  registry, which the same measurement found.
