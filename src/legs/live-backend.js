@@ -43,6 +43,8 @@
 //
 // Token values never leave this module: no logging of token fields, the cache
 // objects, or session secrets. Errors are logged name-only.
+import net from 'node:net'
+
 import mc from 'minecraft-protocol'
 
 import { bumpBounded } from '../core/bounded-counter.js'
@@ -51,6 +53,7 @@ import { stampIdentity } from '../core/channels.js'
 import { pickSlug } from '../core/picker.js'
 import { createTokenCustody } from '../custody/cache.js'
 import { isLoopbackHost } from './offline-identity.js'
+import { resolveDialAddress, SRV_REFUSAL, srvRefusalFor, SRV_UNRESOLVED } from './srv.js'
 import { createCallInHandlers, sealCallIns } from './call-in-handler.js'
 
 // Frames consumed by the library keep-alive plugin, never delivered to the
@@ -376,6 +379,22 @@ export function withTransferIntent (originalWrite, transfer = true) {
   }
 }
 
+// #1016: the refusal a dial hands its caller. `srvRecord` is the SRV record to fix, so a
+// player who reads "that server did not answer" is answered by a claimDialFailed line that
+// names where the dial stopped. The parts ride on the error, because a caller logs fields.
+function refuseDial ({ dialled, log, refusal }) {
+  const srvRecord = typeof refusal?.record === 'string' ? refusal.record : null
+  const reason = typeof refusal?.reason === 'string' ? refusal.reason : SRV_REFUSAL.LOOKUP_FAILED
+  const detail = refusal?.detail === undefined ? null : refusal.detail
+  log('backendDialRefused', { host: dialled.host, port: dialled.port, reason, srvRecord, detail })
+  const error = new Error('backend dial refused for ' + dialled.host + ':' + dialled.port + ': ' +
+    (srvRecord === null ? reason : srvRecord + ' ' + reason) + (detail ? ' (' + detail + ')' : ''))
+  error.code = SRV_UNRESOLVED
+  error.srvReason = reason
+  error.srvRecord = srvRecord
+  return error
+}
+
 function textReason (reason) {
   if (typeof reason === 'string') return reason.slice(0, 300)
   try { return JSON.stringify(reason).slice(0, 300) } catch { return null }
@@ -401,7 +420,12 @@ function createBackendLeg ({
   prepareConnection,
   releaseTokens,
   connectLogFields,
-  validateTarget = () => true
+  validateTarget = () => true,
+  // #1016: what a dial asks about its address. Both constructors default it to the resolver
+  // in src/legs/srv.js; a test or a rung hands in a fixture, and `null` dials the address as
+  // it was written. Only `connect()` asks it, so the leg's `target` — the body a claim keeps
+  // — is never rewritten by an answer (src/service/monoplayer.js bodyKeyFor).
+  resolveAddress
 }) {
   // #824: each of the three call-ins below holds one handler, and a second registration is
   // refused rather than replacing the first in silence. src/legs/call-in-handler.js says why.
@@ -412,6 +436,9 @@ function createBackendLeg ({
   let errorHandler = null
   let client = null
   let ended = false
+  // #1016: the dial that is asking where its address is. It has opened no socket yet, so a
+  // second connect() during the ask is that same dial rather than a second one.
+  let dialling = null
   let forwarder = null
   let closePromise = null
   // Dialog answers this connection made, against DIALOG_ATTEMPT_LIMIT. Per
@@ -432,6 +459,7 @@ function createBackendLeg ({
     // A live client that has not ended is already connected. An ended client
     // is cleared by its end handler, so a reconnect creates a fresh one.
     if (client && !ended) return Promise.resolve()
+    if (dialling !== null) return dialling
 
     // May throw synchronously (the live writer-lock refusal keeps that shape).
     // A reconnect re-acquires the custody lock the ended connection released.
@@ -448,6 +476,72 @@ function createBackendLeg ({
     // connection's (#662): a close() after a reconnect must answer for the
     // socket that reconnect opened, not for the one it replaced.
     closePromise = null
+
+    // #1016: the address a dial uses is not always the address the body keeps. The row
+    // keeps the host the operator wrote, because that is the name a claim names and the
+    // cache it binds (#265, #260); the socket dials what src/legs/srv.js answers for it.
+    // That module's header is the rule, and this is the one place a lane asks it.
+    //
+    // A refusal stops the dial before a socket exists, and `refuseDial` names the SRV
+    // record for the claim path, so a failed lookup is never a connect that failed quietly.
+    const pending = typeof resolveAddress === 'function'
+      ? Promise.resolve().then(() => resolveAddress({ host: dialled.host, port: dialled.port }))
+      : Promise.resolve({ host: dialled.host, port: dialled.port, srv: null, refusal: null })
+    const opened = pending.then(
+      where => {
+        // An end that landed while the address was being asked is the leg stopping, not a
+        // dial to open: a socket opened after the stop is one nobody is left to end.
+        if (ended) {
+          releaseTokens()
+          throw new Error('backend dial abandoned: the leg ended before its address answered')
+        }
+        return dialSocket({ connection, log, dialled, where: where ?? null })
+      },
+      error => {
+        releaseTokens()
+        throw refuseDial({
+          dialled,
+          log,
+          refusal: srvRefusalFor(dialled.host, {
+            reason: SRV_REFUSAL.LOOKUP_FAILED,
+            detail: String(error?.message ?? error).slice(0, 200)
+          })
+        })
+      }
+    )
+    // #1016: a second connect() during the ask is this same dial, not a second socket. The
+    // share ends when the answer lands, because the dial that has an address opens its
+    // socket without yielding.
+    dialling = opened
+    const answered = () => { if (dialling === opened) dialling = null }
+    pending.then(answered, answered)
+    return opened
+  }
+
+  // The socket half of a dial: an address is decided, and this opens it. `where` is
+  // src/legs/srv.js's answer, so a host this module does not look up arrives unchanged.
+  function dialSocket ({ connection, log, dialled, where }) {
+    if (where?.refusal !== null && where?.refusal !== undefined) {
+      releaseTokens()
+      throw refuseDial({ dialled, log, refusal: where.refusal })
+    }
+    const address = {
+      host: typeof where?.host === 'string' && where.host !== '' ? where.host : dialled.host,
+      port: Number.isInteger(where?.port) ? where.port : dialled.port
+    }
+    if (address.host !== dialled.host || address.port !== dialled.port) {
+      // A record answered for this row. The record names both addresses, because the row
+      // is what a player clicked and the target is what the socket opened.
+      log('backendDialAddress', {
+        host: dialled.host,
+        port: dialled.port,
+        dialHost: address.host,
+        dialPort: address.port,
+        srvRecord: where?.srv?.record ?? null,
+        priority: where?.srv?.priority ?? null,
+        weight: where?.srv?.weight ?? null
+      })
+    }
 
     function onError ({ error } = {}) {
       const message = String(error?.message ?? error).slice(0, 200)
@@ -486,12 +580,17 @@ function createBackendLeg ({
 
       try {
         const options = {
-          host: target.host,
-          port: target.port,
+          host: address.host,
+          port: address.port,
           version,
           username: connection.username,
           auth: connection.auth,
-          keepAlive: true // the plugin answers keep-alives on this leg (both states)
+          keepAlive: true, // the plugin answers keep-alives on this leg (both states)
+          // #1016: this leg owns the socket, so the library's own `_minecraft._tcp`
+          // lookup (its `tcpDns` plugin) cannot run a second time, and its silent fall
+          // back to the literal host when the resolver errors cannot happen behind this
+          // leg's back. An address decided above is the one dialled.
+          connect: socket => socket.setSocket(net.connect({ host: address.host, port: address.port }))
         }
         if (connection.profilesFolder !== undefined) {
           options.profilesFolder = connection.profilesFolder // a function => Authflow uses it as its cache factory
@@ -790,6 +889,9 @@ export function createLiveBackendLeg (options = {}) {
     cacheDir = null,
     cacheAccount = null,
     dialogAction = null,
+    // #1016: the resolver this dial asks, defaulted where a lane's leg is built. A unit
+    // test hands in a fixture (test/legs/srv-dial.test.js), so no test reaches the network.
+    resolveAddress = resolveDialAddress,
     log = () => {}
   } = options
 
@@ -867,6 +969,7 @@ export function createLiveBackendLeg (options = {}) {
     onDialogAnswered: options.onDialogAnswered ?? null,
     prepareConnection: acquireTokens,
     releaseTokens,
+    resolveAddress,
     // Custody paths and identity labels only — no token material. cacheAccount
     // is a legacy selector, never an identity label.
     connectLogFields: (connection, currentTarget) => ({
@@ -903,6 +1006,9 @@ export function createOfflineBackendLeg (options = {}) {
     // live leg does, so the loopback can prove the fallback end to end.
     isHumanAttached = () => false,
     onDialogAnswered = null,
+    // #1016: the same seam as the live leg's. A rung dials a loopback address, which the
+    // resolver never looks up, so the offline rung reaches no network through it.
+    resolveAddress = resolveDialAddress,
     // #391: the loopback fence below is what keeps an offline body inside a
     // test rig. A deployed lane whose job is a test double dials a Paper in
     // another pod, so the composition root lifts the fence with this option and
@@ -960,6 +1066,7 @@ export function createOfflineBackendLeg (options = {}) {
     onDialogAnswered,
     prepareConnection: () => ({ username, auth: 'offline' }),
     releaseTokens: () => {},
+    resolveAddress,
     connectLogFields: (connection, currentTarget) => ({
       host: currentTarget.host,
       port: currentTarget.port,

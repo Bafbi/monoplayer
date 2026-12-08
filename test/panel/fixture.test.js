@@ -401,6 +401,9 @@ test('the allowed servers are read from the recording, and the two states are on
     // One ConfigMap, one version: the recording names it once, in the whitelist record.
     assert.equal(list.resourceVersion, '41221')
     assert.deepEqual(list.servers.map(server => server.host + ':' + server.port), ['paper.example.net:25565', 'sky.example.net:25566'])
+    // #1016: a recording does not ask the live DNS. The answer says it did not ask, rather
+    // than that the rows follow nothing, so a recording opens the same on every machine.
+    assert.equal(list.dials, null, 'a replayed document answers no dial')
 
     // The other puppet's live key is absent, so the lane offers the copy Git commits,
     // and the answer says which file it read.

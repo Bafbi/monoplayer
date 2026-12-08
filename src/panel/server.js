@@ -40,6 +40,10 @@ export function createPanelHandler ({
   registry,
   kubernetes = null,
   lookup = null,
+  // #1016: what the allowed-server answer asks about a row's address. Unset takes
+  // src/legs/srv.js's resolver; a test hands in a fixture, so no panel case reaches the
+  // network. It is the same seam `lookup` is for the whitelist's name resolution.
+  resolveAddress = undefined,
   // #248: a recorded document per puppet, or null to read the cluster. The
   // entrypoint sets it only in fixture mode, and only with no ServiceAccount token
   // mounted.
@@ -74,7 +78,16 @@ export function createPanelHandler ({
   // #232: the attach whitelist, the same way.
   const whitelist = createWhitelistRoute({ read, kubernetes, log, now, lookup })
   // #262: the allowed-server list, the third control key.
-  const allowed = createAllowedRoute({ read, kubernetes, log, now })
+  // #1016: a recorded document is a replay, and a replay that asked the live DNS would
+  // answer differently on every machine that opened it. So a recording answers no dial:
+  // `dials: null` says this answer did not ask, rather than that a row follows nothing.
+  const allowed = createAllowedRoute({
+    read,
+    kubernetes,
+    log,
+    now,
+    resolveAddress: recorded === null ? resolveAddress : null
+  })
   // #248: the live region's stream.
   const stream = createStreamRoute({ read, kubernetes, recorded, log, now, tickMs, heartbeatMs })
   // #248: the page's own files. The tailnet Service is the only thing answering

@@ -381,3 +381,32 @@ test('#631 a claim planted on the fake is the claim the board records', async ()
   copy.holder = 'someone-else'
   assert.equal(frontLeg.claimOn(body).holder, 'holder-7', 'a reader cannot write into the claim it read')
 })
+
+test('#1016 a claim whose dial the resolver refused names the record to fix', async () => {
+  const logLines = []
+  const { core, backendLeg } = makeCore({ config: { picker: true }, logLines })
+  // The real leg asks src/legs/srv.js at the socket and rejects with this code when the
+  // lookup failed (test/legs/srv-dial.test.js is the leg's own case). This double stands
+  // in for that rejection: what this file pins is what the claim reports about it.
+  backendLeg.connect = () => Promise.reject(Object.assign(
+    new Error('backend dial refused for funblocks.fr:25565: _minecraft._tcp.funblocks.fr srv_lookup_failed'),
+    { code: 'srv_unresolved', srvReason: 'srv_lookup_failed', srvRecord: '_minecraft._tcp.funblocks.fr' }
+  ))
+  const outcome = await core.connectClaimedBody({
+    body: pickSlug('funblocks.fr:25565'),
+    server: 'funblocks.fr:25565',
+    target: { host: 'funblocks.fr', port: 25565 }
+  })
+  assert.equal(outcome.connected, false)
+  assert.equal(outcome.reason, 'srv_unresolved',
+    'a refused lookup is named, not reported as a connect that failed for no stated cause')
+  const failed = logLines.find(line => line.event === 'claimDialFailed')
+  assert.ok(failed, 'the dial failure is recorded')
+  assert.equal(failed.reason, 'srv_unresolved')
+  assert.equal(failed.srvReason, 'srv_lookup_failed')
+  assert.equal(failed.srvRecord, '_minecraft._tcp.funblocks.fr', 'the record a player\'s report is answered by')
+  // #265: the record is not what the body is. The dial asked for the row the operator wrote,
+  // so the cache and the claim stay keyed by that address.
+  assert.deepEqual(backendLeg.dialledTargets().at(-1),
+    { host: 'funblocks.fr', port: 25565, keepCookies: false, transfer: false })
+})

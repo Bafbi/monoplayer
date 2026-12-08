@@ -34,6 +34,14 @@
 //   503  there is no cluster client, the cluster refused a read or the patch, so
 //        either the control ConfigMap or the seed it falls back to is unreachable
 //
+// #1016: an answer also says where a lane's dial will go, under `dials`, keyed by the
+// row's own address. The entry carries the address the socket will open, the SRV record
+// that answered, or the refusal that stops the dial; the rule is src/legs/srv.js's. It is a
+// read at each answer and never a field of the document, so a record that moves needs no
+// edit here. The panel answers from its own namespace, so a row whose host is a bare service
+// name answers for this namespace and not for the lane's. A read answers every row; a write
+// answers the row it wrote, so a removal does not wait on a lookup for the rows that stayed.
+//
 // Three rules decide the write, and each is a refusal rather than a repair:
 //
 //   - **a document that does not parse is never rewritten.** The live key and the
@@ -49,6 +57,10 @@
 // `routes/whitelist.js` patches a ConfigMap through and `routes/info.js` reads pods
 // through, so a test hands in a fake and the route cannot tell it from the cluster.
 import { addressName, pickTarget } from '../../core/picker.js'
+// #1016: the rule that reads a row's `_minecraft._tcp` record, so this answer states what
+// a lane's dial will use. The dial asks the same module (src/legs/live-backend.js), which
+// is why the panel's sentence cannot drift from the lane's.
+import { resolveDialAddress, SRV_REFUSAL, srvRefusalFor } from '../../legs/srv.js'
 import { ALLOWED_SERVERS_VERSION, addressKey, parseAllowedServers } from '../../service/control.js'
 // #890: the rules that judge a host and a port are the service's, so a value this route accepts is
 // one a lane can dial and the refusal is the sentence an operator reads at boot. That puts the
@@ -231,6 +243,10 @@ export function allowedText (document) {
 export function createAllowedRoute ({
   read,
   kubernetes = null,
+  // #1016: what a row's dial asks about its address. Injected the way the cluster client
+  // is, so a test answers from a fixture and no panel test reaches the network; `null`
+  // answers `dials: null`, which says this panel did not ask.
+  resolveAddress = resolveDialAddress,
   log = () => {},
   now = () => Date.now()
 } = {}) {
@@ -327,7 +343,7 @@ export function createAllowedRoute ({
       return send(res, 503, TEXT, 'the allowed-server list could not be read: ' + reason(error) + '\n')
     }
     if (current.failure) return unreadable(res, send, puppet, current.failure)
-    return send(res, 200, JSON_TYPE, JSON.stringify(summary(puppet, current), null, 2) + '\n')
+    return send(res, 200, JSON_TYPE, JSON.stringify(await summary(puppet, current), null, 2) + '\n')
   }
 
   async function add (req, res, { send }, puppet) {
@@ -421,7 +437,7 @@ export function createAllowedRoute ({
           JSON.stringify(puppet.name) + ', so nothing was removed\n')
       }
       if (change.changed === false) {
-        return answer(req, res, send, puppet, event, current, {
+        return await answer(req, res, send, puppet, event, current, {
           changed: false, target, attempt, action, record: change.record ?? null
         })
       }
@@ -436,7 +452,7 @@ export function createAllowedRoute ({
           text,
           resourceVersion: current.resourceVersion
         })
-        return answer(req, res, send, puppet, event, {
+        return await answer(req, res, send, puppet, event, {
           ...current,
           document,
           source: 'control',
@@ -487,7 +503,7 @@ export function createAllowedRoute ({
     return { changed: true, servers: [...servers, record], record }
   }
 
-  function summary (puppet, current) {
+  async function summary (puppet, current, rows = current.document.servers) {
     return {
       puppet: puppet.name,
       namespace: puppet.namespace,
@@ -498,13 +514,54 @@ export function createAllowedRoute ({
       resourceVersion: current.resourceVersion ?? null,
       count: current.document.servers.length,
       servers: current.document.servers,
-      document: current.document
+      document: current.document,
+      dials: await dialFacts(rows)
     }
   }
 
-  function answer (req, res, send, puppet, event, current, { changed, target, attempt, action, record }) {
+  // #1016: where a lane's dial goes for each row, keyed by the row's own address. The rule
+  // and its three answers are src/legs/srv.js's header; this only spells one for a page.
+  async function dialFacts (servers) {
+    if (typeof resolveAddress !== 'function') return null
+    const dials = {}
+    await Promise.all(servers.map(async server => {
+      const named = addressOf(server)
+      let answer
+      try {
+        answer = await resolveAddress({ host: server.host, port: server.port })
+      } catch (error) {
+        // A resolver that throws has failed, and its refusal names the SRV record the same
+        // way one that answers does.
+        answer = {
+          host: server.host,
+          port: server.port,
+          srv: null,
+          refusal: srvRefusalFor(server.host, { reason: SRV_REFUSAL.LOOKUP_FAILED, detail: reason(error) })
+        }
+      }
+      const host = typeof answer?.host === 'string' && answer.host !== '' ? answer.host : server.host
+      const port = Number.isInteger(answer?.port) ? answer.port : server.port
+      dials[named] = {
+        // The row a player clicks, and the address a socket opens. Two facts: a record that
+        // changes moves the second and never the first. `name` is the second one spelled by
+        // the one rule, so a page prints it without joining a host and a port itself (#890).
+        server: named,
+        name: addressName(host, port),
+        host,
+        port,
+        srv: answer?.srv ?? null,
+        refusal: answer?.refusal ?? null
+      }
+    }))
+    return dials
+  }
+
+  async function answer (req, res, send, puppet, event, current, { changed, target, attempt, action, record }) {
+    // The row this answer is about, when the list still holds it: a removal's row is gone.
+    const written = current.document.servers.filter(server =>
+      addressKey(server.host, server.port) === addressKey(target.host, target.port))
     const body = {
-      ...summary(puppet, current),
+      ...await summary(puppet, current, written),
       changed,
       server: addressOf(target),
       // A removal answers with the entry it dropped, so a caller can put it back.

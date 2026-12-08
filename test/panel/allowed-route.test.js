@@ -106,14 +106,16 @@ function cluster ({
   }
 }
 
-async function panel ({ cluster: made = cluster(), puppets = [puppet()], kubernetes, log } = {}) {
+async function panel ({ cluster: made = cluster(), puppets = [puppet()], kubernetes, log, srv = {} } = {}) {
   const lines = []
   const record = log ?? ((event, fields) => lines.push({ event, ...fields }))
   const client = kubernetes === undefined ? made.client : kubernetes
+  const resolution = fixtureResolver(srv)
   const server = http.createServer(createPanelHandler({
     registry: () => ({ version: 1, puppets }),
     kubernetes: client,
     log: record,
+    resolveAddress: resolution.resolveAddress,
     now: () => NOW
   }))
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -122,6 +124,7 @@ async function panel ({ cluster: made = cluster(), puppets = [puppet()], kuberne
     url: 'http://127.0.0.1:' + port,
     state: made.state,
     lines: () => lines,
+    asked: () => resolution.asked,
     // The lane's own reader, over the text the patch left behind. No temporary file:
     // the document is a string already, and `readFile` is the seam
     // `createControlDocument` takes.
@@ -139,6 +142,21 @@ async function panel ({ cluster: made = cluster(), puppets = [puppet()], kuberne
       }
     }).allowedServers(),
     close: () => new Promise(resolve => server.close(resolve))
+  }
+}
+
+// #1016: the resolver is a fixture, so no case here reaches DNS. A host the map does not
+// name answers with no record, which is how every example host in this file is reached;
+// a host it names answers with the record or the refusal that case is about.
+function fixtureResolver (answers = {}) {
+  const asked = []
+  return {
+    asked,
+    resolveAddress: async ({ host, port }) => {
+      asked.push({ host, port })
+      const answer = answers[host]
+      return answer === undefined ? { host, port, srv: null, refusal: null } : answer
+    }
   }
 }
 
@@ -731,5 +749,102 @@ test('#890 a document that names no host, or a port that is not one, is refused 
     } finally {
       await rig.close()
     }
+  }
+})
+
+
+// #1016: what a row's dial will use.
+
+const FUNBLOCKS = { host: 'funblocks.fr', port: 25565 }
+const FUNBLOCKS_SRV = {
+  host: FUNBLOCKS.host,
+  port: FUNBLOCKS.port,
+  srv: null,
+  refusal: null
+}
+
+test('#1016 the answer says where a row will dial, and the document keeps the operator host', async () => {
+  const served = {
+    ...FUNBLOCKS_SRV,
+    host: 'play.funblocks.fr',
+    srv: {
+      record: '_minecraft._tcp.funblocks.fr',
+      target: 'play.funblocks.fr',
+      port: 25565,
+      priority: 0,
+      weight: 5
+    }
+  }
+  const rig = await panel({ cluster: cluster({ live: text(document([FUNBLOCKS])) }), srv: { 'funblocks.fr': served } })
+  try {
+    const body = await (await fetch(rig.url + '/api/puppets/glowsquidye/allowed-servers')).json()
+    const dial = body.dials['funblocks.fr:25565']
+    assert.deepEqual(dial, {
+      server: 'funblocks.fr:25565',
+      name: 'play.funblocks.fr:25565',
+      host: 'play.funblocks.fr',
+      port: 25565,
+      srv: served.srv,
+      refusal: null
+    }, 'the row names the operator host, the dial names the record')
+    // #265: what the document keeps is what the operator wrote, whatever the record says.
+    assert.deepEqual(body.servers, [{ host: 'funblocks.fr', port: 25565 }])
+    assert.deepEqual(body.document.servers, [{ host: 'funblocks.fr', port: 25565 }])
+    assert.equal(rig.state.patches.length, 0, 'a read writes nothing, so a moved record needs no edit')
+    assert.deepEqual(rig.asked(), [{ host: 'funblocks.fr', port: 25565 }],
+      'the panel asked about the row, and about nothing else')
+  } finally {
+    await rig.close()
+  }
+})
+
+test('#1016 a row whose lookup failed says which record stops it, and still names the row', async () => {
+  const refused = {
+    ...FUNBLOCKS_SRV,
+    refusal: { reason: 'srv_lookup_failed', record: '_minecraft._tcp.funblocks.fr', detail: 'ESERVFAIL' }
+  }
+  const rig = await panel({ cluster: cluster({ live: text(document([FUNBLOCKS])) }), srv: { 'funblocks.fr': refused } })
+  try {
+    const body = await (await fetch(rig.url + '/api/puppets/glowsquidye/allowed-servers')).json()
+    assert.deepEqual(body.dials['funblocks.fr:25565'], {
+      server: 'funblocks.fr:25565',
+      name: 'funblocks.fr:25565',
+      host: 'funblocks.fr',
+      port: 25565,
+      srv: null,
+      refusal: refused.refusal
+    })
+    assert.deepEqual(rig.state.patches, [], 'a refusal says nothing about the document')
+  } finally {
+    await rig.close()
+  }
+})
+
+test('#1016 a row with no record is dialled where the operator put it', async () => {
+  const rig = await panel()
+  try {
+    const body = await (await fetch(rig.url + '/api/puppets/glowsquidye/allowed-servers')).json()
+    assert.deepEqual(body.dials['paper.example.net:25565'], {
+      server: 'paper.example.net:25565',
+      name: 'paper.example.net:25565',
+      host: 'paper.example.net',
+      port: 25565,
+      srv: null,
+      refusal: null
+    })
+  } finally {
+    await rig.close()
+  }
+})
+
+test('#1016 the add answer carries the dial the new row will use', async () => {
+  const rig = await panel({ srv: { 'funblocks.fr': { ...FUNBLOCKS_SRV, host: 'play.funblocks.fr' } } })
+  try {
+    const body = await (await post(rig.url + '/api/puppets/glowsquidye/allowed-servers', FUNBLOCKS)).json()
+    assert.equal(body.changed, true)
+    assert.equal(body.dials['funblocks.fr:25565'].host, 'play.funblocks.fr',
+      'the write answer says where the row it just added will dial')
+  } finally {
+    await rig.close()
   }
 })

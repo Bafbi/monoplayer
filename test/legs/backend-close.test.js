@@ -55,22 +55,36 @@ function peer ({ endsAfterMs = null } = {}) {
   }
 }
 
+// The client a dial opened, or null if none did in time. #1016: a dial asks a resolver
+// where its address is before it opens a socket, so a case waits for the connection
+// instead of reading it on the next line. Everything after this waits for the same fact:
+// the leg has a socket to stop.
+async function opened (leg, { timeoutMs = 2_000, notThis = null } = {}) {
+  const deadline = Date.now() + timeoutMs
+  // A redial waits for a client that is not the one the close is still ending.
+  while (leg.client === null || leg.client === notThis) {
+    if (Date.now() > deadline) return null
+    await new Promise(resolve => setTimeout(resolve, 2))
+  }
+  return leg.client
+}
+
 // One leg that has dialled and been answered by nothing. `faults` is the leg's own
 // end handler, which is where the core is told to schedule a reconnect, and the dial
 // is caught because the end it settles with is what a case asserts on.
-function stoppedLeg (port, { endTimeoutMs }) {
+async function stoppedLeg (port, { endTimeoutMs }) {
   const leg = createOfflineBackendLeg({ host: '127.0.0.1', port, version: VERSION, endTimeoutMs })
   const faults = []
   leg.setEndHandler(({ reason }) => faults.push({ reason, at: Date.now() }))
   const dialled = leg.connect().then(() => null, error => error)
-  assert.ok(leg.client, 'the leg dialled before the stop')
+  assert.ok(await opened(leg), 'the leg dialled before the stop')
   return { leg, faults, dialled }
 }
 
 test('#662 close() waits for the socket the stop ended', async (t) => {
   const backend = peer({ endsAfterMs: 60 })
   t.after(() => backend.close())
-  const { leg, faults, dialled } = stoppedLeg(await backend.port, { endTimeoutMs: 5_000 })
+  const { leg, faults, dialled } = await stoppedLeg(await backend.port, { endTimeoutMs: 5_000 })
 
   const stoppedAt = Date.now()
   leg.end() // the stop: src/service/monoplayer.js:3873
@@ -88,7 +102,7 @@ test('#662 close() waits for the socket the stop ended', async (t) => {
 test('#662 a peer that never ends is bounded by the leg, not by the caller', async (t) => {
   const backend = peer()
   t.after(() => backend.close())
-  const { leg, faults, dialled } = stoppedLeg(await backend.port, { endTimeoutMs: 80 })
+  const { leg, faults, dialled } = await stoppedLeg(await backend.port, { endTimeoutMs: 80 })
   const dialledClient = leg.client
 
   const stoppedAt = Date.now()
@@ -118,7 +132,7 @@ test('#662 a reconnect is another socket, and close() waits for that one', async
   const second = peer({ endsAfterMs: 60 })
   t.after(() => first.close())
   t.after(() => second.close())
-  const { leg, faults, dialled } = stoppedLeg(await first.port, { endTimeoutMs: 5_000 })
+  const { leg, faults, dialled } = await stoppedLeg(await first.port, { endTimeoutMs: 5_000 })
 
   leg.end()
   await leg.close()
@@ -128,7 +142,7 @@ test('#662 a reconnect is another socket, and close() waits for that one', async
   // one connection and not for the leg's lifetime.
   leg.setTarget({ host: '127.0.0.1', port: await second.port })
   const redialled = leg.connect().then(() => null, error => error)
-  assert.ok(leg.client, 'the leg dialled its second body')
+  assert.ok(await opened(leg), 'the leg dialled its second body')
 
   const stoppedAt = Date.now()
   leg.end()
@@ -148,7 +162,7 @@ test('#662 a redial while a close waits is the new connection, not the old one',
   t.after(() => second.close())
   const firstPort = await first.port
   const secondPort = await second.port
-  const { leg, dialled } = stoppedLeg(firstPort, { endTimeoutMs: 200 })
+  const { leg, dialled } = await stoppedLeg(firstPort, { endTimeoutMs: 200 })
   const firstClient = leg.client
 
   leg.end()
@@ -157,8 +171,9 @@ test('#662 a redial while a close waits is the new connection, not the old one',
   // the move is allowed while the close is still waiting for the first socket.
   leg.setTarget({ host: '127.0.0.1', port: secondPort })
   const redialled = leg.connect().then(() => null, error => error)
-  const secondClient = leg.client
-  assert.notEqual(secondClient, firstClient, 'the leg dialled again')
+  const secondClient = await opened(leg, { notThis: firstClient })
+  assert.ok(secondClient, 'the leg dialled again')
+  assert.notEqual(secondClient, firstClient, 'and the connection is another one')
 
   await closing
   assert.equal(firstClient.socket.destroyed, true, 'the bound destroyed the socket this close ended')
