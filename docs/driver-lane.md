@@ -104,9 +104,9 @@ break/place, disconnect, and rejoin.
 
 **G0 passed.** The manual unmodded witness was completed on 2026-11-06
 (join, render, move, break, place, screenshot, disconnect, rejoin).
-[`testdata/driver-verdict.md`](../testdata/driver-verdict.md) holds the verdict,
-the per-run numbers, the witness record, and quotes the reports and screenshots
-git no longer carries.
+[`testdata/runs.md`](../testdata/runs.md) holds the verdict, the date, and the
+command that re-proves it. The per-run numbers and the witness record belong to
+the run that wrote them, and no page repeats them.
 
 `mise run driver:g0` runs the two runs first and verifies what it wrote, so no
 committed report set is needed. It needs an unmodded witness whose every step is
@@ -349,8 +349,8 @@ Monoplayer, never the live deployment.
 - Creative gamemode only; survival-rate break/place holds are not exercised.
 - No driver reconnect op by design; rejoin = quit + host-side relaunch.
 - The unmodded Prism witness is a separate manual lane, run by hand against the
-  gate Paper. Its record is quoted in
-  [the driver verdict](../testdata/driver-verdict.md). This report carries no
+  gate Paper. Its record is in
+  [the run index](../testdata/runs.md). This report carries no
   anti-masking evidence of its own.
 - The driver does not select hotbar slots (relies on `/give` filling the
   selected slot).

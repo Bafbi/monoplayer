@@ -72,7 +72,7 @@ that never ran `up` is a hostname nothing answers
 Verified on `nath` on 2026-11-08 with no session variables exported:
 `launch` reported `SILENT=yes` and left the active workspace and the focused
 window untouched, `shot` returned a 1916x1050 PNG, and `kill` reported `QUIT=ok`, stopped the client JVM, and closed
-the driver port. [The driver verdict page](../testdata/driver-verdict.md) quotes
+the driver port. [The run index](../testdata/runs.md) records
 that run. The host reported a Hyprland instance signature the earlier
 sessions never saw, which is why the wrapper derives it on every call instead of
 copying one.
@@ -158,11 +158,11 @@ Prism is closed if the console window should be removed entirely.
 
 - The driver lane is now **2/2**: `node src/driver/run.js --runs 2 --tunnel` passed
   twice on 2026-11-06, 38/38 assertions each, with server-side position and
-  block checks. Verdict and per-run numbers:
-  [`testdata/driver-verdict.md`](../testdata/driver-verdict.md).
+  block checks. Verdict, and the command that re-proves it:
+  [`testdata/runs.md`](../testdata/runs.md).
 - The unmodded Prism client witness (no driver) was completed on 2026-11-06
   (join, render, move, break, place, screenshot, disconnect, rejoin). The same
-  page quotes the witness record and states what re-running the G0 gate needs.
+  entry records the witness and states what re-running the G0 gate needs.
 - Assert a survival (non-creative) break/place hold, not just the creative row.
 
 The repeatable runner for exactly this row is now in `src/driver/` +

@@ -72,8 +72,8 @@ witness whose every step is recorded, and it refuses evidence older than 24 hour
 (`--max-age-hours`). The runbook with commands, evidence rules,
 and failure modes is [docs/driver-lane.md](docs/driver-lane.md).
 
-[The driver verdict](testdata/driver-verdict.md) is the record of that run: two
-consecutive runs on 2026-11-06 and the manual unmodded witness's full
+[The run index](testdata/runs.md) records that run: consecutive runs on
+2026-11-06 and 2026-11-09, and the manual unmodded witness's full
 join/render/move/break/place/disconnect/rejoin row. Read it as dated evidence,
 not as a standing claim. `mise run driver:g0` runs both again and verifies them.
 
@@ -96,19 +96,18 @@ glowsquidye`; the runbook is [docs/custody.md](docs/custody.md).
 **Paper behind Velocity** is up: Velocity 4.3.1 build 45 in front of Paper 26.1.2 b74 with modern
 forwarding; the authenticated puppet joined through the proxy. The official
 26.1.2 client has since attached through the full Velocity + Paper path,
-rendered, moved, and edited blocks; [the live attach verdict](testdata/live-attach-verdict.md)
-is that record. `mise run driver:parity`
+rendered, moved, and edited blocks; [the run index](testdata/runs.md)
+holds that record. `mise run driver:parity`
 passed on the dev lane on 2026-11-09 ([docs/driver-lane.md](docs/driver-lane.md)).
 The F1-F6 fault rows are still pending
 ([docs/testing-ladder.md](docs/testing-ladder.md)).
 
-Each verdict is one page in `testdata/`: [the protocol spike](testdata/spike-verdict.md),
-[the driver lane](testdata/driver-verdict.md), [custody](testdata/custody-verdict.md),
-[M4](testdata/m4-verdict.md), [the live attach](testdata/live-attach-verdict.md),
-[the online rung](testdata/online-verdict.md), [the deployed service](testdata/service-verdict.md),
-[the server's view of the puppet](testdata/observer-verdict.md), and
+The records live in `testdata/`: [the run index](testdata/runs.md) and
 [the puppet's skin](testdata/skin-verdict.md).
-Each page quotes the verdict, the date where the record carries one, and the fact
-the run establishes, plus the command where the record names one. The records themselves stay in git history.
+The index holds one entry per run: the date, the command, what it proved, and the
+ticket, and no number a command prints. The skin page stays whole because it is
+the only record that a 26.2 client accepts the skin shape
+([#1068](https://github.com/Bafbi/monoplayer/issues/1068) is the ticket that will
+make it redundant). The eight pages the index replaced are in git history.
 
 Created in [T3 Code](https://t3.codes).

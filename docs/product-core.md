@@ -1,7 +1,8 @@
 # Product core — pure, fake-integrated
 
 Status: **live-verified** for attach, render, move, break, place, and
-detach/reattach against Paper G0 (see [testdata/live-attach-verdict.md](../testdata/live-attach-verdict.md)).
+detach/reattach against Paper G0 (see the live-attach entry in
+[testdata/runs.md](../testdata/runs.md)).
 The socket-free unit suite is `mise run test`, and `mise run check` adds the offline
 loopback; each reports its own count, so this page repeats none of them. The protocol
 spike (`src/spike/proxy.js`) is frozen and untouched.
