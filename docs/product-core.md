@@ -153,7 +153,8 @@ body elsewhere releases the claim nobody is left in.
 3. **one** synthesized position at the current pose, injected just before the
    first chunk-bearing frame (`chunk_batch_start`/`map_chunk`), else at the
    tail — with a fresh, proxy-owned teleportId (IDs are consumed only when a
-   position is actually sent)
+   position is actually sent); and in that same slot the **newest**
+   `update_view_position` and `update_view_distance` the cache holds
 4. warm domains in snapshot order (chunks → blocks → entities → inventories →
    latest → generic), except that a generic frame carrying a body's state
    replays with `entities` in capture order (`ENTITY_GENERIC_FRAMES`). The
@@ -173,6 +174,17 @@ the backend removed (#222). The rest of `generic` keeps its place, so a
 `close_window` still replays after the `window_items` it closes.
 `state-parity.snapshotFrames` calls the same function, so the expectation cannot
 drift from the replay.
+
+The view square moved to item 3 for a reason the client decides: it keeps one
+square of chunks, the centre and radius it was last told, and it answers a chunk
+outside that square with "Ignoring chunk since it's not in the view range" and
+stores nothing. Both frames are ordinary state, so the sections replayed them in
+`generic`, the last one: a client read every chunk in the replay and only then
+learned the square those chunks were supposed to be in. The cache makes the
+mismatch worse rather than better, because its ring is the server's square plus
+one, so a body that moved leaves trailing rows behind. One declaration replays
+now, the newest, in front of the first chunk; `state-parity.snapshotFrames`
+calls the same reader, so the expectation moves with it.
 
 Replayed keep-alives, positions, chat frames, pings, and blocked
 connection-control frames are structurally impossible; the synth double-checks
@@ -345,6 +357,50 @@ What a loopback proves: O67 refuses a second client on a pickerless lane with no
 configuration frame and no login success. O60b sends one to the picker on a lane that
 offers it. What a loopback cannot prove: what a vanilla client draws for either
 sentence.
+
+### What a spectator may be shown (#1014)
+
+A spectator is a client of this leg, not of the body's server. It watches the
+body's stream, its own frames reach no backend (#269), and the two facts together
+decide which frames it may receive. The decision is one table,
+`SPECTATOR_FRAME_REASONS` in `src/legs/live-front.js`, read by `bodyFrameWithheld`:
+a frame added to it is a row rather than a branch, and **that table is the list of
+names**. Every frame it withholds is counted by reason and by name, so a run can
+see what a client was not told. Three reasons, and each with one:
+
+| Reason | What it covers | Why |
+|---|---|---|
+| `mode` | The body's game mode and abilities | They belong to whoever drives the body (#259). A spectator's client is told the spectator mode the core writes to its channel, and a write that names one channel is the lane deciding for that client, so this reason is withheld from the broadcast alone |
+| `screen` | The body's container, sign, book and dialog frames, and the frame that closes a window | A screen is the body's inventory, or a question only a client with a serverbound path can answer. A spectator has neither, so the screen would sit open on a client that cannot act on it, and `close_window` would shut a screen the player opened for themselves. Withheld on both paths: a replay writes one channel at a time. The container module of #1017 comes later |
+| `view_range` | Chunk and light frames | A chunk outside the square this channel was last told to keep holds no terrain for that client: it stores nothing there and logs one line per frame, so the frame buys a warn line and nothing else |
+
+**The numbers the client keeps** are the centre and the radius this leg wrote to
+it: the play login's own view distance, and an `update_view_distance` after it,
+plus the centre from `update_view_position`. Its own `client_information`
+view distance is *not* one of them — a spectator's settings reach no server, and
+the leg records them on the channel and counts them (`spectatorSettings`) and
+writes them nowhere. So the replay is bounded by the body's numbers, which are
+the ones the client was told.
+
+Two edges, both deliberate. A channel whose square the leg has not seen withholds
+no chunk: a frame nothing can place is a frame this leg must not decide about,
+because withholding a chunk a client would have kept is a hole no later frame
+fills. And the boundary itself is the server's own convention, a chunk at exactly
+the declared radius being inside it; the client's line is the only thing that
+measures that edge, which is a two-client run (#634) rather than a test here.
+
+**The teleport pin is diagnosed and not fixed** (#1014). After the body
+teleports, the proxy re-asserts a proxy-owned `position` on every channel of the
+body, and the spectator's client answers it with `teleport_confirm`, which the
+leg drops like every spectator frame. That confirmation is *not* a request and
+nothing waits on it: the core's `serverboundDroppedByName` counts the driver's
+own confirmations for the same reason, and the backend already answered the
+body's own. Whether a client left mid-teleport stops taking movement is a client
+fact no offline rung can measure — the frame is right, the ordering is right, and
+the symptom needs two real clients (`#634`, the dev lane). What this change
+leaves is the evidence a run needs: the drop is now counted by frame name
+(`spectatorDroppedByName`), so a run can say whether the confirmation was among
+them before it changes anything about position delivery.
 
 ### The configuration baseline and the picker (#257)
 
