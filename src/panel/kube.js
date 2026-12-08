@@ -329,9 +329,3 @@ export function httpsRequest ({ baseUrl, path, token, ca, method = 'GET', body =
     req.end(body ?? undefined)
   })
 }
-
-// The read-only spelling, kept because a caller that only reads should not have to
-// know the transport can write.
-export function httpsGet (options) {
-  return httpsRequest({ ...options, method: 'GET' })
-}

@@ -5,26 +5,10 @@
 //
 //   const fixture = createAttachFixture({ store, verify })
 //   // verify: ({ client, username }) => { ok, allowed, profile }
-//   //   for a pure stub or hasJoined.verifyFromHasJoined(...) for real
 //
 // The deny path closes the connection from beforeLogin, i.e. BEFORE Login
 // Success, so a non-whitelisted account never reaches play state.
 import mc from 'minecraft-protocol'
-
-import { createHasJoined } from './hasjoined.js'
-
-// Standard verify for a fixture pointed at real Minecraft sessions. The
-// fixture is offline-mode towards the client (no encryption handshake of its
-// own), so there is no shared-secret material to build a real serverId from;
-// callers that exercise the real flow pass `serverId` explicitly.
-export function verifyFromHasJoined ({ hasJoined = null } = {}) {
-  return ({ client, username }) => {
-    if (!hasJoined) {
-      hasJoined = createHasJoined()
-    }
-    return hasJoined.check({ username, serverId: client?.serverId })
-  }
-}
 
 // Embeddable: createServer + beforeLogin wiring only; the check (./attach.js)
 // owns all decisions.

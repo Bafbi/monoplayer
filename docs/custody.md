@@ -490,4 +490,4 @@ Everything except step 2 is unattended.
   invocations above are the underlying commands.
 - The frontend fixture (`src/custody/fixture.js`) is intentionally NOT wired
   into `src/spike/proxy.js`; that is the M0/monoplayer workstream's integration
-  point, together with `verifyFromHasJoined`.
+  point.

@@ -15,7 +15,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { CLAIM_LANDING_FAMILIES, claimRestoreTitle } from '../../src/core/picker.js'
+import { CLAIM_LANDING_FAMILIES } from '../../src/core/picker.js'
 import { callSpans, functionBody, signatureSpan } from '../support/source-scan.js'
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url))

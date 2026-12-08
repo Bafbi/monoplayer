@@ -220,8 +220,6 @@ function round (value) {
   return Number.isFinite(Number(value)) ? Math.round(Number(value) * 100) / 100 : null
 }
 
-const POLICY = new Map(PARITY_FIELDS.map(entry => [entry.field, entry]))
-
 // Why a `same` field disagrees. It names both observations, so a reader can
 // judge the finding without opening the raw report.
 function mismatchReason (field, left, right) {
