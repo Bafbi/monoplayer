@@ -66,20 +66,20 @@ invocation is refused: with no `MONOPLAYER_BACKEND_HOST` and no `--config`,
 
 ### Cache domains and bounds (`state-cache`)
 
-- `prefix` (join, verbatim through `chunk_batch_finished`, max 8192) — names
-  capped; overflow evicts oldest and is **counted** (`metrics.overflows`), never silent.
-- `config` (configuration-phase replay prefix, max 1024). Per-leg config
+The cap on each domain is a default in `createStateCache` (`src/core/state-cache.js`), and
+this page repeats none of them:
+
+- `prefix` (join, verbatim through `chunk_batch_finished`) — names capped; overflow
+  evicts oldest and is **counted** (`metrics.overflows`), never silent.
+- `config` (configuration-phase replay prefix). Per-leg config
   keep-alives/pings are dropped at capture.
-- Warm domains: `chunk` (latest per `cx,cz`, `unload_chunk` deletes the key,
-  max 1024), `block` (FIFO ring, max 2048), `entity` (keyed by entity and by
-  entity slot — one per metadata index, one per effect id, one `destroy`, one
-  per other entity frame; max 2048 entities, 128 slots per entity before the
-  whole entity is dropped, and 32768 slots in the domain. Every entity frame the
-  policy accepts, except the relative-move frames),
-  `inventory` (newest per windowId, max 32 windows), `latest` (health/food/
+- Warm domains: `chunk` (latest per `cx,cz`, `unload_chunk` deletes the key),
+  `block` (FIFO ring), `entity` (keyed by entity and by entity slot — one per
+  metadata index, one per effect id, one `destroy`, one per other entity frame;
+  every entity frame the policy accepts, except the relative-move frames),
+  `inventory` (newest per windowId), `latest` (health/food/
   abilities/experience/held_item_slot/game_state_change/entity_event/
-  advancements — newest wins), `generic` (anything else state-bearing, FIFO,
-  max 512).
+  advancements — newest wins), `generic` (anything else state-bearing, FIFO).
 - The entity domain holds the raw frame per slot, so an attach replays bytes: it
   locates a metadata index, it never rebuilds a frame. One `entity_metadata`
   frame writes one slot per index it carries and is still one entry in
@@ -1163,33 +1163,23 @@ Timing against real Paper. Each is the G1/M1/M4 row's job.
 `mise run loopback` now exercises the product offline path without auth:
 attach through the offline front leg, cached configuration replay, join order,
 serverbound position/dig/place relay, detach, and reattach at the retained pose
-with a block edit cached while detached. The runner and its O1-O14 contract are
-documented in [testing-ladder.md](testing-ladder.md).
+with a block edit cached while detached. The runner and its contract are in
+[the ladder](testing-ladder.md).
 
 That rung is a protocol-bot check, not a vanilla oracle. The live evidence
 above (real Paper, online-mode, official client) stays the acceptance record.
 
-## What needs G1 / M4 (explicitly not done in B1)
+## Resource packs
 
-- **G1**: real puppet Microsoft auth (device-code bootstrap, rolling refresh
-  token in `.secrets/accounts/<uuid>/`, `prismarine-auth`), real secret custody.
-- **M4**: real backend leg against Velocity (modern forwarding), real front
-  leg (encryption, Login Success forging, per-leg keep-alive timers),
-  Toxiproxy on the puppet leg.
-- Real configuration-phase acceptance: config replay prefix exists and is
-  ordered, but 26.1/775 config content (registry_data completeness,
-  select_known_packs, server_links) must be verified against a live client —
-  no acceptance claim without it.
-- Resource packs: the pack is a control frame the human answers (#98). The
-  held copy lives in `src/core/pending-resource-pack.js`, outside the state
-  cache, so a play-state pack is not evicted from the generic ring before a
-  client attaches. With no client attached, the puppet accepts and loads; with
-  one attached, it says nothing and the human's status is the answer. An absent
-  UUID on `remove_resource_pack` withdraws every pack. A body's spectators are
-  offered the held copy in the state they are in (#614): the pack is written as
-  the bytes the backend sent when it was a play-state frame, and re-encoded into
-  play when it arrived in configuration, which is the state a spectator is never
-  in.
+The pack is a control frame the human answers (#98). The held copy lives in
+`src/core/pending-resource-pack.js`, outside the state cache, so a play-state
+pack is not evicted from the generic ring before a client attaches. With no client
+attached, the puppet accepts and loads; with one attached, it says nothing and the
+human's status is the answer. An absent UUID on `remove_resource_pack` withdraws
+every pack. A body's spectators are offered the held copy in the state they are in
+(#614): the pack is written as the bytes the backend sent when it was a play-state
+frame, and re-encoded into play when it arrived in configuration, which is the state
+a spectator is never in.
 
 ## Limits / open questions
 
@@ -1198,11 +1188,9 @@ above (real Paper, online-mode, official client) stays the acceptance record.
   apply only where chunks are loaded), but a client that rejects a flattened
   order with a real backend would falsify the synthesis — test with the 26.1
   client, not the fakes.
-- `entity` domain bounds are defaults, not measurements: 2048 entities, 128
-  slots per entity, and 32768 slots in the domain, so the memory ceiling is about
-  3 MB of small entity frames instead of the old 2048-frame ring. Nothing
-  measures how many entities a real backend tracks, and the peak on Excalia is its
-  own ticket. Until it lands, `sizes` rides the warm and login log lines;
+- `entity` domain bounds are defaults, not measurements. Nothing measures how many
+  entities a real backend tracks, and the peak on Excalia is its own ticket.
+  Until it lands, `sizes` rides the warm and login log lines;
   `entitySlots`, `entityRemovals`, and the three overflow counters are on
   `stats()`, and the attach record #218 adds is where they reach an operator.
 - Only the frames `join-synth.ENTITY_GENERIC_FRAMES` lists leave `generic`'s
