@@ -32,7 +32,7 @@ import * as scan from '../support/source-scan.js'
 
 const {
   blockSpan, blockAfter, topLevelNames, payloadNames, countedSites,
-  signatureSpan, functionSpan, functionBody, callSpans, endSites
+  signatureSpan, functionSpan, functionBody, callSpans, endSites, testTitles
 } = scan
 
 // Each export beside the title of the case that reads it. A written list of names would be a
@@ -48,7 +48,8 @@ const CASE = {
   functionSpan: 'functionSpan finds a function declared at two spaces inside a factory',
   functionBody: 'functionBody answers the body alone',
   callSpans: 'callSpans reads a call whole, its arguments split outside the literals they hold',
-  endSites: 'endSites reads every end call and not the definition'
+  endSites: 'endSites reads every end call and not the definition',
+  testTitles: 'testTitles reads a title in any of the three quote styles, and not a computed one'
 }
 
 // The exports whose case has run, in run order. node:test runs the cases at one level in the
@@ -213,6 +214,30 @@ registers('endSites', () => {
     ['client', "'refused'", "'the front said the puppet is not here'"],
     ['client', "'refused'", 'describe(name, reason)']
   ], 'the definition is filtered out, and the sentence is the last argument whether it is a quoted word or a call')
+})
+
+registers('testTitles', () => {
+  // A source written for the case: the three quote styles, an escape undone, an indented head, a
+  // mention in a comment, and the two openings the reader cannot read. No title under test/ holds
+  // most of these shapes today, so each is a rule nobody tested until this row (#980).
+  const source = [
+    "test('a single-quoted title', () => {})",
+    'it("a double-quoted title, with a \\" inside", () => {})',
+    'test(`a template-literal title`, () => {})',
+    "test('an apostrophe it can\\'t split', () => {})",
+    '  test("  an indented head reads the same", () => {})',
+    "// test('a title in a comment is not a title')",
+    '  test(CASE[name], () => {})',
+    "test('a concatenated ' + 'title takes the first fragment', () => {})"
+  ].join('\n')
+  assert.deepEqual(testTitles(source), [
+    'a single-quoted title',
+    'a double-quoted title, with a " inside',
+    'a template-literal title',
+    "an apostrophe it can't split",
+    '  an indented head reads the same',
+    'a concatenated '
+  ], 'each quote style is read with its escape undone, and a mention in a comment or a computed title is not a title')
 })
 
 // The seven refusals, each on a source written for it. The message is the refusal's own

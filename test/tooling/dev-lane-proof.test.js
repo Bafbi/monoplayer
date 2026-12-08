@@ -19,6 +19,11 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+// The two witness paths, from the module that owns them (#987). A literal here is a second home for
+// a fact the reader exports, and a rename would red this case against the page: the sentence says the
+// page lost the path, when the edit is the module's and the page is the copy that follows it.
+import { WITNESS_COMMIT, WITNESS_WRITE } from '../../src/driver/dev-proof.js'
+
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const read = name => fs.readFileSync(path.join(ROOT, name), 'utf8')
 
@@ -30,6 +35,16 @@ const PROOF = read('src/driver/dev-proof.js')
 const ATTACH = read('src/custody/attach.js')
 
 const SECTION = 'The two-client proof'
+
+// The subsection that states the copy: the file an operator edits, the copy `--verify` opens, and
+// the command that makes it. `SECTION` above spans it, because a section ends at the next heading of
+// the same or a higher level and this one is nested inside it, so reading either finds the sentence.
+// The subsection is read because it is the one that states the copy, and a claim about a copy
+// belongs to the paragraph that makes it.
+const COPY_SECTION = 'Record what you saw'
+
+// A literal path as a pattern: a `.` in a file name matches itself and nothing else.
+const quoted = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 // The section, from its heading to the next heading of the same or a higher level, so no
 // assertion here can be satisfied by a line elsewhere in the file.
@@ -78,11 +93,16 @@ test('the dev runbook carries the two-client proof, and the command that reads i
   }
 
   // The reader, and the two files it names: the one it writes, and the one a completed record
-  // lives in.
-  assert.match(proof, /node src\/driver\/dev-proof\.js/, 'the proof names the command that reads the run')
-  assert.match(proof, /\.reports\/dev-two-client-witness\.json/, 'the witness it writes is named')
-  assert.match(proof, /testdata\/dev-two-client-witness\.json/, 'and where a completed one lives')
-  assert.match(proof, /dev-proof\.js --verify/, 'and the command that reads the witness back')
+  // lives in. Both come from `src/driver/dev-proof.js`, so a renamed constant reds a case whose
+  // message names the page to edit and the constant it follows.
+  const copy = section(DEV_README, COPY_SECTION)
+  assert.match(proof, /node src\/driver\/dev-proof\.js/, 'deploy/dev/README.md names the command that reads the run')
+  assert.match(copy, new RegExp(quoted(WITNESS_WRITE)),
+    'deploy/dev/README.md must write the file the reader edits, which src/driver/dev-proof.js exports as WITNESS_WRITE: ' + WITNESS_WRITE)
+  assert.match(copy, new RegExp(quoted(WITNESS_COMMIT)),
+    'and the copy --verify opens, which src/driver/dev-proof.js exports as WITNESS_COMMIT: ' + WITNESS_COMMIT +
+    '. A renamed constant moves this case, and the sentence to change is the page\'s, not the module\'s')
+  assert.match(copy, /dev-proof\.js --verify/, 'and the command that reads the witness back')
 
   // The records come from the dev lane, never the live one.
   assert.match(proof, /kubectl[^\n]*-n monoplayer-dev logs/, 'the records it reads come from the dev lane only')

@@ -76,12 +76,9 @@
 // of both arms is a word. The floor in the coverage case holds the count of pointers, and a case
 // below holds the arms a rewrite would leave unread.
 //
-// The title reader is a line-anchored `test(` or `it(` head, in single quotes, double quotes or a
-// template literal, with a backslash escape undone. `git grep -cE '^\s*test\(' -- test` counts
-// 2,317 over the tree's 199 scripts, 32 of them in double quotes and 29 of those because the title
-// holds an apostrophe, and 99 holding an escape. `it` is test's alias in node:test and the tree
-// writes none. What the reader cannot read is a title built by concatenation, where it takes the
-// first fragment, and 11 openings continue with a +. No comment under src/ quotes a computed title.
+// The title reader is test/support/source-scan.js's `testTitles`, and its own comment says what it
+// reads and what it cannot (#980). It lived here first, with a copy in test/tooling/shim-default.test.js,
+// and the two answered the same question two ways.
 //
 // A name with no extension is neither a path nor a bare name to this file: `Dockerfile` in a
 // sentence is a word, and a rename of it stays green. So does a path inside a package the
@@ -112,6 +109,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+
+import { testTitles } from '../support/source-scan.js'
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 
@@ -419,7 +418,11 @@ const resolve = (token, block) => {
 // A comment that sends a reader to two sections of one page writes both titles before the one
 // page: '"Backend matrix" and "Pins that matter" in `docs/driver-lane-plan.md`'. The run of titles
 // is one claim about one page, so every title in it is asked for; reading only the last would
-// leave the first heading free to be renamed (#957).
+// leave the first heading free to be renamed (#957). The page may stand in backticks or as prose:
+// 'the section "Interface for the live legs" in docs/product-core.md' is the same claim as one with
+// the page backticked, and #721's lesson was that a backtick is not what makes a reader follow a
+// path. The title-first arm required one until #975, so sentences the header claimed to read were
+// read by nothing.
 //
 // A title after the page is the same claim the other way round, as '`docs/telemetry.md`, under
 // "The per-body and per-channel groups"' or 'docs/driver-lane.md ("Reaching the dev lane")'.
@@ -431,7 +434,7 @@ const resolve = (token, block) => {
 // 'docs/telemetry.md says the reason is "..."', and no heading holds that sentence.
 const PAGE = '[\\w][\\w./-]*\\.md'
 const TITLES = '(?:"[^"]{3,}"(?:\\s*(?:,|and)\\s*)?)+'
-const SECTION = new RegExp('(' + TITLES + ')\\s+(?:in|of|under)\\s+`(' + PAGE + ')`', 'g')
+const SECTION = new RegExp('(' + TITLES + ')\\s+(?:in|of|under)\\s+`?(' + PAGE + ')`?', 'g')
 const SECTION_PAGE_FIRST = new RegExp('`?(' + PAGE + ')`?\\s*(?:,\\s*(?:(?:in|of|under)\\s+)?|\\(\\s*)(' + TITLES + ')', 'g')
 const titlesOf = run => [...run.matchAll(/"([^"]{3,})"/g)].map(match => match[1])
 const headlined = (page, title) => read(page).split('\n')
@@ -449,16 +452,13 @@ const CASE_FILES = new RegExp(TEST_FILE, 'g')
 const CASE_BESIDE = new RegExp('"([^"]{3,})"\\s+(?:in|of|under)\\s+`?(' + TEST_FILE + ')`?', 'g')
 const CASE_INTRO = new RegExp('\\b(?:the|a|that|this)\\s+(?:[\\w#./-]+\\s+)?(?:case|test)' +
   '(?:\\s+(?:named|titled|called))?\\s*,?\\s*(?:"([^"]{3,})"|`([^`]{3,})`)', 'gi')
-// A case title as the test file writes it: a line-anchored test( or it( head, in any of the three
-// quote styles, with an escape undone. The head is anchored to a line so a mention in code is not
-// a title, and whitespace is allowed after the paren so a wrapped call reads the same.
-const TITLE_HEAD = /^\s*(?:test|it)\s*\(\s*(?:'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"|`((?:[^`\\]|\\.)*)`)/gm
+// A case title as the test file writes it, read by the one reader in test/support/source-scan.js
+// (#980). This file had a copy, and two guards asking one question answered it two ways: the other
+// copy truncated a title holding an apostrophe and read a double-quoted title not at all. The cache
+// is this file's, because the same test file is asked for its titles once per claim that names it.
 const titleCache = new Map()
-function testTitles (file) {
-  if (!titleCache.has(file)) {
-    titleCache.set(file, [...read(file).matchAll(TITLE_HEAD)]
-      .map(([, single, double, template]) => (single ?? double ?? template).replace(/\\(.)/g, '$1')))
-  }
+function caseTitlesOf (file) {
+  if (!titleCache.has(file)) titleCache.set(file, testTitles(read(file)))
   return titleCache.get(file)
 }
 
@@ -485,7 +485,7 @@ function casesOf (block) {
   for (const [title, { files, at }] of claims) {
     if (files.length === 0) continue
     out.followed += 1
-    if (!files.some(file => testTitles(file).some(name => name.includes(title)))) {
+    if (!files.some(file => caseTitlesOf(file).some(name => name.includes(title)))) {
       out.wrong.push(where(block, at) + ' quotes the case "' + title + '", and ' + files.join(', ') +
         ' holds no title with those words')
     }
@@ -657,6 +657,40 @@ test('a page named first is read for its heading, in a parenthesis or after a co
   assert.equal(aside.followed, 0, 'a comma and prose before a quotation is not a separator either, ' +
     'unless that prose is the connector in, of or under: ' + JSON.stringify(aside))
 })
+// The title-first arm, held the same way, and for the same reason: the tree writes it in three
+// sentences, and the prose page is the shape it missed until #975. The arm required a backtick, so a
+// sentence that wrote the page as prose was read by nothing, and a heading renamed under it stayed
+// green.
+test('a title named first is read for its heading, with the page backticked or written as prose', () => {
+  const page = 'docs/product-core.md'
+  const title = 'Interface for the live legs'
+  const says = text => sectionsOf(blockOf('src/service/monoplayer.js', text))
+
+  const backticked = says('the section "' + title + '" in `' + page + '`')
+  assert.equal(backticked.followed, 1, 'a quoted title, the connector and a backticked page is one ' +
+    'section pointer: ' + JSON.stringify(backticked))
+  assert.deepEqual(backticked.wrong, [], 'the page holds that heading, so the pointer is not a failure')
+
+  const prose = says('the section "' + title + '" in ' + page)
+  assert.equal(prose.followed, 1, 'a page written as prose is the same claim, and this file reads ' +
+    'it (#975): ' + JSON.stringify(prose))
+  assert.deepEqual(prose.wrong, [], 'the page holds that heading, so the pointer is not a failure')
+
+  const run = says('"' + title + '" and "Session invariants" in ' + page + '.')
+  assert.equal(run.followed, 2, 'a run of titles is one claim about one page, so both headings are ' +
+    'asked for: ' + JSON.stringify(run))
+  assert.deepEqual(run.wrong, [], 'both titles are headings of that page, so neither is a failure')
+
+  const missing = says('the section "No heading in this page" in ' + page)
+  assert.equal(missing.wrong.length, 1, 'a title the page does not hold fails here: ' + JSON.stringify(missing))
+  assert.match(missing.wrong[0], /names the section "No heading in this page" of docs\/product-core\.md/,
+    'the failure names the title and the page it is missing from')
+
+  const absent = says('the section "' + title + '" in docs/no-such-page.md')
+  assert.equal(absent.followed, 0, 'a page the tree does not hold is not followed here, so the path ' +
+    'case is what fails: ' + JSON.stringify(absent))
+})
+
 // The two arms are held with blocks this file builds as well as by the tree's two sentences, for the
 // reason the page-first arm is: rewrite src/service/wire-leg-to-core.js or src/ladder/loopback.js and
 // an arm with no other instance is dead code that passes.
@@ -666,7 +700,7 @@ test('a case title is read where a case word introduces it and beside the test p
   // title copied into this case is a second home for it, and this case would go red for a rename
   // that is another file's business. The words no file holds are invented, which is the claim.
   const file = 'test/service/monoplayer.test.js'
-  const holds = testTitles(file)[0]
+  const holds = caseTitlesOf(file)[0]
   const absent = 'a sentence no test file in this tree holds'
 
   const introduced = says('and the case "' + holds + '" holds it, as ' + file + ' says')
@@ -863,7 +897,7 @@ test('the guard reads all three surfaces, a path, a bare name, a nearby path and
   assert.ok(counts.symbol >= 5, 'the surfaces name ' + counts.symbol + ' identifiers beside a path, and ' +
     'this file reads them: a sentence reworded to name no identifier is one the shape cannot follow, ' +
     'so name the identifier beside its path again')
-  assert.ok(counts.section >= 5, 'the surfaces name ' + counts.section + ' sections beside a page, and this ' +
+  assert.ok(counts.section >= 13, 'the surfaces name ' + counts.section + ' sections beside a page, and this ' +
     'file reads them in either order: "title" in a page is the shape a section rename breaks, and so is ' +
     'a page with the title after it. Quote the heading, and raise this floor when you add one')
   assert.ok(counts.case >= 2, 'the surfaces quote ' + counts.case + ' case titles, and src/ writes two: one a ' +

@@ -191,15 +191,19 @@ cased('commentRuns', () => {
   assert.deepEqual(commentRuns('note: |\n  # body\nnote2: |-\n  # body\nnote3: |2\n  # body\nnote4: | # why\n  # body\n'), [],
     'a block scalar spelled with a chomping indicator, an indentation digit, or an opener comment is an opener too, and its body is a value')
 
-  // The one place the header and the walk differ, pinned rather than fixed. The header says a run's
-  // lines are joined with the newline they stood on; a leading bare hash line contributes none,
-  // because the walk joins on the text being empty and an empty body leaves it empty. So first names
-  // line 1 while the answer starts on line 2. No manifest under deploy/ writes a run that opens this
-  // way, so no caller has had to notice, and which answer the reader should give back is a decision
-  // this ticket did not ask for: #1003 carries it, and a fix edits this row.
+  // #1003: a leading bare hash line keeps the newline it stood on, so the text has one line per
+  // line the run covers and a caller can line a sentence up with its source. The row this replaces
+  // pinned the opposite, because the walk joined on the text being empty and an empty first line
+  // leaves it empty. A line that holds no text contributes only its newline, which is marked with
+  // the line that follows, so first names line 1 while no character carries it.
   const [bare] = commentRuns('#\n# a')
-  assert.deepEqual([bare.text, bare.lineOf, bare.first, bare.last], ['a', [2], 1, 2],
-    'a leading bare hash line contributes no newline, so a run of two lines reads as one (#1003)')
+  assert.deepEqual([bare.text, bare.lineOf, bare.first, bare.last], ['\na', [2, 2], 1, 2],
+    'a bare hash line is a line of the run like any other, so a run of two lines answers a text of two')
+  assert.equal(bare.text.split('\n').length, bare.last - bare.first + 1,
+    'the text holds one line per line the run covers, which is what lets a caller line it up with the source')
+  const [alone] = commentRuns('#')
+  assert.deepEqual([alone.text, alone.lineOf, alone.first, alone.last], ['', [], 1, 1],
+    'and a run of one bare hash has no text to place, so it answers nothing rather than a blank line')
 })
 
 test('a document with no comment answers no runs, which a caller has to notice', () => {

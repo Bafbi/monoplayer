@@ -78,7 +78,12 @@ export const withoutComments = text => {
 //   difference visible: reading its TOML comments as this document's prose made the reader disagree
 //   with the file about what the file says (`#1002`).
 // - Lines are joined with the newline they stood on, and the `#` marker is stripped. A word split
-//   across two lines would read as two words. No manifest here splits one.
+//   across two lines would read as two words. No manifest here splits one. A bare `#` line is a line
+//   of the run like any other, so it keeps its newline: `#\n# a` answers the text "\na", two lines
+//   for the two the run covers (#1003). A line that holds no text contributes that newline and
+//   nothing else, so `first` names the first line the run covers even when no character is marked
+//   with it: the newline is marked with the line that follows, as the newline between any two lines
+//   is. A run of one bare `#` has no text at all, and answers an empty `text` and an empty `lineOf`.
 //
 // The run is one text because a sentence wraps. The comment #723 emptied wrote "Mojang issues one
 // version:" and "4." on consecutive lines, and a reader that tests one line at a time is green on
@@ -124,14 +129,16 @@ export function commentRuns (text) {
     for (let index = start; index <= at; index += 1) {
       if (lines[index].trim() !== '') run.push(index + 1)
     }
+    // Joined on the line's position in the run, never on the text being empty: an empty first line
+    // leaves `joined` empty too, and joining on that dropped the newline it stood on (#1003).
     const lineOf = []
     let joined = ''
-    for (const line of run) {
+    run.forEach((line, at) => {
       const body = lines[line - 1].replace(/^\s*#\s?/, '')
-      if (joined !== '') { joined += '\n'; lineOf.push(line) }
+      if (at > 0) { joined += '\n'; lineOf.push(line) }
       joined += body
       lineOf.push(...new Array(body.length).fill(line))
-    }
+    })
     runs.push({ text: joined, lineOf, first: run[0], last: run[run.length - 1] })
     at += 1
   }

@@ -3,6 +3,18 @@
 // `depends` / `wait_for` keys, plus the body of any other table a guard needs
 // ([deps.<name>], [settings]). A test helper, not a TOML parser: a block is the
 // text between two headers, so a multi-line `run` is still searchable inside it.
+// A list and a string are double-quoted, and a list is on one line: a wrapped list,
+// or a literal-string list, answers no values, which the cases pin rather than fix.
+//
+// A task is a table named at column 0 as `[tasks.<name>]`, the name quoted or bare. A bare name
+// holding a dot is a table inside a task, mise's `[tasks.build.env]`, so it ends the task it
+// follows and opens none of its own. Only a quoted name, `[tasks."build.env"]`, is a task. No
+// mise.toml here nests one, so nothing failed until a case wrote the shape: the walk read the nest
+// as a task named `build.env` (#1000).
+//
+// Not a test file: `mise run test` runs `test/*/*.test.js`, so nothing here runs on its own.
+// `test/tooling/mise-toml.test.js` is where this module's own cases live, one per export, each on a
+// document written for it.
 import fs from 'node:fs'
 
 export const MISE_TOML = new URL('../../mise.toml', import.meta.url)
@@ -61,7 +73,9 @@ export function readMiseTasks (file = MISE_TOML) {
   const blocks = new Map()
   let current
   for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
-    const header = line.match(/^\[tasks\.(?:"([^"]+)"|([^\]\s]+))\]$/)
+    // The bare name excludes a dot: `[tasks.a.b]` is a table inside task `a`, and a reader that
+    // opened a task for it would answer a name mise never wrote.
+    const header = line.match(/^\[tasks\.(?:"([^"]+)"|([^\]\s".]+))\]$/)
     if (header) {
       current = []
       blocks.set(header[1] ?? header[2], current)
