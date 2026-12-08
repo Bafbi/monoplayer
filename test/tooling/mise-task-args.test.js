@@ -127,3 +127,30 @@ test('the arguments reach the command, and the hint stays quiet when it succeeds
     )
   }
 })
+
+// #1077. The ladder's rungs are not the only task that hands its arguments to a
+// command. Three tasks wrap a tool under tools/, and an inline command would put
+// the arguments after the command where the tool never sees them (#320). The rule
+// is the rung rule and the surface is not a rung, so the set is named here rather
+// than left to the ladder this file iterates.
+const TOOL_TASKS = new Map([['usage', 'usage.mjs'], ['protocol', 'protocol.mjs'], ['journal', 'journal.mjs']])
+
+test('a task that wraps a tool under tools/ forwards what it is given', () => {
+  const run = rig()
+
+  for (const [name, tool] of TOOL_TASKS) {
+    const task = tasks.get(name)
+    assert.ok(task, 'mise.toml defines ' + name + ', because mise tasks ls is the list an agent reads first')
+    assert.match(task.run, /^#!/, 'mise run ' + name + ' is a script, so mise hands it its arguments')
+    assert.match(task.run, new RegExp('tools/' + tool.replace('.', '\\.') + ' "\\$@"'),
+      'mise run ' + name + ' forwards its arguments to tools/' + tool + ', on the line that runs it')
+
+    // The proof, the same rig the rungs use: the script mise would run, under
+    // bash, with a fake node that keeps the argv it was handed.
+    const success = run(task.run, ['--probe', 'a b'], '0')
+    assert.equal(success.invocations.length, 1, 'mise run ' + name + ' runs the tool once')
+    assert.equal(success.invocations[0][0], 'tools/' + tool, 'mise run ' + name + ' runs tools/' + tool)
+    assert.deepEqual(success.invocations[0].slice(1), ['--probe', 'a b'],
+      'mise run ' + name + ' hands the tool one argv entry per argument: ' + JSON.stringify(success.invocations[0]))
+  }
+})
