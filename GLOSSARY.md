@@ -13,7 +13,7 @@ One session of the account on one game server: the connection that server sees, 
 _Avoid_: backend session, puppet session, character, alt
 
 **Claim**:
-One attaching player's exclusive control of a body, held by the connection that made it and released when that connection ends. The player who holds it is the body's driver, and any other player watching the body is a spectator. A body carries one claim, and a second claim on it is refused with the name of the player who holds it. A connection carries one claim, so a client that already holds one cannot claim a second. The picker records the claim where the player answers a body's dialog, so a client that never answers one holds nothing. It is not the account lease, which a run holds rather than a player.
+One attaching player's exclusive control of a body, held by the connection that made it and released when that connection ends, or earlier when the body it names is gone: a transfer that leaves no driver and no watcher in the body releases it, and so does a landing the lane had no free body for (#1015). The player who holds it is the body's driver, and any other player watching the body is a spectator. A body carries one claim, and a second claim on it is refused with the name of the player who holds it. A connection carries one claim, so a client that already holds one cannot claim a second. The picker records the claim where the player answers a body's dialog, so a client that never answers one holds nothing. It is not the account lease, which a run holds rather than a player.
 _Avoid_: lock, slot, seat, take
 
 **Driver**:

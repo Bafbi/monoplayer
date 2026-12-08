@@ -57,7 +57,8 @@
 import { bumpBounded } from '../core/bounded-counter.js'
 import { WARM_MARKER } from '../core/state-cache.js'
 import { createBodyCaches } from '../core/body-caches.js'
-import { pickSlug } from '../core/picker.js'
+import { addressName, pickSlug } from '../core/picker.js'
+import { bodyAvailability } from '../core/body-availability.js'
 import { accountIdentifier, stampIdentity } from '../core/channels.js'
 // #1016: the refusal a dial hands this path, read through the module that states it, so the
 // code and its fields have one spelling (src/legs/srv.js).
@@ -531,7 +532,36 @@ export function createMonoplayer ({
       // frames it brings are that body's. Any other reconnect dials the body the
       // session already serves, so its cache stays. A restore has already put the
       // session back on the body it came from (failTransfer).
-      if (target !== null) activateBody(bodyKeyFor(target))
+      if (target !== null) {
+        activateBody(bodyKeyFor(target))
+        // #1015: a transfer takes the body to another server, and a claim names the body
+        // the player clicked. With nobody left in it the claim holds nothing: it is
+        // released, so the row stops reading claimed and the player can end the body from
+        // the row they hold instead of being refused by a hold nobody is in. Nobody means
+        // no driver and no watcher, because #261's rule is that a claim is what keeps a
+        // body alive, and releasing a watched body's claim would take the body out from
+        // under the watcher on the next fault.
+        //
+        // A claim whose driver followed the move keeps it: the driver is in the same body,
+        // and the claim is what keeps that body alive. The body keeps its own name, which
+        // is the row the operator lists, while the address it is on changes.
+        //
+        // The release is not undone if the target never answers. The claim named a body
+        // that left the server it named, and a body nobody claims is what #261 says a
+        // failed target leaves behind. The address is the target's, because the leg is
+        // still pointed at the body's old address until the adapter dials.
+        if (!isAttached() && spectators.size === 0 && claimedBody !== null &&
+            typeof frontLeg?.releaseClaimOn === 'function') {
+          const released = frontLeg.releaseClaimOn(claimedBody)
+          if (released !== null) {
+            log('claimReleased', {
+              body: claimedBody,
+              on: addressName(target.host, target.port),
+              claimedBy: released.name
+            })
+          }
+        }
+      }
       // #22: after a restore the cache holds the snapshot the client was put
       // back on. The returning backend is a fresh session, and its frames must
       // not append to that snapshot: the client already has it, and a later
@@ -2788,6 +2818,16 @@ export function createMonoplayer ({
     }
   }
 
+  // #1015: the address of the body the lane is serving, as the backend leg has it. A
+  // refusal names this, because a body a transfer moved keeps its own name while the
+  // server it is on changes (#889 spells the address). Null when the leg names none, so
+  // a sentence falls back to the body's own name rather than inventing a host.
+  function servingAddress () {
+    const target = backendLeg?.target ?? claimDial?.target ?? null
+    if (target === null || typeof target?.host !== 'string' || !Number.isInteger(target?.port)) return null
+    return addressName(target.host, target.port)
+  }
+
   // A granted claim asks for the body the frame named, and this is the only place
   // the puppet dials on a claim: with nobody claiming, nothing is connected (Q6).
   // One body at a time, because the session holds one backend connection. The
@@ -2797,18 +2837,27 @@ export function createMonoplayer ({
   // is the reconnect machine's (#261).
   async function connectClaimedBody ({ body = null, server = null, target = null, name = null } = {}) {
     if (cfg.picker !== true) return { connected: false, reason: 'picker_off', body }
-    // One body at a time, and the same body is still one. A claim that returns to
-    // the body this session already dialled waits on that body again. A different
-    // body is refused because the session holds one backend connection. The cache
-    // can tell two bodies apart, but a leg per body is #261 and a channel to
-    // deliver through is #269.
-    // The body this session dialled, without `claimBodyId`'s configured fallback: a
-    // claim on the body the lane was configured with has dialled nothing yet, so it
-    // is no second body to refuse.
-    const serving = claimDial?.body ?? claimedBody
-    if (serving !== null && body !== serving) {
-      log('claimDialRefused', { body, reason: 'one_body', claimed: serving })
-      return { connected: false, reason: 'one_body', body: serving }
+    // #1015: one body at a time, and the body the session holds is the one that refuses.
+    // The decision is the core's (src/core/body-availability.js, `bodyAvailability`), so
+    // the dial and the sentence cannot answer it two ways. A body the session has let go
+    // of, ended on request or lost with nobody claiming it, holds nothing, so the next
+    // claim dials the server the player asked for.
+    //
+    // The two body names are passed apart on purpose. The body a dial is in flight for is
+    // not yet the body served, and the answer names whichever of the two holds the lane.
+    const answer = bodyAvailability({
+      body,
+      dialled: claimDial?.body ?? null,
+      served: claimedBody,
+      state: session.state
+    })
+    if (!answer.available) {
+      // The refusal carries both names a sentence needs: the body that holds the lane, and
+      // the address it is on now. A body a transfer moved keeps its own name, so the two
+      // are not the same string.
+      const on = servingAddress()
+      log('claimDialRefused', { body, reason: answer.reason, claimed: answer.held, claimedOn: on })
+      return { connected: false, reason: answer.reason, body: answer.held, on }
     }
     if (target === null || typeof target?.host !== 'string' || !Number.isInteger(target?.port)) {
       log('claimDialRefused', { body, reason: 'no_target' })
@@ -2833,8 +2882,12 @@ export function createMonoplayer ({
     // budget spent) or `down` (nobody claimed it, or somebody ended it). All three
     // are stages with no session, and the claim is what leaves them.
     if (session.state !== STATES.BOOT && session.state !== STATES.FAILED && session.state !== STATES.DOWN) {
-      log('claimDialRefused', { body, reason: 'session_busy', state: session.state })
-      return { connected: false, reason: 'session_busy', body }
+      // #1015: the answer above was for this body, so the address is the server the lane
+      // is on. Without it the title would say the lane is serving another body while it is
+      // serving the one the player clicked.
+      const on = servingAddress()
+      log('claimDialRefused', { body, reason: 'session_busy', state: session.state, claimedOn: on })
+      return { connected: false, reason: 'session_busy', body, on }
     }
     const dial = { host: target.host, port: target.port }
     // A claim is a fresh login on a server that never saw the puppet: no transfer

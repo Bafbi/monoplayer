@@ -2139,10 +2139,11 @@ function createFrontLeg ({
   // The body did not let the client in, in any of the three ways that happens: an
   // address its row cannot give, a dial refused or never warmed, and a warm body
   // with nothing cached. One place answers all three, so the count, the log line
-  // and the sentence cannot drift apart. The client reads the list again, titled
-  // with the body that did not answer, and its claim stands (#267), so it may click
-  // Claim again.
-  function restoreClaimedPicker (client, claim, reason, detail = null) {
+  // and the sentence cannot drift apart. The client reads the list again, titled with
+  // which of the four facts refused it (#1015), and its claim stands (#267) unless the
+  // lane had no free body for it. A claim that dialled nothing holds nothing, so either
+  // way the client may click Claim again.
+  function restoreClaimedPicker (client, claim, reason, detail = null, on = null) {
     metrics.claimRestored++
     log('pickerClaimRestored', {
       username: client.username ?? null,
@@ -2150,9 +2151,19 @@ function createFrontLeg ({
       body: claim.body,
       server: claim.server,
       reason,
+      on,
       detail
     })
-    sendPickerDialog(client, { title: claimRestoreTitle({ server: claim.server }) })
+    // #1015: a claim the lane refused for a body it was already serving dialled nothing,
+    // so it holds nothing. Released here, the row it named goes back to unclaimed and a
+    // second player is not refused a body nobody ever entered. That release is `one_body`'s
+    // alone: `session_busy` can be the body the claim names, which the dev lane restored a
+    // granted claim with (src/service/start-live.js), and that claim is the body's
+    // keep-alive (#261), so it stands.
+    if (reason === 'one_body') releaseClaimOf(client, reason)
+    // #1015: the title names which fact refused the landing. `on` is the server the lane's
+    // body is on, and only a lane-limit refusal names it.
+    sendPickerDialog(client, { title: claimRestoreTitle({ server: claim.server, reason, on }) })
   }
 
   // The dial answered. A body that is up continues the client's own phase; one
@@ -2170,7 +2181,7 @@ function createFrontLeg ({
       return
     }
     if (outcome.connected !== true) {
-      restoreClaimedPicker(client, claim, outcome.reason ?? 'body_unreachable', outcome.detail ?? null)
+      restoreClaimedPicker(client, claim, outcome.reason ?? 'body_unreachable', outcome.detail ?? null, outcome.on ?? null)
       return
     }
     landClaimedClient(client, claim, outcome)
@@ -2362,6 +2373,39 @@ function createFrontLeg ({
       reason: outcome.reason,
       claimedBy: outcome.claim?.name ?? null
     }
+  }
+
+  // #1015: a claim a refused landing dialled nothing for, released. The board's own rule
+  // is that a claim is held by the connection that made it (#267); this is the same
+  // release, taken while the connection is still open, because the body the claim names was
+  // never entered. A connection that holds nothing releases nothing.
+  function releaseClaimOf (client, reason) {
+    const released = claims.release(holderIds.get(client))
+    if (released === null) return
+    record(client, 'pickerClaimReleased', {
+      username: client.username ?? null,
+      uuid: client.uuid ?? null,
+      body: released.body,
+      server: released.server,
+      claimedBy: released.name,
+      reason: 'landing_refused',
+      refusal: reason
+    })
+  }
+
+  // #1015: the body moved, so a claim nobody is left in is released. The core calls this
+  // when a transfer takes the body to another server and no driver or watcher is left with
+  // it. The board's own rule is that a claim is held by the connection that made it (#267);
+  // this is the same release, taken while that connection is still open, because the player
+  // is no longer in the body the claim names. A body nobody claims can then be ended from
+  // the row the player clicked.
+  //
+  // The record is the core's, because there is no connection here to name: the caller
+  // writes `claimReleased` with the body, the address it is on now and who claimed it.
+  function releaseClaimOn (body) {
+    const held = claims.claimOn(body)
+    if (held === null) return null
+    return claims.release(held.holder)
   }
 
   // #267: one claim, recorded where the client answers. The refusal carries the
@@ -3123,6 +3167,10 @@ function createFrontLeg ({
     // would arm a retry, so a body nobody holds stays down and a body somebody holds
     // is kept, and neither answer is a copy of the board that could drift.
     claimOn (body) { return claims.claimOn(body) },
+    // #1015: the body a claim names moved to another server with nobody left in it. The
+    // claim is released, so the row it named stops reading claimed and a player can end the
+    // body. Null when no claim named it.
+    releaseClaimOn (body) { return releaseClaimOn(body) },
     // #627: the window's own numbers, which the lane snapshot carries. The leg holds
     // the policy, so the core reads them here instead of keeping a copy.
     preAuthStats () { return preAuthWindow.stats() },

@@ -277,6 +277,14 @@ export function createFakeFrontLeg () {
       claims.release(held.holder)
       return true
     },
+    // #1015: the real leg releases a claim when a transfer takes its body away with
+    // nobody in it, so the double releases the same row the board holds. A test that
+    // drives a followed move reads no claim on the body afterwards.
+    releaseClaimOn (body) {
+      const held = claims.claimOn(body)
+      if (held === null) return null
+      return claims.release(held.holder)
+    },
   }
 
   // #918: sealed at the double's own return, as src/legs/live-front.js's is.

@@ -301,6 +301,11 @@ watches it in spectator mode, and the watching client's report records what that
 read. Both deployed lanes serve a picker since #579, so a body is claimable on either.
 What neither can do yet is admit the second client.
 
+A two-server test hits the lane's own limit before it hits anything else: one session
+serves one body, so a claim on a second server is refused with `one_body` while the
+first is up, and the sentence names the server that holds it (#1015). That row's
+Disconnect ends the body and frees the seat; then the second claim dials.
+
 The dev lane is the one a claim reaches without the live servers. It runs its front with
 `MONOPLAYER_PICKER=1`, seeds the one row a client is offered from
 `allowed-servers.json` (`paper.monoplayer-dev.svc.cluster.local:25565`), publishes the

@@ -286,6 +286,50 @@ test('#258 the picker a refused landing returns to names the body that did not a
   assert.equal(claimFailureText({}), 'Monoplayer: that server accepted the connection and could not be entered.')
 })
 
+// #1015: the sentence a player reads. Four facts, and a player acts on each one
+// differently: no free body (name the server that holds it), a dial that never answered,
+// a server that answered and could not be entered, and the lane's own failure. "did not
+// answer" for a server that answered is what sent the operator to debug a working machine.
+test('#1015 the restore title names which fact refused the landing', () => {
+  assert.equal(
+    claimRestoreTitle({ server: 'funblocks.fr:25565', reason: 'one_body', on: 'sky-2.excalia.fr:25565' }),
+    'Choose a server - this lane is serving sky-2.excalia.fr:25565, so it cannot serve funblocks.fr:25565 yet'
+  )
+  // A lane that is busy with no body to name says that, and never that the server did
+  // not answer. `session_busy` can be the body the player clicked, which is a lane fact
+  // and not a server one.
+  assert.equal(
+    claimRestoreTitle({ server: 'funblocks.fr:25565', reason: 'one_body' }),
+    'Choose a server - this lane is busy, so it cannot serve funblocks.fr:25565 yet'
+  )
+  // The dial never opened a session.
+  assert.equal(
+    claimRestoreTitle({ server: 'funblocks.fr:25565', reason: 'connect_failed' }),
+    'Choose a server - funblocks.fr:25565 did not answer'
+  )
+  // The session opened and the server would not take the client in.
+  for (const reason of ['body_not_warm', 'no_cached_configuration']) {
+    assert.equal(
+      claimRestoreTitle({ server: 'funblocks.fr:25565', reason }),
+      'Choose a server - the server at funblocks.fr:25565 answered and could not be entered',
+      reason
+    )
+  }
+  // The lane failed and the server was never asked, which is not the server's fault and
+  // is not the player's either.
+  for (const reason of ['no_lander', 'no_wait', 'landing_threw', 'landing_rejected', 'no_answer', 'body_unreachable', 'picker_off']) {
+    assert.equal(
+      claimRestoreTitle({ server: 'funblocks.fr:25565', reason }),
+      'Choose a server - this lane could not join funblocks.fr:25565',
+      reason
+    )
+  }
+  // The facts a reader could confuse are never the same words.
+  const titles = new Set(['one_body', 'connect_failed', 'body_not_warm', 'no_lander']
+    .map(reason => claimRestoreTitle({ server: 'funblocks.fr:25565', reason, on: 'sky-2.excalia.fr:25565' })))
+  assert.equal(titles.size, 4, 'four families, four sentences')
+})
+
 test('#258 a row with no address is offered and cannot be landed', () => {
   const [row] = pickerRows([{ name: 'sky', state: 'down' }])
   assert.equal(pickTarget(row.name), null)

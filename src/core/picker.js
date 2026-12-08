@@ -470,9 +470,65 @@ export function pickUnknownText ({ id = null } = {}) {
 // #258: the list a client comes back to when the body it claimed did not let it
 // in. The title names that body, so a failed landing is a choice the client can
 // make again rather than a dialog nobody will read.
-export function claimRestoreTitle ({ server = null } = {}) {
+//
+// #1015: four facts refuse a landing, and a player acts on each one differently. The
+// lane has no free body, so the title names the server that body is on, and the player
+// can go and end it. The dial never answered, so the player's next move is to check the
+// server. The server answered and would not take the client in, so the machine is up and
+// the join is what failed. The lane itself failed and the server was never asked, which
+// is nobody's server's fault. One title for all of them told a player with a working
+// server in front of them that it was down, which sends them to debug the wrong machine.
+//
+// One reason, one family, in the map below, so a reason a caller starts returning fails
+// the guard in test/tooling/claim-landing-title.test.js rather than falling into a
+// sentence about a server that is answering. `on` is the address the lane's own body is
+// on, and only the lane-limit family reads it.
+export const CLAIM_LANDING_FAMILIES = Object.freeze({
+  // The lane has no free body for this row: the session is on a body it has not let go
+  // of, so the row's server was never asked.
+  one_body: 'lane_limit',
+  session_busy: 'lane_limit',
+  // The dial never opened a session: no answer, a refused socket, a name that is not an
+  // address, or a name whose SRV record an operator has to fix.
+  connect_failed: 'dial',
+  target_refused: 'dial',
+  srv_unresolved: 'dial',
+  no_target: 'dial',
+  no_address: 'dial',
+  // The session opened and the client could not be put into the body. This is the one
+  // family whose sentence says the machine answered, which is the whole point of it.
+  body_not_warm: 'answered',
+  no_cached_configuration: 'answered',
+  // The lane failed, and the server was not asked. A player reads that this is not about
+  // their server, and the operator reads the record: no landing function wired, a clock
+  // that could not wait, a landing that threw.
+  no_lander: 'lane',
+  no_wait: 'lane',
+  landing_threw: 'lane',
+  landing_rejected: 'lane',
+  no_answer: 'lane',
+  body_unreachable: 'lane',
+  picker_off: 'lane'
+})
+
+export function claimRestoreTitle ({ server = null, reason = null, on = null } = {}) {
   const named = server === null ? 'that server' : server
-  return 'Choose a server - ' + named + ' did not answer'
+  switch (CLAIM_LANDING_FAMILIES[reason] ?? null) {
+    case 'lane_limit':
+      // The lane's own body, named when there is one. A lane that is busy with no body to
+      // name says that instead of inventing another server.
+      return on === null || on === undefined
+        ? 'Choose a server - this lane is busy, so it cannot serve ' + named + ' yet'
+        : 'Choose a server - this lane is serving ' + on + ', so it cannot serve ' + named + ' yet'
+    case 'answered':
+      return 'Choose a server - the server at ' + named + ' answered and could not be entered'
+    case 'lane':
+      return 'Choose a server - this lane could not join ' + named
+    default:
+      // A dial that never opened a session: answered nothing, refused the socket, or
+      // named no address. They are one fact to the player.
+      return 'Choose a server - ' + named + ' did not answer'
+  }
 }
 
 // #258: the sentence a client gets when its claim was granted and the body could

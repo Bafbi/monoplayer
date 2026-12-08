@@ -112,6 +112,35 @@ test('a followed transfer starts the client\'s configuration on the intent, befo
   assert.equal(relayed[0].meta.state, 'configuration')
 })
 
+// #1015: the other half of the transfer decision. A claim whose driver followed the move
+// keeps it: the driver is in the same body, the body keeps its own name, and the claim is
+// what keeps that body alive through a later fault (#261). Releasing it here would pass
+// every other case in this change, so this is the one that holds the predicate.
+test('#1015 a transfer on the kept connection keeps the driver\'s claim', async () => {
+  const rig = makeSeamless({ picker: true })
+  const TARGET = { host: '127.0.0.1', port: 25566 }
+  const body = pickSlug(TARGET.host + ':' + TARGET.port)
+  const dial = rig.core.connectClaimedBody({ body, target: TARGET })
+  await Promise.resolve()
+  warmBackend(rig)
+  rig.clock.tick(50)
+  assert.equal((await dial).connected, true, 'the fixture body lands')
+
+  // The claim, and the driver standing in the body it names.
+  rig.frontLeg.claim(body, { name: 'Pilot' })
+  attach(rig)
+
+  rig.backendLeg.deliver({ state: 'play', ...transfer() })
+  assert.equal(rig.core.session.state, 'transferring', 'the client keeps its connection')
+  rig.clock.tick(1000)
+  assert.deepEqual(rig.events.at(-1).target, { host: 'sky-2.excalia.fr', port: 25565 })
+
+  // The same body on another server: the hold is the driver's and the driver is in it, so
+  // the claim it names is still the one that keeps the body alive.
+  assert.equal(rig.frontLeg.claimOn(body).name, 'Pilot', 'the claim is still the driver\'s')
+  assert.equal(rig.core.claimedBody, body, 'and the body keeps its own name across the move')
+})
+
 test('a dial the target closes before its first frame is retried, not read as the target dying', () => {
   const rig = makeSeamless()
   warmBackend(rig)
