@@ -18,30 +18,16 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { makeCore } from '../support/harness.js'
+import { makeCore, warmACore } from '../support/harness.js'
 
 const PLAYER = '0d8ea4d6-0b44-472b-b0d3-bb3db38c2a44'
 const SECOND = '3f7f2c60-5fd1-4b3c-94b7-000000000042'
 
-// The join prefix the cache warms on: the warm marker is chunk_batch_finished.
-function joinPrefix (rig) {
-  for (const frame of [
-    { name: 'login', data: { entityId: 42, viewDistance: 10 } },
-    { name: 'game_state_change', data: { reason: 13, gameMode: 0 } },
-    { name: 'position', data: { teleportId: 9, x: 0.5, y: 1.62, z: 0.5, yaw: 0, pitch: 0 } },
-    { name: 'chunk_batch_start', data: {} },
-    { name: 'map_chunk', data: { x: 0, z: 0 } },
-    { name: 'chunk_batch_finished', data: {} }
-  ]) rig.backendLeg.deliver({ state: 'play', ...frame })
-}
-
-// One core warmed by a prefix, with a listener on the event.
+// One core warmed by the join prefix, with a listener on the event.
 function warmCore () {
   const rig = makeCore()
-  rig.backendLeg.deliver({ state: 'configuration', name: 'registry_data', data: {} })
-  joinPrefix(rig)
-  assert.equal(rig.core.cache.warm, true, 'the prefix warmed the cache')
-  assert.equal(rig.core.session.warmReady, true, 'and the session, which is the attach gate')
+  warmACore(rig)
+  assert.equal(rig.core.session.warmReady, true, 'the prefix warmed the session, which is the attach gate')
   const events = []
   rig.core.on('attach', event => events.push(event))
   return { rig, events }
@@ -109,7 +95,9 @@ test('#683 a deferred replay publishes when it happens, against the state it rep
   assert.deepEqual(events, [], 'a call that replays nothing publishes nothing')
 
   rig.backendLeg.deliver({ state: 'configuration', name: 'finish_configuration', data: {} })
-  joinPrefix(rig)
+  // The configuration phase arrived frame by frame above, so the fixture adds the
+  // play prefix alone.
+  warmACore(rig, { configuration: [] })
 
   assert.equal(events.length, 1, 'the deferred replay publishes one event, where it happens')
   const [event] = events

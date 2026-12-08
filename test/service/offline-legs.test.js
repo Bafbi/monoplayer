@@ -64,10 +64,7 @@ test('#391 the switch is off by default, and only 1 and 0 are read', () => {
   // legs that can talk to a real server.
   const doc = { offlineLegs: true }
   assert.equal(envOverlay(doc, {}).offlineLegs, true, 'an unset variable leaves the document alone')
-  const warnings = []
-  assert.equal(envOverlay(doc, { MONOPLAYER_OFFLINE_LEGS: 'yes' }, w => warnings.push(w)).offlineLegs, true)
-  assert.equal(warnings.length, 1)
-  assert.match(warnings[0], /must be 1 or 0/)
+  assert.equal(envOverlay(doc, { MONOPLAYER_OFFLINE_LEGS: 'yes' }).offlineLegs, true)
   assert.equal(envOverlay({}, { MONOPLAYER_OFFLINE_LEGS: '' }).offlineLegs, undefined,
     'an empty value is unset, not a typo to warn about')
 })

@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { loadConfig } from '../../src/service/monoplayer.js'
 import { pickSlug } from '../../src/core/picker.js'
-import { makeCore } from '../support/harness.js'
+import { makeCore, warmACore } from '../support/harness.js'
 
 const PLAYER = '0d8ea4d6-0b44-472b-b0d3-bb3db38c2a44'
 const BUFFER = name => Buffer.from(`backend:${name}`)
@@ -16,18 +16,6 @@ function makeSeamless (config = {}) {
   return makeCore({
     config: { ...config, transfer: { ...(config.transfer ?? {}), keepConnection: true } }
   })
-}
-
-function warmBackend ({ backendLeg, core }) {
-  backendLeg.deliver({ state: 'configuration', name: 'registry_data', data: {} })
-  for (const frame of [
-    { name: 'login', data: { entityId: 42 } },
-    { name: 'game_state_change', data: { reason: 13, gameMode: 0 } },
-    { name: 'position', data: { teleportId: 9, x: 0.5, y: 1.62, z: 0.5, yaw: 0, pitch: 0 } },
-    { name: 'map_chunk', data: { x: 0, z: 0 } },
-    { name: 'chunk_batch_finished', data: {} }
-  ]) backendLeg.deliver({ state: 'play', ...frame })
-  assert.equal(core.cache.warm, true)
 }
 
 function attach ({ frontLeg, core }) {
@@ -73,7 +61,7 @@ function assertNotice (frontLeg, pattern) {
 
 test('a followed transfer starts the client\'s configuration on the intent, before any dial', () => {
   const rig = makeSeamless()
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
 
   const framesBefore = rig.frontLeg.frames().length
@@ -122,7 +110,7 @@ test('#1015 a transfer on the kept connection keeps the driver\'s claim', async 
   const body = pickSlug(TARGET.host + ':' + TARGET.port)
   const dial = rig.core.connectClaimedBody({ body, target: TARGET })
   await Promise.resolve()
-  warmBackend(rig)
+  warmACore(rig)
   rig.clock.tick(50)
   assert.equal((await dial).connected, true, 'the fixture body lands')
 
@@ -143,7 +131,7 @@ test('#1015 a transfer on the kept connection keeps the driver\'s claim', async 
 
 test('a dial the target closes before its first frame is retried, not read as the target dying', () => {
   const rig = makeSeamless()
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
   const before = rig.core.cache.snapshot()
 
@@ -177,7 +165,7 @@ test('a dial the target closes before its first frame is retried, not read as th
 
 test('the same connection lands on the target: configuration, finish, login, state', () => {
   const rig = makeSeamless()
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
   const mark = rig.frontLeg.frames().length
 
@@ -206,7 +194,7 @@ test('the same connection lands on the target: configuration, finish, login, sta
 
 test("#260 a move dials another body, and the target's frames land in that body's cache", () => {
   const rig = makeSeamless()
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
   const sourceBody = pickSlug(rig.core.config.backend.host + ':' + rig.core.config.backend.port)
   const sourceCache = rig.core.cache
@@ -232,7 +220,7 @@ test("#260 a move dials another body, and the target's frames land in that body'
 
 test("#260 a failed move puts the snapshot back in its own body's cache, and releases the target's", () => {
   const rig = makeSeamless()
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
   const sourceCache = rig.core.cache
   const before = sourceCache.snapshot()
@@ -256,7 +244,7 @@ test("#260 a failed move puts the snapshot back in its own body's cache, and rel
 
 test('a target that never answers is restored on the round the intent opened', () => {
   const rig = makeSeamless()
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
   const before = rig.core.cache.snapshot()
   const mark = rig.frontLeg.frames().length
@@ -308,7 +296,7 @@ test('a target that never answers is restored on the round the intent opened', (
 
 test('a target that dies mid-reconfiguration restores the previous configuration and state', () => {
   const rig = makeSeamless()
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
   const mark = rig.frontLeg.frames().length
 
@@ -341,7 +329,7 @@ test('a target that dies mid-reconfiguration restores the previous configuration
 
 test('a move does not release the client into a target cache with no chunk data', () => {
   const rig = makeSeamless()
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
 
   rig.backendLeg.deliver({ state: 'play', ...transfer() })
@@ -373,7 +361,7 @@ test('a move does not release the client into a target cache with no chunk data'
 
 test('the restored cache is released once, on the dial that follows the restore', () => {
   const rig = makeSeamless()
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
 
   rig.backendLeg.deliver({ state: 'play', ...transfer() })
@@ -395,7 +383,7 @@ test('the restored cache is released once, on the dial that follows the restore'
 
 test('start_configuration re-enters configuration on the same connection', () => {
   const rig = makeSeamless()
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
   const mark = rig.frontLeg.frames().length
 
@@ -423,7 +411,7 @@ test('start_configuration re-enters configuration on the same connection', () =>
 
 test('a followed transfer while detached still moves the puppet and sends no notice', () => {
   const rig = makeSeamless()
-  warmBackend(rig)
+  warmACore(rig)
 
   rig.backendLeg.deliver({ state: 'play', ...transfer() })
   assert.equal(rig.frontLeg.frames().length, 0)
@@ -439,7 +427,7 @@ test('a followed transfer while detached still moves the puppet and sends no not
 
 test('follow disabled keeps the session and sends the refusal notice', () => {
   const rig = makeSeamless({ transfer: { follow: false } })
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
 
   rig.backendLeg.deliver({ state: 'play', ...transfer() })
@@ -452,7 +440,7 @@ test('follow disabled keeps the session and sends the refusal notice', () => {
 
 test('an invalid target is refused without ending the session', () => {
   const rig = makeSeamless()
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
 
   rig.backendLeg.deliver({ state: 'play', name: 'transfer', buffer: BUFFER('transfer'), data: { host: '', port: 0 } })
@@ -463,7 +451,7 @@ test('an invalid target is refused without ending the session', () => {
 
 test('a repeated target is refused as a loop after a completed move', () => {
   const rig = makeSeamless()
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
 
   rig.backendLeg.deliver({ state: 'play', ...transfer('sky-2.excalia.fr', 25565) })
@@ -480,7 +468,7 @@ test('a repeated target is refused as a loop after a completed move', () => {
 
 test('the chain limit refuses the hop beyond it', () => {
   const rig = makeSeamless({ transfer: { chainLimit: 1 } })
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
 
   rig.backendLeg.deliver({ state: 'play', ...transfer('a.excalia.fr', 25565) })
@@ -495,7 +483,7 @@ test('the chain limit refuses the hop beyond it', () => {
 
 test('connection-control frames are blocked in both states', () => {
   const rig = makeSeamless()
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
 
   const before = rig.frontLeg.frames().length
@@ -514,7 +502,7 @@ test('connection-control frames are blocked in both states', () => {
 
 test('#16 a control dialog crosses while connection control stays contained', () => {
   const rig = makeSeamless()
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
   const before = rig.frontLeg.frames().length
 
@@ -539,7 +527,7 @@ test('#16 a control dialog crosses while connection control stays contained', ()
 
 test('login is cached for replay but never relayed into a live session', () => {
   const rig = makeSeamless()
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
 
   const before = rig.frontLeg.frames().length
@@ -550,7 +538,7 @@ test('login is cached for replay but never relayed into a live session', () => {
 
 test('ping_response is relayed live but never cached', () => {
   const rig = makeSeamless()
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
 
   const before = rig.frontLeg.frames().length
@@ -578,7 +566,7 @@ test('configuration transfer is blocked and configuration ping is answered per-l
 
 test('a target that dies after its play login still restores the configuration round', () => {
   const rig = makeSeamless()
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
   const mark = rig.frontLeg.frames().length
 
@@ -610,7 +598,7 @@ test('a target that dies after its play login still restores the configuration r
 
 test('a target that dies after the client finished is restored through a new round', () => {
   const rig = makeSeamless()
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
 
   rig.backendLeg.deliver({ state: 'play', ...transfer() })
@@ -633,7 +621,7 @@ test('a target that dies after the client finished is restored through a new rou
 
 test('a stalled reconfiguration is restored when its deadline passes', () => {
   const rig = makeSeamless()
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
 
   rig.backendLeg.deliver({ state: 'play', ...transfer() })
@@ -678,7 +666,7 @@ test('the reconfiguration deadline is configurable and validated', () => {
 
 test('a restore round the client never finishes detaches it at the deadline', () => {
   const rig = makeSeamless()
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
 
   rig.backendLeg.deliver({ state: 'play', ...transfer() })
@@ -698,7 +686,7 @@ test('a restore round the client never finishes detaches it at the deadline', ()
 
 test('with the kept connection off, a transfer detaches and rejoins', () => {
   const rig = makeCore({ config: { transfer: { keepConnection: false } } })
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
 
   rig.backendLeg.deliver({ state: 'play', ...transfer() })
@@ -716,7 +704,7 @@ test('with the kept connection off, a transfer detaches and rejoins', () => {
 
 test('with the kept connection off, a reconfiguration detaches and reconnects', () => {
   const rig = makeCore({ config: { transfer: { keepConnection: false } } })
-  warmBackend(rig)
+  warmACore(rig)
   attach(rig)
 
   rig.backendLeg.deliver({ state: 'play', name: 'start_configuration', buffer: BUFFER('start_configuration'), data: {} })

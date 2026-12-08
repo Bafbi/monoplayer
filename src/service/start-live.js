@@ -436,43 +436,36 @@ export function envOverlay (doc, env = process.env, warn = () => {}) {
   if (env.MONOPLAYER_ALLOWED_SERVERS_SEED) control.allowedServersSeed = env.MONOPLAYER_ALLOWED_SERVERS_SEED
   if (Object.keys(control).length) out.control = control
   if (env.MONOPLAYER_DIALOG_ACTION) out.dialogAction = env.MONOPLAYER_DIALOG_ACTION
-  // #257: the picker. Only "1" and "0" are read, so a typo leaves the lane
-  // refusing a backendless join the way it always did.
-  const pickerRaw = env.MONOPLAYER_PICKER
-  if (pickerRaw === '1' || pickerRaw === '0') {
-    out.picker = pickerRaw === '1'
-  } else if (pickerRaw !== undefined && pickerRaw !== '') {
-    warn('MONOPLAYER_PICKER must be 1 or 0; ignoring ' + pickerRaw)
+  // The switch a lane turns something on or off with reads only "1" and "0", and
+  // an unset variable is not a value: the document keeps what it already said.
+  // A typo is named with the variable it was set on and ignored, because the mode
+  // on the far side of the switch must never be reached by accident.
+  const booleanSwitch = (raw, variable) => {
+    if (raw === '1' || raw === '0') return raw === '1'
+    if (raw !== undefined && raw !== '') warn(variable + ' must be 1 or 0; ignoring ' + raw)
+    return undefined
   }
-  // #391: the offline legs. Only "1" and "0" are read, so a typo leaves the lane
-  // on the live legs, which is the only safe thing for it to be: the mode that
-  // asks no server who a client is must never be reached by accident.
-  const offlineRaw = env.MONOPLAYER_OFFLINE_LEGS
-  if (offlineRaw === '1' || offlineRaw === '0') {
-    out.offlineLegs = offlineRaw === '1'
-  } else if (offlineRaw !== undefined && offlineRaw !== '') {
-    warn('MONOPLAYER_OFFLINE_LEGS must be 1 or 0; ignoring ' + offlineRaw)
-  }
+  // #257: the picker, so a typo leaves the lane refusing a backendless join the
+  // way it always did.
+  const picker = booleanSwitch(env.MONOPLAYER_PICKER, 'MONOPLAYER_PICKER')
+  if (picker !== undefined) out.picker = picker
+  // #391: the offline legs, so a typo leaves the lane on the live legs, the only
+  // safe thing for it to be.
+  const offlineLegs = booleanSwitch(env.MONOPLAYER_OFFLINE_LEGS, 'MONOPLAYER_OFFLINE_LEGS')
+  if (offlineLegs !== undefined) out.offlineLegs = offlineLegs
   if (env.MONOPLAYER_VERSION) out.version = env.MONOPLAYER_VERSION
   if (env.MONOPLAYER_CHAT) out.chat = env.MONOPLAYER_CHAT
-  // The kept connection (#22) is on in the defaults; this switch lets a lane
-  // turn it off without moving that default. Only "1" and "0" are read, so a
-  // typo cannot silently change what a deployed lane does with a transfer.
-  const keepRaw = env.MONOPLAYER_TRANSFER_KEEP_CONNECTION
-  if (keepRaw === '1' || keepRaw === '0') {
-    out.transfer = { ...doc.transfer, keepConnection: keepRaw === '1' }
-  } else if (keepRaw !== undefined && keepRaw !== '') {
-    warn('MONOPLAYER_TRANSFER_KEEP_CONNECTION must be 1 or 0; ignoring ' + keepRaw)
-  }
-  // #99: the human's own player wears the puppet's skin. On in the defaults;
-  // this switch turns it off for a lane without moving that default. Only "1" and
-  // "0" are read, so a typo cannot silently change what a lane shows the human.
-  const skinRaw = env.MONOPLAYER_SKIN_SHOW_PUPPET
-  if (skinRaw === '1' || skinRaw === '0') {
-    out.skin = { ...doc.skin, showPuppetSkin: skinRaw === '1' }
-  } else if (skinRaw !== undefined && skinRaw !== '') {
-    warn('MONOPLAYER_SKIN_SHOW_PUPPET must be 1 or 0; ignoring ' + skinRaw)
-  }
+  // The kept connection (#22) is on in the defaults; this switch lets a lane turn
+  // it off without moving that default, so a typo cannot silently change what a
+  // deployed lane does with a transfer.
+  const keepConnection = booleanSwitch(env.MONOPLAYER_TRANSFER_KEEP_CONNECTION,
+    'MONOPLAYER_TRANSFER_KEEP_CONNECTION')
+  if (keepConnection !== undefined) out.transfer = { ...doc.transfer, keepConnection }
+  // #99: the human's own player wears the puppet's skin. On in the defaults; this
+  // switch turns it off for a lane without moving that default, so a typo cannot
+  // silently change what a lane shows the human.
+  const showPuppetSkin = booleanSwitch(env.MONOPLAYER_SKIN_SHOW_PUPPET, 'MONOPLAYER_SKIN_SHOW_PUPPET')
+  if (showPuppetSkin !== undefined) out.skin = { ...doc.skin, showPuppetSkin }
   // A deployed puppet keeps reconnecting by default: the backend can restart,
   // and giving up after one attempt leaves the front alive with no session. A
   // config document may set a budget, and this env var may override it. Either

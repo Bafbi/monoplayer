@@ -47,6 +47,7 @@ import { offlineUuid } from '../../src/legs/offline-identity.js'
 import { buildCustomClickAction } from '../../src/core/dialog-codec.js'
 import { PICK_QUIT_ID, buildPickAnswer, pickIdFor, pickSlug, pickTarget, pickerQuitText, verbIdFor } from '../../src/core/picker.js'
 import { CHANNEL_ROLES } from '../../src/core/channels.js'
+import { settleUntil } from '../support/settle.js'
 
 const VERSION = '26.2'
 const NAME = 'Probe'
@@ -56,16 +57,6 @@ const SLUG = pickSlug(SERVER)
 // than the list it came from.
 const DROPPED = 'nether:25565'
 const BASELINE = readConfigurationBaseline()
-
-// Ten seconds fails a hang well inside one gate cycle: this file runs in under two
-// seconds, and a box running several agents gets the headroom.
-async function settleUntil (read, label, timeoutMs = 10_000) {
-  const started = Date.now()
-  while (!read()) {
-    if (Date.now() - started > timeoutMs) throw new Error('timed out waiting for ' + label)
-    await new Promise(resolve => setTimeout(resolve, 20))
-  }
-}
 
 // The ids a dialog carries, read off the frame the client decoded: what the client
 // was offered, not a constant this file chose.

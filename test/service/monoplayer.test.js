@@ -6,36 +6,19 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { SENTINEL, redact } from '../../src/observability/redact.js'
 import { pickSlug } from '../../src/core/picker.js'
-import { makeCore } from '../support/harness.js'
+import { makeCore, warmACore } from '../support/harness.js'
 
 const PLAYER = '0d8ea4d6-0b44-472b-b0d3-bb3db38c2a44'
 const OTHER = '3f7f2c60-5fd1-4b3c-94b7-000000000042'
 const BLANK = name => Buffer.from(`backend:${name}`)
 
-// Scripted warmup: configuration prefix, then the play join prefix that ends
-// at chunk_batch_finished (the cache warm marker).
-function warmBackend ({ backendLeg, core }) {
-  const config = [
-    { state: 'configuration', name: 'registry_data', data: {} },
-    { state: 'configuration', name: 'select_known_packs', data: {} },
-    { state: 'configuration', name: 'keep_alive', data: { keepAliveId: 'cfg-1' } } // never cached/replayed
-  ]
-  for (const f of config) backendLeg.deliver(f)
-
-  const join = [
-    { name: 'login', data: { entityId: 42 } },
-    { name: 'game_state_change', data: { reason: 13, gameMode: 0 } },
-    { name: 'position', data: { teleportId: 9, x: 0.5, y: 1.62, z: 0.5, yaw: 0, pitch: 0 } },
-    { name: 'chunk_batch_start', data: {} },
-    { name: 'map_chunk', data: { x: 0, z: 0 } },
-    { name: 'chunk_batch_finished', data: {} }
-  ]
-  for (const f of join) backendLeg.deliver({ state: 'play', ...f })
-
-  assert.equal(core.session.state, 'warm')
-  assert.equal(core.session.warmReady, true)
-  assert.equal(core.session.backendLogins, 1, 'exactly one backend login after warmup')
-  assert.equal(core.cache.warm, true)
+// Scripted warmup: three configuration frames, one of them per-leg and never
+// cached, then the play join prefix that ends at the warm marker.
+function warmBackend (rig) {
+  warmACore(rig, { configuration: ['registry_data', 'select_known_packs', 'keep_alive'] })
+  assert.equal(rig.core.session.state, 'warm')
+  assert.equal(rig.core.session.warmReady, true)
+  assert.equal(rig.core.session.backendLogins, 1, 'exactly one backend login after warmup')
 }
 
 function attach ({ frontLeg, core }, uuid = PLAYER) {

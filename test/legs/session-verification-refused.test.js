@@ -36,6 +36,7 @@ import {
   refusesAsA204Does,
   withSessionserver
 } from '../support/sessionserver.js'
+import { settleUntil } from '../support/settle.js'
 
 const VERSION = '26.1'
 // The sentence the library ends this client with, written here as the library writes
@@ -79,14 +80,6 @@ function joinLane (port) {
   // client's own error event is collected rather than raised into the run.
   bot.on('error', () => {})
   return bot
-}
-
-async function settleUntil (read, label, timeoutMs = 10_000) {
-  const started = Date.now()
-  while (!read()) {
-    if (Date.now() - started > timeoutMs) throw new Error('timed out waiting for ' + label)
-    await new Promise(resolve => setTimeout(resolve, 20))
-  }
 }
 
 function recordsOf (lines, event) {

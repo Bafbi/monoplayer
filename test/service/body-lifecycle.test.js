@@ -14,34 +14,16 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { pickSlug } from '../../src/core/picker.js'
-import { makeCore } from '../support/harness.js'
+import { landABody, LANDED_BODY, makeCore, warmABody } from '../support/harness.js'
 
 const PLAYER = '0d8ea4d6-0b44-472b-b0d3-bb3db38c2a44'
 const TARGET = { host: '127.0.0.1', port: 25566 }
 const CLAIMED = { body: pickSlug(TARGET.host + ':' + TARGET.port), target: TARGET }
 
-// The body's join, cached: configuration first, then its play login and the warm
-// marker the claim landing waits on.
-function warmABody (backendLeg) {
-  backendLeg.deliver({ state: 'configuration', name: 'registry_data', buffer: Buffer.from('config:registry_data') })
-  backendLeg.deliver({ state: 'play', name: 'login', buffer: Buffer.from('play:login'), data: { entityId: 42 } })
-  backendLeg.deliver({ state: 'play', name: 'position', buffer: Buffer.from('play:position'), data: { x: 1, y: 2, z: 3 } })
-  backendLeg.deliver({ state: 'play', name: 'chunk_batch_finished', buffer: Buffer.from('marker'), data: {} })
-}
-
-async function landABody (rig) {
-  const dial = rig.core.connectClaimedBody(CLAIMED)
-  await Promise.resolve()
-  warmABody(rig.backendLeg)
-  rig.clock.tick(50)
-  const landed = await dial
-  assert.equal(landed.connected, true, 'the fixture body lands')
-  return landed
-}
 
 test('#261 a body nobody claims stays down when its session faults, and arms no retry', async () => {
   const rig = makeCore({ config: { picker: true } })
-  await landABody(rig)
+  await landABody(rig, CLAIMED)
   const cache = rig.core.cache
   assert.equal(rig.core.session.state, 'warm')
 
@@ -67,7 +49,7 @@ test('#261 a body nobody claims stays down when its session faults, and arms no 
 
 test('#261 a body whose claim is held reconnects, and comes back to the same claim', async () => {
   const rig = makeCore({ config: { picker: true } })
-  await landABody(rig)
+  await landABody(rig, CLAIMED)
   rig.frontLeg.claim(CLAIMED.body, { name: 'Pilot' })
 
   rig.backendLeg.deliverEnd({ reason: 'body_fault' })
@@ -80,7 +62,7 @@ test('#261 a body whose claim is held reconnects, and comes back to the same cla
   rig.clock.tick(1000)
   assert.equal(rig.core.session.state, 'boot')
   assert.deepEqual(rig.events.map(event => event.attempt), [1], 'the adapter is told to dial once')
-  warmABody(rig.backendLeg)
+  warmABody(rig.backendLeg, LANDED_BODY)
   assert.equal(rig.core.session.state, 'warm')
   assert.equal(rig.core.session.backendLogins, 2)
   assert.equal(rig.core.session.isAttachReady(), true, 'the body is up again, and a client may enter it')
@@ -90,7 +72,7 @@ test('#261 a body whose claim is held reconnects, and comes back to the same cla
 
 test('#261 a claim that ends while an attempt is pending spends no further attempt', async () => {
   const rig = makeCore({ config: { picker: true } })
-  await landABody(rig)
+  await landABody(rig, CLAIMED)
   rig.frontLeg.claim(CLAIMED.body, { name: 'Pilot' })
 
   rig.backendLeg.deliverEnd({ reason: 'body_fault' })
@@ -111,7 +93,7 @@ test('#261 a claim that ends while an attempt is pending spends no further attem
 
 test('#261 a body a player asked to end goes down, and its channels end with it', async () => {
   const rig = makeCore({ config: { picker: true } })
-  await landABody(rig)
+  await landABody(rig, CLAIMED)
   const cache = rig.core.cache
 
   const asked = rig.core.disconnectBody({ body: CLAIMED.body, server: CLAIMED.body, name: 'Pilot' })
@@ -136,7 +118,7 @@ test('#261 a body a player asked to end goes down, and its channels end with it'
 
 test('#261 the body a client asked to end is the body that ends', async () => {
   const rig = makeCore({ config: { picker: true } })
-  await landABody(rig)
+  await landABody(rig, CLAIMED)
 
   // A row naming another body: this session serves one, so the frame names
   // something that is not there to end.
@@ -163,7 +145,7 @@ test('#261 the body a client asked to end is the body that ends', async () => {
 
 test('#261 a body a client is standing in cannot be ended on request', async () => {
   const rig = makeCore({ config: { picker: true } })
-  await landABody(rig)
+  await landABody(rig, CLAIMED)
   assert.equal(rig.core.attachPlayer({ name: 'Bafbi', uuid: PLAYER }).attached, true)
 
   const refused = rig.core.disconnectBody({ body: CLAIMED.body, server: CLAIMED.body, name: 'Rival' })
@@ -176,14 +158,14 @@ test('#261 a body a client is standing in cannot be ended on request', async () 
 
 test('#261 a claim dials a body back after it was ended', async () => {
   const rig = makeCore({ config: { picker: true } })
-  await landABody(rig)
+  await landABody(rig, CLAIMED)
   rig.core.disconnectBody({ body: CLAIMED.body, server: CLAIMED.body, name: 'Pilot' })
   assert.equal(rig.core.session.state, 'down')
 
   const again = rig.core.connectClaimedBody(CLAIMED)
   await Promise.resolve()
   assert.equal(rig.core.session.state, 'boot', 'the claim is the dial, out of down the way it left boot')
-  warmABody(rig.backendLeg)
+  warmABody(rig.backendLeg, LANDED_BODY)
   rig.clock.tick(50)
   const landed = await again
   assert.equal(landed.connected, true)

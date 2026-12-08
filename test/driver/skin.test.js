@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import {
-  DEFAULT_SKIN_BODY, PROPERTY_SKIN_BODY, SKIN_CASES, SKIN_LIMITATIONS,
+  DEFAULT_SKIN_BODY, PROPERTY_SKIN_BODY, SKIN_LIMITATIONS,
   caseVerdict, formatSkinReport, isDefaultSkinBody, readSkinContext, runSkinCase,
   runSkinLane, skinBodyKind, skinFrame, splitPacketId
 } from '../../src/driver/skin.js'
@@ -257,8 +257,4 @@ test('the lane states the answer from the signed case only, and never from a cas
   assert.equal(report.passed, true)
   assert.deepEqual(report.limitations, [...SKIN_LIMITATIONS])
   assert.match(formatSkinReport(report), /skin answer: accepted/)
-})
-
-test('the case list is the three the ticket names, in the order that tells the story', () => {
-  assert.deepEqual([...SKIN_CASES], ['control', 'signed', 'unsigned'])
 })

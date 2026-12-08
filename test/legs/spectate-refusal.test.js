@@ -19,6 +19,7 @@ import mc from 'minecraft-protocol'
 
 import { createOfflineFrontLeg } from '../../src/legs/live-front.js'
 import { offlineUuid } from '../../src/legs/offline-identity.js'
+import { settleUntil } from '../support/settle.js'
 
 const VERSION = '26.1'
 const NAME = 'Probe'
@@ -40,14 +41,6 @@ const ONE_CONFIG_FRAME = [{
 // The landing below then wrote into a chain the lane had already ended, and #820 read that
 // as a delivery, which is why this fixture used to pass.
 const PICKER_BASELINE = { version: VERSION, replayFrames: ONE_CONFIG_FRAME }
-
-async function settleUntil (read, label, timeoutMs = 10_000) {
-  const started = Date.now()
-  while (!read()) {
-    if (Date.now() - started > timeoutMs) throw new Error('timed out waiting for ' + label)
-    await new Promise(resolve => setTimeout(resolve, 20))
-  }
-}
 
 // One leg, one logged-in client, and the records the leg wrote. The client is
 // closed before the leg, because a leg that closes first ends it from the far side.

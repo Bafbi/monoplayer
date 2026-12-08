@@ -9,7 +9,7 @@ import assert from 'node:assert/strict'
 import { CLAIM_REFUSAL, createClaims } from '../../src/core/claims.js'
 import { pickSlug } from '../../src/core/picker.js'
 import { CLAIM_WARM_GRACE_MS, CLAIM_WARM_TIMEOUT_MS } from '../../src/service/monoplayer.js'
-import { makeCore } from '../support/harness.js'
+import { landABody, makeCore, warmABody } from '../support/harness.js'
 
 // The body a claim names, and the address its row carried. The address is a server
 // the lane's configured backend is not, so "the claimed body's cache" and "the
@@ -17,42 +17,6 @@ import { makeCore } from '../support/harness.js'
 const CLAIMED_BODY = { body: 'paper_25565', target: { host: '127.0.0.1', port: 25566 } }
 // #260: the core keys a body's cache by the server the dial names.
 const CLAIMED_SERVER = pickSlug(CLAIMED_BODY.target.host + ':' + CLAIMED_BODY.target.port)
-
-// A body the core can release a client on: its configuration is cached, its play
-// login has landed, and its warm marker has been seen. That is the same pair of
-// conditions an ordinary warm attach reads.
-function warmABody (
-  backendLeg,
-  { config = ['registry_data'], play = ['login'], marker = true, chunks = [] } = {}
-) {
-  for (const name of config) {
-    backendLeg.deliver({ state: 'configuration', name, buffer: Buffer.from('config:' + name) })
-  }
-  for (const name of play) {
-    backendLeg.deliver({ state: 'play', name, buffer: Buffer.from('play:' + name), data: { entityId: 42 } })
-  }
-  // A chunk entry is one set, or a set and the unload that cancels it. The unload
-  // carries chunkX/chunkZ, which is how the wire decodes it.
-  for (const { x, z, unload = false } of chunks) {
-    const name = unload ? 'unload_chunk' : 'map_chunk'
-    const data = unload ? { chunkX: x, chunkZ: z } : { x, z }
-    backendLeg.deliver({ state: 'play', name, buffer: Buffer.from(name + ':' + x + ',' + z), data })
-  }
-  if (marker) {
-    backendLeg.deliver({ state: 'play', name: 'chunk_batch_finished', buffer: Buffer.from('marker'), data: {} })
-  }
-}
-
-// The claim's body, landed: the dial, the body's join, and the wait's answer.
-async function landABody (rig) {
-  const dial = rig.core.connectClaimedBody(CLAIMED_BODY)
-  await Promise.resolve()
-  warmABody(rig.backendLeg)
-  rig.clock.tick(50)
-  const landed = await dial
-  assert.equal(landed.connected, true, 'the fixture body lands')
-  return landed
-}
 
 test('#258 a lane without the picker never lands a claim', async () => {
   const { core } = makeCore()
@@ -203,7 +167,7 @@ test('#258 a second claim on a body still dialling waits for that dial, not a ne
 // holds nothing.
 test('#1015 a body a player ended on request does not hold the next claim', async () => {
   const { core, backendLeg, clock } = makeCore({ config: { picker: true } })
-  await landABody({ core, backendLeg, clock })
+  await landABody({ core, backendLeg, clock }, CLAIMED_BODY, { pose: null })
   const ended = core.disconnectBody({ body: CLAIMED_BODY.body, server: CLAIMED_BODY.body, name: 'Bafbi' })
   assert.equal(ended.ended, true)
   assert.equal(core.session.state, 'down')
@@ -230,7 +194,7 @@ test('#1015 a body a player ended on request does not hold the next claim', asyn
 test('#1015 a transfer releases the claim and names the server the body is on', async () => {
   const logLines = []
   const rig = makeCore({ config: { picker: true }, logLines })
-  await landABody(rig)
+  await landABody(rig, CLAIMED_BODY, { pose: null })
   const MOVED = { host: 'sky-2.excalia.fr', port: 25565 }
   const MOVED_BODY = pickSlug(MOVED.host + ':' + MOVED.port)
   const NEXT = { body: 'funblocks.fr_25565', target: { host: '127.0.0.1', port: 25567 } }

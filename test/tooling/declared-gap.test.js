@@ -45,7 +45,7 @@ import { pickSlug } from '../../src/core/picker.js'
 // The fake-integration rig, and the only seam that covers all three places a fix can land: this
 // core is the real `createMonoplayer` (src/service/monoplayer.js) on fake legs, so the
 // entry #647 writes and the replay #645 filters are both read where they are written.
-import { makeCore } from '../support/harness.js'
+import { deliverPlayerInfo, landABody, makeCore } from '../support/harness.js'
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 
@@ -66,52 +66,21 @@ const LISTS = Object.freeze([
 // The fixture the two reads drive
 // ---------------------------------------------------------------------------
 //
-// Local copies of test/service/spectate.test.js's fixture helpers: a guard that shares a helper with
-// the test it watches fails when that test is edited, and a false red costs more than these lines.
-// The rig below is the shared one on purpose, because driving the real core is what makes a row
-// cover a fix wherever in it the fix lands.
+// The fixture is test/support/harness.js's, the same seam test/service/spectate.test.js drives:
+// the rig is shared on purpose, because driving the real core is what makes a row cover a fix
+// wherever in it the fix lands. What reds this file is an edit to the page or to the core, not an
+// edit to a sibling test's own fixture.
 
 const TARGET = { host: '127.0.0.1', port: 25566 }
 const CLAIMED = { body: pickSlug(TARGET.host + ':' + TARGET.port), target: TARGET }
 const PLAYER = '6eb73524-ff88-4a62-a8d0-c63905e7afba'
 const WATCHER = '11111111-2222-3333-4444-555555555555'
 const PUPPET = 'ea45ba2e-f47d-43ee-9604-b20af90be1f1'
-const TEXTURES = { name: 'textures', value: 'dGV4dHVyZXM=', signature: 'c2lnbmF0dXJl' }
 const SKIN_CONFIG = { picker: true, skin: { showPuppetSkin: true }, puppet: { username: 'Wiriaw', uuid: PUPPET } }
 
 // The two frames #645's gap is made of: ordinary cached state that says what the body is doing, and
 // that src/legs/live-front.js refuses a spectator live (`DRIVER_ONLY_FRAMES`).
 const MODE_FRAMES = new Set(['game_state_change', 'abilities'])
-
-function warmABody (backendLeg) {
-  backendLeg.deliver({ state: 'configuration', name: 'registry_data', buffer: Buffer.from('config:registry_data') })
-  backendLeg.deliver({ state: 'play', name: 'login', buffer: Buffer.from('play:login'), data: { entityId: 42 } })
-  backendLeg.deliver({ state: 'play', name: 'position', buffer: Buffer.from('play:position'), data: { x: 1, y: 2, z: 3 } })
-  backendLeg.deliver({ state: 'play', name: 'chunk_batch_finished', buffer: Buffer.from('marker'), data: {} })
-}
-
-async function landABody (rig) {
-  const dial = rig.core.connectClaimedBody(CLAIMED)
-  await Promise.resolve()
-  warmABody(rig.backendLeg)
-  rig.clock.tick(50)
-  const landed = await dial
-  assert.equal(landed.connected, true, 'the fixture body lands')
-}
-
-// The backend's own frame for the puppet, as Paper sends it: the one skin the proxy will ever send,
-// and the moment it has one.
-function deliverPlayerInfo ({ backendLeg }) {
-  backendLeg.deliver({
-    state: 'play',
-    name: 'player_info',
-    buffer: Buffer.from('play:player_info:' + TEXTURES.value),
-    data: {
-      action: { _value: 14, add_player: true, update_listed: true },
-      data: [{ uuid: PUPPET, player: { name: 'Wiriaw', properties: [TEXTURES] } }]
-    }
-  })
-}
 
 // The proxy's own entries. The relayed player_info is a raw frame and belongs to the backend, so
 // only the synthesized kind is the proxy's.
@@ -132,7 +101,7 @@ const READS = Object.freeze({
     where: 'its spectateView, on the fake legs test/support/harness.js builds',
     observe: async () => {
       const rig = makeCore({ config: SKIN_CONFIG })
-      await landABody(rig)
+      await landABody(rig, CLAIMED)
       deliverPlayerInfo(rig)
       rig.core.attachPlayer({ name: 'Pilot', uuid: PLAYER })
       // No skin: the account's hasJoined answer carried no textures property, which is the case
@@ -159,7 +128,7 @@ const READS = Object.freeze({
     where: 'its spectateView replay, which synthAttach in src/core/join-synth.js builds',
     observe: async () => {
       const rig = makeCore({ config: { picker: true } })
-      await landABody(rig)
+      await landABody(rig, CLAIMED)
       rig.core.attachPlayer({ name: 'Pilot', uuid: null })
       // The body's own mode, cached: the replay is what hands it to a spectator that lands after.
       rig.backendLeg.deliver({
