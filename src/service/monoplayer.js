@@ -85,6 +85,7 @@ import { spectatorModeFrames } from '../core/spectator-mode.js'
 import { classifyServerbound, capturePose, chatText } from '../core/relay.js'
 import { CHAT_FRAMES, CHAT_MODES, chatRelayAllowed, clientboundPolicy, DECISION } from '../core/clientbound-policy.js'
 import { createPendingDialog } from '../core/pending-dialog.js'
+import { createPendingPlayerInfo } from '../core/pending-player-info.js'
 import { createPendingResourcePacks } from '../core/pending-resource-pack.js'
 import { createSession, STATES } from '../core/session.js'
 import { createTransfer, TRANSFER_KINDS } from '../core/transfer.js'
@@ -844,6 +845,10 @@ export function createMonoplayer ({
   // replayed, so this is the one copy and a replay cannot deliver a stale one.
   const pendingDialog = createPendingDialog()
   const pendingPacks = createPendingResourcePacks()
+  // #1030: the backend's own `player_info` adds. The cache may not keep the frame (#1027), and
+  // a client skips a player's body until it holds that player's entry, so the copy that makes
+  // a spectator's world hold its players is this one.
+  const pendingPlayerInfo = createPendingPlayerInfo()
   // #16: the state of a dialog the puppet answered itself (the configuration
   // gate click, #21) on this connection. The leg answers the frame before the
   // core sees it, so the core consumes this marker instead of holding a
@@ -1548,6 +1553,11 @@ export function createMonoplayer ({
     // A dialog belongs to the backend session that asked it; the next session
     // asks its own.
     pendingDialog.clear()
+    // #1030: and so does a player entry. The next session lists its players at its own join,
+    // and an entry from the session that died names a player this server may never have
+    // heard of. A replay sends an add only with the body it belongs to, so a stale entry
+    // could not invent one — this bound is what keeps the holder to one session's roster.
+    pendingPlayerInfo.clear()
     // #1095: a pack is not a dialog here. The next session pushes its own pack, which is why
     // an ordinary teardown drops this one: a copy from the session that died would be offered
     // beside it. A followed transfer pushes nothing. The server a transfer lands on keeps its
@@ -2556,7 +2566,10 @@ export function createMonoplayer ({
     // #134: Excalia moves the puppet mid-session, so a client that re-entered
     // play arrives here owed the frame again.
     forgetPuppetSkin()
-    const source = snapshot ?? cache.snapshot()
+    // #1030: the state this replay is built from is the cache's snapshot plus the player
+    // entries the cache may not keep. The holder joins them, so the replay, the attach record
+    // and the published cut all read one value.
+    const source = pendingPlayerInfo.forReplay(snapshot ?? cache.snapshot())
     // #683: the pose is read once, here, and it is the one this replay is built
     // from and publishes. A lane used to read it a second time around the call,
     // which was the same value only because the call is one synchronous turn.
@@ -3276,7 +3289,9 @@ export function createMonoplayer ({
       return { watching: false, reason }
     }
     const synthesized = synthAttach({
-      snapshot: cache.snapshot(),
+      // #1030: a spectator's world holds its players only if every body it lands on has an
+      // entry in front of it, and the entry is the holder's, not the cache's (#1027).
+      snapshot: pendingPlayerInfo.forReplay(cache.snapshot()),
       pose: session.currentPose,
       teleportId: frontTeleportSeq,
       includeConfig: false
@@ -3977,6 +3992,12 @@ export function createMonoplayer ({
     }
 
     if (name === 'player_info') {
+      // #1030: the add this frame carries is the entry a client needs before it will place
+      // that player's body, and a replay cannot get one from the cache (#1027 marks the frame
+      // live-only). Held here, replayed in front of the spawn it belongs to
+      // (src/core/pending-player-info.js). An update is live-only and the holder keeps
+      // nothing of it.
+      pendingPlayerInfo.record({ state: 'play', name, buffer, data })
       // #99: the puppet's skin, as the server itself states it. A backend lists
       // the puppet with its own textures property, and that property is the only
       // skin the proxy will ever send. A later frame may carry a different skin
@@ -4164,6 +4185,10 @@ export function createMonoplayer ({
       cache.reset()
       pendingDialog.clear()
       pendingPacks.clear()
+      // #1030: the player entries are kept. This round empties the client's own entry map —
+      // it builds a new `ClientPacketListener` — so the entries are owed again, and the holder
+      // is the only copy that survived the reset. Keeping them cannot invent a tab list line:
+      // a replay sends an add only beside the body it belongs to.
       awaitingBackendLogin = true
       backendConfiguring = false
       log('backendReconfigure', {

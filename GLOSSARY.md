@@ -230,6 +230,10 @@ _Avoid_: pack cache, pack queue
 The last control dialog on a body that no player has answered. Monoplayer holds it, replaces it when a newer one arrives, drops it on `clear_dialog`, on the driver's answer, or when the puppet answers a configuration gate the last driver left, and re-sends it when the body is claimed in that phase.
 _Avoid_: dialog queue, dialog cache
 
+**Pending player info**:
+The last `player_info` add the backend sent for a player, held outside the state cache, one frame per player uuid. A client refuses a player's `spawn_entity` until it holds that player's entry, and the cache may not replay the frame (#1027), so a replay sends the add in front of the body it is the condition of. An update is never held and never replayed. It survives a reconfiguration, which empties the client's own entry map, and it empties on a backend teardown, where the next session lists its own players.
+_Avoid_: player cache, tab list cache
+
 **Play dialog**:
 A control dialog the backend asks in the play phase. It belongs to the driver, who answers it or leaves it waiting, and the puppet never clicks one, driven or not. `MONOPLAYER_DIALOG_ACTION` does not cover it.
 _Avoid_: play gate, in-game dialog
@@ -267,7 +271,7 @@ The protocol phase after configuration, where a body's world and its players exi
 _Avoid_: world state, in-game
 
 **Attach stream**:
-The ordered clientbound frames Monoplayer sends to one player: configuration replay, join prefix, one synthesized position, then the rest of the body's cached state. A driver and the body's spectators receive the same stream, except for the frames that say what their own client is. A spectator is told its game mode and abilities last, and the body's own mode frames never reach it. It survives a body's reconnect.
+The ordered clientbound frames Monoplayer sends to one player: configuration replay, join prefix, one synthesized position, then the rest of the body's cached state, with a held player entry in front of each player body the replay carries. A driver and the body's spectators receive the same stream, except for the frames that say what their own client is. A spectator is told its game mode and abilities last, and the body's own mode frames never reach it. It survives a body's reconnect.
 _Avoid_: replay, join packet, attach payload
 
 **Synthesized position**:

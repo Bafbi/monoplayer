@@ -33,6 +33,9 @@ const TARGET = { host: '127.0.0.1', port: 25566 }
 const PLAYER = '6eb73524-ff88-4a62-a8d0-c63905e7afba'
 const WATCHER = '11111111-2222-3333-4444-555555555555'
 const PUPPET = 'ea45ba2e-f47d-43ee-9604-b20af90be1f1'
+// #1030: another player on the backend, standing in the body's world. Neither the puppet nor
+// the viewer, so an entry naming it can only be the backend's.
+const STANDING = '9e71febf-0000-4000-8000-0000000000a1'
 const TEXTURES = { name: 'textures', value: 'dGV4dHVyZXM=', signature: 'c2lnbmF0dXJl' }
 // #618: the spectator's own account skin, distinct from the puppet's in every field, so
 // a frame that carries the wrong one is a frame this file can tell apart.
@@ -844,3 +847,84 @@ test('#737 the page names every field the landing record writes, and which count
   assert.match(flat, /`attach` event's `frames` is the replay's frame list/,
     'and says that frames on the attach event is a list, which is the other half of #737')
 });
+
+// --- #1030: a spectator's world holds its players ---
+//
+// The owner's report, from a live client log: ten spawn_entity frames for players whose
+// player_info entry the replay never sent, each answered with "Server attempted to add
+// player prior to sending player info" and then "Skipping Entity with id
+// entity.minecraft.player". The tab list is not the stake: the bodies are skipped, so a
+// spectator stands in a world with no players in it.
+//
+// #1027 keeps the frame out of the cache and out of the replay, and it was right to: a
+// replayed UPDATE whose ADD the ring had dropped is what disconnects a client. So the ADD is
+// held outside the cache (src/core/pending-player-info.js) and replayed in front of the body
+// it is the condition of.
+//
+// Seam: the fake legs and the frames the front leg was handed for one channel. The core's
+// own cases build the snapshot themselves; what this pins is the wiring — that the core
+// feeds the holder from the relayed frame and joins it into the replay.
+test('#1030 a spectator is told about another player before that player body', async () => {
+  const rig = makeCore({ config: { picker: true } })
+  await landABody(rig, CLAIMED)
+  rig.backendLeg.deliver({
+    state: 'play',
+    name: 'player_info',
+    buffer: Buffer.from('backend:add:' + STANDING),
+    data: {
+      action: { _value: 14, add_player: true, update_listed: true },
+      data: [{ uuid: STANDING, player: { name: 'Standing' } }]
+    }
+  })
+  rig.backendLeg.deliver({
+    state: 'play',
+    name: 'spawn_entity',
+    buffer: Buffer.from('backend:spawn:' + STANDING),
+    data: { entityId: 77, objectUUID: STANDING, type: 156 }
+  })
+
+  const mark = rig.frontLeg.frames().length
+  assert.equal(rig.core.spectateView({ name: 'Watcher', channel: 'spectator-channel' }).watching, true)
+
+  const frames = rig.frontLeg.frames().slice(mark).filter(frame => frame.channel === 'spectator-channel')
+  // The backend's own bytes, not a frame the proxy wrote: the skin entries are synthesized.
+  const addAt = frames.findIndex(frame => frame.kind === 'raw' && frame.name === 'player_info')
+  const spawnAt = frames.findIndex(frame => frame.name === 'spawn_entity')
+  assert.notEqual(addAt, -1, 'the entry the body depends on reached the spectator')
+  assert.notEqual(spawnAt, -1, 'and so did the body')
+  assert.equal(addAt < spawnAt, true, 'in that order: an add before its update is the opposite order to the crash')
+  assert.equal(frames[addAt].buffer.toString(), 'backend:add:' + STANDING, 'the bytes the backend sent')
+})
+
+test('#1030 the entry is the backend add, and the live update is still never replayed', async () => {
+  // #1027's rule, read on the same socket: the add is replayed and an update is not, so a
+  // client never reads an update for a player it was not told about.
+  const rig = makeCore({ config: { picker: true } })
+  await landABody(rig, CLAIMED)
+  rig.backendLeg.deliver({
+    state: 'play',
+    name: 'player_info',
+    buffer: Buffer.from('backend:add:' + STANDING),
+    data: { action: { _value: 14, add_player: true, update_listed: true }, data: [{ uuid: STANDING }] }
+  })
+  rig.backendLeg.deliver({
+    state: 'play',
+    name: 'spawn_entity',
+    buffer: Buffer.from('backend:spawn:' + STANDING),
+    data: { entityId: 77, objectUUID: STANDING, type: 156 }
+  })
+  rig.backendLeg.deliver({
+    state: 'play',
+    name: 'player_info',
+    buffer: Buffer.from('backend:update:' + STANDING),
+    data: { action: { _value: 2, update_latency: true }, data: [{ uuid: STANDING, latency: 30 }] }
+  })
+
+  const mark = rig.frontLeg.frames().length
+  rig.core.spectateView({ name: 'Watcher', channel: 'spectator-channel' })
+
+  const adds = rig.frontLeg.frames().slice(mark)
+    .filter(frame => frame.channel === 'spectator-channel' && frame.kind === 'raw' && frame.name === 'player_info')
+  assert.deepEqual(adds.map(frame => frame.buffer.toString()), ['backend:add:' + STANDING],
+    'the add, and nothing of the update')
+})

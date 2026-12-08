@@ -48,7 +48,7 @@ invocation is refused: with no `MONOPLAYER_BACKEND_HOST` and no `--config`,
 | `src/core/state-cache.js` | Bounded state cache: join prefix + configuration replay prefix + per-domain warm state | pure |
 | `src/core/body-caches.js` | The cache each body owns: one state cache per body, created on its first dial and shared by that body's readers | pure |
 | `src/core/body-availability.js` | Whether a claim may dial a body: the body the session holds now, or the one a dial is in flight for, and the word a refusal carries (#1015) | pure |
-| `src/core/join-synth.js` | Ordered attach stream from a snapshot: config replay, join prefix, ONE synthesized position per attach, warm domains | pure |
+| `src/core/join-synth.js` | Ordered attach stream from a snapshot: config replay, join prefix, ONE synthesized position per attach, warm domains, and the held player entries in front of the bodies they announce | pure |
 | `src/core/preauth-window.js` | The count of sockets inside the pre-auth window, and the total cap on it (#201) | pure |
 | `src/core/identity.js` | Front-leg identity gate: the Login Start whitelist review, denying **before Login Success** by construction. The attach check's session step is the front leg's, so this module keeps no second pass (#721) | pure |
 | `src/core/relay.js` | Serverbound drop rules (per-leg mechanics + the chat frames whose text is spoken as the puppet), pose capture (backend teleport authoritative over client movement) | pure |
@@ -161,6 +161,12 @@ body elsewhere releases the claim nobody is left in.
    replays with `entities` in capture order (`ENTITY_GENERIC_FRAMES`). The
    entity domain is keyed by entity, so its section is rebuilt in capture order
    before it leaves the cache
+5. the held `player_info` adds, immediately in front of the first body they are
+   the condition of (#1030). A client skips a player's `spawn_entity` until it
+   holds that player's entry, and the cache carries no `player_info` (#1027), so
+   the add comes from `src/core/pending-player-info.js` and travels on the
+   snapshot's `players` section. A frame that names no player the replay has a
+   body for is not sent, and no update is ever replayed
 
 A `chunk_batch_start` that no later `chunk_batch_finished` closes is withheld,
 wherever its section put it (#1096). The rule and its reason are in

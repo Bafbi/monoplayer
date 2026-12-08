@@ -28,6 +28,9 @@ function snapshot (overrides = {}) {
 }
 
 const spawn = (entityId, extra = {}) => entry('spawn_entity', { entityId, objectUUID: UUID_A, ...extra })
+// #1030: the held add, as the holder keeps it: the frame the backend sent, on the snapshot's
+// own section.
+const add = (...uuids) => entry('player_info', { action: { add_player: true }, data: uuids.map(uuid => ({ uuid })) })
 const metadata = entityId => entry('entity_metadata', { entityId, metadata: [] })
 const move = (entityId, seq) => ({ ...entry('rel_entity_move', { entityId }), seq })
 
@@ -99,6 +102,9 @@ test('the domains sum to what the replay writes', () => {
       generic: [move(99, 1), entry('bossbar'), move(99, 2)]
     }),
     preWarm: snapshot({ prefix: [entry('login', { entityId: 42 }), spawn(99), metadata(55)] }),
+    // #1030: the held adds are not one of the cache's domains, and they are in the stream
+    // the client is sent, so the sum has to name the section they travel on.
+    players: snapshot({ entities: [spawn(99, { objectUUID: UUID_A })], players: [add(UUID_A)] }),
     // #1096: the replay withholds a batch start no finish closes, so the prefix count
     // must not name it either: the sum is what the client was told.
     withheldStart: snapshot({
@@ -142,11 +148,11 @@ test('a frame a leg owns is not counted: it is never written to a client', () =>
 // (src/core/clientbound-policy.js), and the entry a client actually needs is the
 // one the proxy writes per attach (#614, #618).
 //
-// A snapshot can still hold the frame. One taken before this change does, and a
-// test can build one, so these counts still say what the replay writes of it:
-// nothing. What they covered on the way here, that two identities are two
-// and not one frame's worth, has no reader left, and #1029 is the ticket that
-// retires the count rather than leaving it at zero.
+// A cached section can still hold the frame. One taken before this change does,
+// and a test can build one, so these counts still say what the replay writes of
+// it: nothing. The tab list is not zero any more, and it does not come from here:
+// #1030 holds the backend's own ADD outside the cache and replays it with the body
+// it belongs to, which is the `players` section and the two cases below.
 test('#1027 a snapshot that holds player_info leaves the client no tab list', () => {
   const summary = replaySummary(snapshot({
     entities: [spawn(99, { objectUUID: UUID_A }), spawn(98, { objectUUID: UUID_B })],
@@ -172,6 +178,47 @@ test('a partial player_info update does not invent a listed identity', () => {
   assert.equal(summary.players.info, 0)
 })
 
+// #1030: the tab list a landing client is actually told about, and the body count beside
+// it. These two numbers are the pair the ticket asked for: an add replayed without its body
+// is one line and no player in the world, and a body replayed without its add is a body the
+// client skips.
+test('#1030 a replayed add is counted with the body it is the condition of', () => {
+  const summary = replaySummary(snapshot({
+    entities: [spawn(99, { objectUUID: UUID_A }), spawn(98, { objectUUID: UUID_B })],
+    players: [add(UUID_A, UUID_B)]
+  }))
+
+  assert.equal(summary.domains.players, 1, 'one frame, two players: a frame is not split')
+  assert.equal(summary.players.info, 2)
+  assert.equal(summary.players.bodies, 2)
+})
+
+test('#1030 a spawn whose entry is missing is not counted as a player body', () => {
+  // The entity domain is bounded and the holder is too, so one can outlive the other. A body
+  // in the stream whose uuid no replayed add names is the body the client skips.
+  const summary = replaySummary(snapshot({
+    entities: [spawn(99, { objectUUID: UUID_A }), spawn(98, { objectUUID: UUID_B })],
+    players: [add(UUID_A)]
+  }))
+
+  assert.equal(summary.entities.replayed, 2, 'both bodies are in the stream')
+  assert.equal(summary.players.info, 1)
+  assert.equal(summary.players.bodies, 1, 'and only the body whose entry was sent is one a player names')
+})
+
+test('#1030 a batched add announces a player the replay has no body for', () => {
+  // A backend states its tab list in one frame, and the frame is replayed whole: the tab list
+  // is the server's own, the bodies are the entity domain's, which is the pair a vanilla
+  // server hands a joining client.
+  const summary = replaySummary(snapshot({
+    entities: [spawn(99, { objectUUID: UUID_A })],
+    players: [add(UUID_A, UUID_B)]
+  }))
+
+  assert.equal(summary.players.info, 2, 'both players are on the tab list')
+  assert.equal(summary.players.bodies, 1, 'and one of them has a body here')
+})
+
 test('a tab list with no player_info frame is empty, not absent', () => {
   const summary = replaySummary(snapshot({ entities: [spawn(99)] }))
 
@@ -193,7 +240,7 @@ test('an empty cache reports zeros rather than throwing', () => {
   const summary = replaySummary({})
 
   assert.deepEqual(summary.domains, {
-    config: 0, prefix: 0, chunks: 0, blocks: 0, entities: 0, inventories: 0, latest: 0, generic: 0
+    config: 0, prefix: 0, chunks: 0, blocks: 0, entities: 0, inventories: 0, latest: 0, generic: 0, players: 0
   })
   assert.deepEqual(summary.entities, { replayed: 0, withoutSpawn: 0 })
   assert.deepEqual(summary.players, { info: 0, bodies: 0 })

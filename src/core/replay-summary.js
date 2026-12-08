@@ -29,23 +29,22 @@
 // was told, in order. The test that the two agree (`domains` sums to what the
 // replay writes) is what keeps them from drifting apart.
 
-import { LEG_OWNED, replayFrames } from './join-synth.js'
+import { LEG_OWNED, PLAYER_ENTRY_SECTION, SPAWN_FRAMES, replayFrames } from './join-synth.js'
 
 // The snapshot sections, spelled as `snapshot()` in state-cache.js spells them.
 // Counting per section does not need the attach stream's order, which
 // `replayFrames` owns. This list is read only to know which keys to count, and
 // the sum check in test/core/replay-summary.test.js holds it to the frames the
 // replay actually writes.
+//
+// #1030: the `players` section is the held `player_info` adds, which are not a cache domain
+// (the policy marks the frame not replayable, #1027) and do reach a client. Counting them
+// under the section they travel on is what keeps the sum below true of the stream the client
+// is sent rather than of the cache alone.
 export const REPLAY_DOMAINS = Object.freeze([
-  'config', 'prefix', 'chunks', 'blocks', 'entities', 'inventories', 'latest', 'generic'
+  'config', 'prefix', 'chunks', 'blocks', 'entities', 'inventories', 'latest', 'generic',
+  PLAYER_ENTRY_SECTION
 ])
-
-// The frames that tell a client a body exists. `add_entity` is the pre-rename
-// spelling of `spawn_entity` and is what the older fakes and fixtures send.
-// Counting only `spawn_entity` would report a body that has a spawn as one with
-// no spawn, which would confirm a false positive on exactly the player bodies
-// the report describes (#218).
-const SPAWN_FRAMES = new Set(['spawn_entity', 'add_entity'])
 
 const METADATA_FRAME = 'entity_metadata'
 const TAB_LIST_FRAME = 'player_info'
@@ -64,10 +63,23 @@ const TAB_LIST_FRAME = 'player_info'
 //   entities.withoutSpawn  metadata frames naming an id with no spawn earlier in
 //                       the same attach stream. Non-zero is #213's defect,
 //                       measured.
-//   players.info        distinct player UUIDs the `player_info` frames leave
-//                       listed, which is the tab list this client is told about.
+//   players.info        distinct player UUIDs the replayed `player_info` frames
+//                       announce, which is the tab list this client is told about.
+//                       The frames are the held adds (#1030): #1027 keeps every
+//                       update out of the replay. A backend states its tab list in
+//                       one frame, so a replay announces more players than it has
+//                       bodies for, exactly as a vanilla server does.
 //   players.bodies      distinct spawned ids whose spawn carried one of those
 //                       UUIDs, so a body for a player the tab list names.
+//                       `players.info` minus this one is the tab list lines with
+//                       no body in this replay. The other direction — a player
+//                       body with no entry, which the client skips — cannot be
+//                       counted here: it needs the entity type, and this module
+//                       reads frame names and uuids only, for the reason
+//                       join-synth selects an entry by uuid.
+//                       `entities.replayed` is every body, mobs and items
+//                       included, so it is not a player count and a subtraction
+//                       against it does not answer that question.
 //
 // `withoutSpawn` walks the attach stream rather than `snapshot.entities`
 // alone. A state cache that is not warm yet files every entity frame into
@@ -89,11 +101,14 @@ export function replaySummary (snapshot, { includeConfig = true } = {}) {
   // left out.
   const carriedFrames = replayFrames(snapshot, { includeConfig })
   const carried = new Set(carriedFrames)
+  // #1030: the section whose frames the policy marks not replayable and the replay carries
+  // anyway; `synthAttach` exempts the same set.
+  const held = new Set(snapshot[PLAYER_ENTRY_SECTION] ?? [])
   const domains = {}
   for (const domain of REPLAY_DOMAINS) {
     domains[domain] = domain === 'config' && !includeConfig
       ? 0
-      : countReplayed(snapshot[domain], carried)
+      : countReplayed(snapshot[domain], carried, held)
   }
 
   const spawned = new Set()
@@ -104,7 +119,7 @@ export function replaySummary (snapshot, { includeConfig = true } = {}) {
   // One pass, in attach-stream order, over the frames the client will receive.
   for (const frame of carriedFrames) {
     const name = frame?.name
-    if (LEG_OWNED.has(name)) continue
+    if (LEG_OWNED.has(name) && !held.has(frame)) continue
     const data = frame?.data
     if (SPAWN_FRAMES.has(name)) {
       const id = entityIdOf(data)
@@ -138,10 +153,14 @@ export function replaySummary (snapshot, { includeConfig = true } = {}) {
 // the client is told: a leg owns it, or the replay withheld it (#1096), and counting
 // either would describe a stream that was not sent. Membership is the test; the walk
 // above keeps the replay's own order and its duplicates.
-function countReplayed (entries, carried) {
+function countReplayed (entries, carried, held) {
   if (!Array.isArray(entries)) return 0
   let count = 0
-  for (const entry of entries) if (carried.has(entry) && !LEG_OWNED.has(entry?.name)) count++
+  for (const entry of entries) {
+    if (!carried.has(entry)) continue
+    if (LEG_OWNED.has(entry?.name) && !held.has(entry)) continue
+    count++
+  }
   return count
 }
 

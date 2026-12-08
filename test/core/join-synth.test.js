@@ -272,3 +272,148 @@ test('#1096 a replay withholds a chunk batch start no finish closes', () => {
   assert.equal(paired.indexOf('chunk_batch_start') < paired.indexOf('chunk_batch_finished'), true,
     'and the one kept is the start the finish closes')
 })
+
+// --- #1030: the add a player's spawn depends on ---
+//
+// A vanilla client refuses a `spawn_entity` whose entity is a player until it holds that
+// player's `player_info` entry: "Server attempted to add player prior to sending player
+// info", and the entity is skipped, so the world has no players in it. The cache replays
+// the spawn from its entity domain and may not replay the entry (#1027), so the add arrives
+// from its own holder and travels on the snapshot's `players` section.
+//
+// These cases read the stream the way the client reads it. `synthAttach` writes a buffer
+// and drops the decoded fields, so the fixture's bytes carry the packet: a client decodes
+// what it was sent, and reading `snapshot` again here would compare the snapshot with
+// itself.
+
+const PLAYER_A = '9e71febf-0000-4000-8000-0000000000a1'
+const PLAYER_B = '9e71febf-0000-4000-8000-0000000000b2'
+
+// A frame whose bytes decode to its own packet, so a case can read what the client was sent.
+const wire = (name, data) => ({ name, buffer: Buffer.from(name + ' ' + JSON.stringify(data)), data })
+
+// The four fields a `player_info` frame states here: the add, and the tab list line the
+// backend gave with it.
+const addPlayer = (uuid, name = 'Standing') => wire('player_info', {
+  action: { add_player: true, update_listed: true },
+  data: [{ uuid, player: { name } }]
+})
+
+// A warm cache holding one body's spawn, built rather than hand-written so the case runs on
+// the domains the replay actually reads (the entity domain, and the warm marker).
+function warmCacheWith (frames) {
+  const cache = createStateCache()
+  cache.push('play', 'chunk_batch_finished', b('marker'), {})
+  for (const [name, buffer, data] of frames) cache.push('play', name, buffer, data)
+  return cache
+}
+
+function spawnPlayer (entityId, uuid) {
+  return ['spawn_entity', wire('spawn_entity', { entityId, objectUUID: uuid, type: 156 }).buffer,
+    { entityId, objectUUID: uuid, type: 156 }]
+}
+
+// The client's own read of the attach stream: the uuids it holds an entry for, and the
+// bodies it was told about, each with or without an entry behind it. A body in `skipped` is
+// a body the client refuses to place.
+function clientRead (frames) {
+  const held = new Set()
+  const placed = []
+  const skipped = []
+  for (const frame of frames) {
+    if (frame.name !== 'player_info' && frame.name !== 'spawn_entity') continue
+    if (!Buffer.isBuffer(frame.buffer)) continue
+    const packet = JSON.parse(String(frame.buffer).slice(frame.name.length + 1))
+    if (frame.name === 'player_info') {
+      for (const entry of packet.data ?? []) held.add(entry.uuid)
+      continue
+    }
+    if (packet.objectUUID === undefined) continue
+    if (held.has(packet.objectUUID)) placed.push(packet.objectUUID)
+    else skipped.push(packet.objectUUID)
+  }
+  return { held, placed, skipped }
+}
+
+test('#1030 a replayed player spawn is preceded by the add it depends on', () => {
+  const cache = warmCacheWith([spawnPlayer(77, PLAYER_A)])
+  const snapshot = { ...cache.snapshot(), players: [addPlayer(PLAYER_A)] }
+
+  const { frames } = synthAttach({ snapshot, pose: POSE, teleportId: 0 })
+  const read = clientRead(frames)
+
+  assert.deepEqual(read.skipped, [], 'a player body the client would skip')
+  assert.deepEqual(read.placed, [PLAYER_A], 'the body is in the world because its entry came first')
+  const addAt = frames.findIndex(frame => frame.name === 'player_info')
+  const spawnAt = frames.findIndex(frame => frame.name === 'spawn_entity')
+  assert.notEqual(addAt, -1, 'the entry is in the stream at all')
+  assert.equal(addAt < spawnAt, true, 'and it is in front of the body it is the condition of')
+  // The backend's bytes, not a frame this tree rebuilt: the name and the tab list flag
+  // travel with the add it sent, and the proxy authors neither.
+  assert.deepEqual(JSON.parse(String(frames[addAt].buffer).slice('player_info '.length)),
+    { action: { add_player: true, update_listed: true }, data: [{ uuid: PLAYER_A, player: { name: 'Standing' } }] })
+})
+
+test('#1030 a held add with no body in the replay is not replayed', () => {
+  // The entity domain is bounded, so a session long enough can drop a body it once held. A
+  // tab list line for a player whose spawn is gone is the mirror of the defect: present in
+  // the tab list, absent from the world. The pair goes together or neither does.
+  const cache = warmCacheWith([spawnPlayer(77, PLAYER_A)])
+  const snapshot = { ...cache.snapshot(), players: [addPlayer(PLAYER_A), addPlayer(PLAYER_B)] }
+
+  const { frames } = synthAttach({ snapshot, pose: POSE, teleportId: 0 })
+
+  assert.deepEqual([...clientRead(frames).held], [PLAYER_A], 'A is announced because its body is here, B is not')
+})
+
+test('#1030 the adds keep the order the backend sent them in, ahead of the first body', () => {
+  const cache = warmCacheWith([spawnPlayer(77, PLAYER_A), spawnPlayer(78, PLAYER_B)])
+  const snapshot = { ...cache.snapshot(), players: [addPlayer(PLAYER_A), addPlayer(PLAYER_B)] }
+
+  const { frames } = synthAttach({ snapshot, pose: POSE, teleportId: 0 })
+  const names = frames.map(frame => frame.name)
+
+  assert.equal(names.filter(name => name === 'player_info').length, 2)
+  assert.equal(names.lastIndexOf('player_info') < names.indexOf('spawn_entity'), true,
+    'both entries precede the first body: an add before its update is the opposite order to the crash')
+  assert.deepEqual([...clientRead(frames).held], [PLAYER_A, PLAYER_B])
+})
+
+test('#1030 an add and a body in the pre-warm prefix are still ordered', () => {
+  // Before warm the cache files an entity frame into the join prefix, so the body can be
+  // anywhere in the stream. The add belongs in front of it wherever it is.
+  const preWarm = {
+    config: [],
+    prefix: [
+      { name: 'login', buffer: b('login'), data: { entityId: 42 } },
+      wire('spawn_entity', { entityId: 77, objectUUID: PLAYER_A, type: 156 })
+    ],
+    chunks: [], blocks: [], entities: [], inventories: [], latest: [], generic: [],
+    players: [addPlayer(PLAYER_A)]
+  }
+
+  const { frames } = synthAttach({ snapshot: preWarm, pose: POSE, teleportId: 0 })
+
+  assert.deepEqual(clientRead(frames).skipped, [])
+  assert.deepEqual(clientRead(frames).placed, [PLAYER_A])
+})
+
+test('#1027 still holds: a player_info frame in a cached section is not replayed', () => {
+  // The exemption is the section and not the name. A frame a cached domain carries is one
+  // the policy marks not replayable, and a replayed update with no add behind it is what
+  // disconnects a client.
+  const shot = freshSnapshot()
+  shot.entities.push(wire('spawn_entity', { entityId: 77, objectUUID: PLAYER_A }))
+  shot.generic.push({
+    name: 'player_info',
+    buffer: b('cache-update'),
+    data: { action: { update_latency: true }, data: [{ uuid: PLAYER_A }] }
+  })
+  shot.players = [addPlayer(PLAYER_A)]
+
+  const { frames } = synthAttach({ snapshot: shot, pose: POSE, teleportId: 0 })
+  const adds = frames.filter(frame => frame.name === 'player_info')
+
+  assert.equal(adds.length, 1, 'only the held add')
+  assert.equal(adds[0].buffer, shot.players[0].buffer, 'and it is the holder\'s own bytes, not a rebuilt frame')
+})

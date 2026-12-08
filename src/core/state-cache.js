@@ -134,7 +134,7 @@ export const KEYED_OPERATION_FRAMES = new Map([
   ['player_info', {
     operation: 'action',
     disposition: 'live-only',
-    reason: 'keyed by player uuid, with ADD_PLAYER and seven UPDATE_* actions. Without its ADD_PLAYER the client ignores the update and then skips the entity that follows, so the body does not render: the puppet arrives as the frame the proxy writes per attach instead (#614, #618). A tab list that names every player is #1030'
+    reason: 'keyed by player uuid, with ADD_PLAYER and seven UPDATE_* actions. A bounded window replays a later UPDATE whose ADD it dropped, which a client ignores before skipping the entity that follows, and one frame lists several players, so a domain here would have to split frames to replay one. The ADD a body needs is held outside the cache and replayed in front of it (#1030, src/core/pending-player-info.js); the entry that names the puppet is still the frame the proxy writes per attach (#614, #618)'
   }],
   ['tracked_waypoint', {
     operation: 'operation',
