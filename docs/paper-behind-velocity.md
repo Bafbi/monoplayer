@@ -217,7 +217,7 @@ runbook only guarantees the instruments are live and shape-correct.
 node --check src/driver/backends.js src/driver/toxiproxy.js src/driver/logins.js
 node --test test/driver/backends.test.js \
            test/driver/toxiproxy.test.js \
-           test/driver/logins.test.js   # 27 tests, pure
+           test/driver/logins.test.js
 ```
 
 ## What waits for Monoplayer

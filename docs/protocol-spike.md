@@ -7,9 +7,8 @@ relay control packets without ever reconnecting the backend. Pinned to
 version). Plain Node ESM JavaScript, no TypeScript. No external services, no
 Mojang calls, no Microsoft accounts; loopback only.
 
-**Result (2026-11-05):** `mise run check` passes, `mise run spike:report` passes
-37/37 assertions. Verdict and quotes: [../testdata/spike-verdict.md](../testdata/spike-verdict.md).
-The runner writes `testdata/spike-report.json`, and git does not carry it.
+**Result:** [the verdict page](../testdata/spike-verdict.md) records the 2026-11-05 run and
+its numbers. The runner writes `testdata/spike-report.json`, and git does not carry it.
 
 Files:
 
@@ -21,40 +20,6 @@ Files:
 | `src/spike/scenario.js` | The scenario + assertions, shared by the CLI and the test. |
 | `src/spike/run.js` | CLI runner: prints PASS/FAIL, writes `testdata/spike-report.json`, exits non-zero on failure. |
 | `test/spike/scenario.test.js` | The same scenario under `node:test`. |
-
-## What this proves
-
-1. **Protocol-level login/config/play relay.** The proxy terminates the login
-   and configuration phases per leg (the library auto-completes configuration),
-   then relays play frames in both directions as decoded frames, re-framed per
-   leg. Compression is per-connection; frames are re-compressed on each leg by
-   `writeRaw`. Encryption is **not** exercised (both legs are offline).
-2. **Synthesized play join from cache.** An attaching client gets the cached
-   join sequence in exact order (`login` entityId 42, `game_state_change` 13,
-   `position`, `chunk_batch_start`, `map_chunk` 0,0 with real chunk bytes,
-   `chunk_batch_finished`), then live frames. The forged Login Success presents
-   the puppet profile (name `Puppet`, UUID `00000000-…-0001`); the play `login`
-   reuses the backend's entity ID.
-3. **Current pose reconstruction.** The proxy records the attaching client's
-   serverbound movement and synthesizes a fresh `position` with a proxy-owned
-   teleport ID on attach. A client that walks to `2.5` and detaches reattaches at
-   `2.5`, not at the backend's old teleport.
-4. **Detach survival under a short soak.** After a 5-second attached soak and a
-   5-second detached soak, the front client has not ended or errored, the
-   backend leg is still in `play`, both legs have exchanged keep-alives, and the
-   cache keeps filling. This is not the architecture's 5-minute window.
-5. **No second backend login.** `backendLogins === 1` for the whole run with
-   two attaches. There is no backend reconnect on attach or detach.
-6. **Per-leg ownership is asserted, not just implemented.** The backend sees the
-   proxy's teleport confirms (`1`, `2`) and chunk-batch ack (`32`), never the
-   attaching client's sentinels (`777`, `1`, `424242`). The client's
-   `teleport_confirm`, `chunk_batch_received`, and `keep_alive` are dropped.
-7. **Chat is blocked in both directions.** Serverbound `chat_message` never
-   reaches the backend; a backend `player_chat` sent while detached is not
-   cached or replayed. Writable/read-only chat is a later slice.
-8. **Liveness is observable.** The report includes client errors, client end
-   reasons, keep-alive counts, teleport confirms, and chunk-batch acks, so a
-   kick immediately after join cannot silently pass.
 
 ## What this does not prove
 

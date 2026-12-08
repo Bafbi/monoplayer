@@ -575,30 +575,12 @@ The refresh-token write-back loop is a Critical risk and cannot wait for a
 
 **Make the session explain itself**
 
-The service lives or dies by session state. Logs, metrics, and traces should
+The service lives or dies by session state. Logs and metrics should
 answer four questions without attaching a debugger: who is attached, what the
 puppet is doing, where the latency is, and why a session dropped.
+[docs/telemetry.md](telemetry.md) holds the signal shapes the service exports.
 
-| Signal | Type | Why it matters |
-| --- | --- | --- |
-| `monoplayer_attach_total{result,client_uuid}` | counter | Who tried to attach and whether the whitelist admitted them. |
-| `monoplayer_attach_duration_seconds` | histogram | Login → last cached chunk. Target <2 s at RD 8; flat with session age. |
-| `monoplayer_puppet_state{state}` | gauge | Handshaking / login / config / play / reconnecting. |
-| `monoplayer_backend_login_count` | gauge | Must be exactly one for the current puppet session. A second login is a bug; a counter cannot express this. |
-| `monoplayer_attached` | gauge | 0 or 1. The single-attach invariant. |
-| `monoplayer_attach_rejected_total{reason}` | counter | Whitelist, handshake, rate-limit, sessionserver failure. Makes attach failures diagnosable. |
-| `monoplayer_packets_total{leg,direction,packet}` | counter | Traffic shape and unexpected packet classes. |
-| `monoplayer_cache_bytes{kind}` | gauge | Chunk/entity/inventory cache bounds; alert on growth. |
-| `monoplayer_keepalive_rtt_seconds{leg}` | histogram | Backend and client health; 30 s deadline. |
-| `monoplayer_disconnect_total{leg,reason}` | counter | Client quit, backend kick, timeout, auth failure. |
-| `monoplayer_out_of_state_packet_total` | counter | Must be zero; an out-of-state frame is fatal by design. |
-| `monoplayer_auth_refresh_total{result}` | counter | Refresh success/failure; the account's lifeline. |
-| `monoplayer_refresh_token_age_days` | gauge | Emitted by `mise run auth:status` from the Secret timestamp, not by the pod: a dead pod cannot alert on its own token. Alert at 60 days. |
-| Deployment replica count | gauge | From kube-state-metrics; alert if available replicas ≠ 1. The single-pod invariant needs an external check. |
-
-Traces: one span per attach with child spans for login, config replay, join
-synthesis, chunk burst, and live cutover; one span per auth refresh; one span
-per backend reconnect. Logs: structured JSON with session ID, puppet UUID (not
+Logs: structured JSON with session ID, puppet UUID (not
 display name), attach UUID, packet class, and disconnect reason. Never log
 tokens.
 
@@ -608,32 +590,8 @@ tokens.
 
 The deployment is deliberately boring. It reuses the Deepmine homelab
 patterns: mise tasks, in-cluster BuildKit, zot, a single namespace, Tailscale
-exposure, and OTLP to the shared OpenObserve stack.
-
-### Cluster topology
-
-| Term | Detail |
-| --- | --- |
-| Namespace | `monoplayer-dev` |
-| Workload | Deployment, `replicas: 1`, `strategy: Recreate`, no HPA |
-| Service | TCP 25565, `loadBalancerClass: tailscale` |
-| Network | default-deny ingress (own ns + tailscale); egress allowlist to DNS, Microsoft/Mojang hosts, backend, registry, OTel, K8s API. **Egress default-deny is new work**: Cilium FQDN rules plus DNS scoping, not a copy-paste of the ingress-only homelab pattern. |
-| Secrets | `monoplayer-puppet-auth`, untracked, RBAC-scoped. Secret volume is read-only: live cache in `emptyDir`, patch the Secret via the K8s API with a ServiceAccount limited to that object. |
-| Pod security | `restricted` Pod Security, non-root, read-only root filesystem where possible. |
-| Readiness | Puppet leg in PLAY, cache warm, auth healthy. Liveness is process-level; readiness is session-level. |
-| Rate limit | Handshake timeout, per-IP attach rate limit, one attach at a time, bounded backlog. |
-| Storage | No PVC. Token cache fits in the Secret. Longhorn later if session persistence is ever added. |
-
-### Build & deploy
-
-| Term | Detail |
-| --- | --- |
-| BuildKit | existing `buildkitd` in `deepmine-build`, port-forward 1234 |
-| Registry | push `zot.deepmine-core.svc:5000/monoplayer/...`; pull `registry.internal/monoplayer/...` |
-| Tag | `sha-<7>`, digest-pinned in the manifest |
-| Deploy | `kubectl apply -k deploy/env/dev` |
-| Telemetry | OTLP gRPC to the shared collector; OpenObserve dashboards |
-| ArgoCD | Not in the MVP. Add when the service graduates. |
+exposure, and OTLP to the shared OpenObserve stack. The deployment that
+shipped is [docs/deployment.md](deployment.md).
 
 ### mise task interface
 
@@ -664,27 +622,6 @@ mise run down           # rotate/revoke, then delete the namespace
 > puppet Microsoft account. The slow path (BuildKit, cluster, OpenObserve)
 > only runs after the protocol invariants are green. The live account is the
 > auth gate and final smoke, not the inner loop.
-
-### Before the first deploy
-
-- [ ] Puppet account is your own MSA, owns Java Edition, and can join the
-  backend.
-- [ ] Device-code bootstrap works; a pod restart refreshes silently; the
-  replacement token persists.
-- [ ] No token, UUID, or Secret value exists in git, logs, traces, or images.
-- [ ] Secret encryption at rest is verified on Talos, or an external secret
-  store is used.
-- [ ] Default-deny ingress and egress are installed; Tailscale is the only
-  data-plane path.
-- [ ] Attach gate is online-mode `hasJoined` + UUID whitelist; denied clients
-  never relay.
-- [ ] Replicas are exactly one; pod-count alert exists; attach rate limit and
-  readiness probe are set.
-- [ ] Backend is your own or explicitly permits the proxy;
-  `prevent-proxy-connections` is verified.
-- [ ] No required resource pack; chat is read-only/blocked or the per-leg
-  state machine is proven.
-- [ ] `mise run down` rotates/revokes tokens before deleting the namespace.
 
 ## Risks & kill criteria
 
@@ -729,10 +666,9 @@ count.
 
 ### D1 — Approach: stateful semantic MITM
 
-Bounded cache + synthesized join + cached config replay. The backend session
-is never dropped for client lifecycle events. Rejected: full byte replay
-(unbounded), reconnect-on-attach (loses state), bot-world synthesis
-(speculative).
+Bounded cache, synthesized join, cached config replay: the decision, the alternatives it
+rejected, and the reason are [the semantic relay ADR](adr/semantic-relay-with-state-cache.md).
+The backend session is never dropped for a client lifecycle event.
 
 **Vote:** unanimous.
 
@@ -744,14 +680,6 @@ inherits AGPL, Java/Gradle, and 2b2t scope. AGPL only binds distribution, so
 private deployment remains a legitimate fallback.
 
 **Vote:** 3 / 3 recommend build. Delivery confidence 78.
-
-### D3 — Version: pin 26.1 / protocol 775
-
-The newest version the Node stack supports. Pin the backend too. No
-translation layer in slice 1. ViaProxy is the escape hatch; Java is the
-substrate pivot if currency becomes the bottleneck.
-
-**Vote:** unanimous.
 
 ### D4 — Attach gate: online-mode hasJoined + UUID whitelist
 
@@ -774,13 +702,6 @@ with session age. The cache radius is the trade-off.
 Gate A is throwaway and can kill the Node implementation. The slice adds the
 product surface, L1–L4, and the 60-second demo. The live account is a final
 manual smoke.
-
-**Vote:** unanimous.
-
-### D7 — Ops: one pod, one namespace, Tailscale-only, OTLP
-
-Reuse the deepmine loop. Secrets outside git with pod write-back. Default-deny
-NetworkPolicy. No ArgoCD, no PVC, no HPA for the MVP.
 
 **Vote:** unanimous.
 

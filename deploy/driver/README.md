@@ -320,40 +320,25 @@ the service (`writeSpectatorMode`, `src/service/monoplayer.js`). The tree declar
 no product row (`deploy/driver/kustomization.yaml:8-14`), and the ladder already says no
 proxy stands in front of the gate Paper.
 
-The product's half is built and proven against fakes, so no server-side piece is missing
-except the legs and the clients. `test/service/spectate.test.js` covers a spectator
-beside a pilot. The loopback rung's O60 to O63 drive the same path with protocol bots.
+The product's half is built and proven against fakes, so no server-side piece is
+missing. `test/service/spectate.test.js` covers a spectator beside a pilot. The
+loopback rung's O60 to O63 drive the same path with protocol bots.
 
-Three things would have to hold for two clients to reach one body, and each one is a
-change no lane has.
+Two things would have to hold for two clients to reach one body, and a lane has
+neither. **A second client.** A run launches one instance, and the mod serves one socket
+on one port (`DriverMod.java` reads the port and `DriverServer.java` binds it), on one
+account, because a second login to one server disconnects the first; that is why every
+run so far is sequential (`src/driver/parity.js`). **A claims list a rung can read.** The
+loopback rung reads `pickerFront.claims` in the process that serves the picker, and no
+panel route carries a claim, so a deployed front's registry reaches no rung.
 
-1. **A front that admits a client without Mojang.** The service builds live legs only
-   (`src/service/start-live.js:460,478,500`), so a joining client is verified against
-   Mojang and held to a real account before it sees a picker. One process, one account:
-   that is one bot. The offline legs belong to the loopback rungs and refuse any host
-   but loopback (`src/legs/live-backend.js:801`, `src/legs/live-front.js:2333`), and
-   the live backend leg refuses to start without an account directory
-   (`src/legs/live-backend.js:695`). #391 is that change: offline legs in the
-   composition root. The dev lane's offline Paper is the half that can land before it.
-2. **Two clients.** A run launches one Prism instance as one account
-   (`src/driver/run.js:346-360`), and the mod binds one socket on one port
-   (`tools/driver/src/main/java/eu/monoplayer/driver/DriverMod.java:10`). The port is a
-   JVM property, so two clients can be made to differ. The launch command passes none,
-   and a second client cannot bind it while a first holds it (`src/driver/parity.js:353`).
-   One account cannot serve both clients either, because a second login to one server
-   disconnects the first (`docs/custody.md:111`). That is why every driver run so far is
-   sequential (`src/driver/parity.js:87`). A second client needs a second instance, a
-   second drive port, a second window title, and a second premium account, all set on the
-   display host.
-3. **A way to read the claims list from outside the process.** The loopback rung reads
-   `pickerFront.claims` in the process that serves the picker
-   (`src/ladder/loopback.js:3107`). A deployed front reads that registry out nowhere a
-   rung can see: a granted claim is one `claimDial` line in the pod's log
-   (`src/service/monoplayer.js:2179`), which is the dial and not the list, and no metric
-   and no panel route carries a claim at all. This is the weakest of the three, because it
-   is about measuring the claim rather than making one.
+The front is no longer the blocker. The composition root composes the offline legs
+under `MONOPLAYER_OFFLINE_LEGS` (#391, `src/service/start-live.js`), and no deploy tree
+turns that switch on, so a lane still verifies a joining client against Mojang. The live
+backend leg refuses to start without an account directory (`src/legs/live-backend.js`),
+which is what keeps one process on one account.
 
-The driver's own half is unbuilt too. The mod reports no game mode and no abilities, so
+The driver's own half is unbuilt. The mod reports no game mode and no abilities, so
 "spectator mode, as the client read it" has no reader yet. `status` in
 `tools/driver/src/main/java/eu/monoplayer/driver/DriverServer.java` is where that reading
 and the report field it feeds would go.
@@ -418,8 +403,7 @@ for this one.
 What the dev lane buys today is a claim reachable from another machine. Any client Mojang
 authenticates reaches the picker and can claim a row by name, and nothing in this
 repository drives one at it yet. The row that witnesses a vanilla client draw a body is
-#325's, the two-client harness and the spectator reading are #337's, and the second bot
-is #391's.
+#325's, and the two-client harness and the spectator reading are #337's.
 
 ## M4 lane — Paper behind Velocity 4.3.1 (+ toxiproxy)
 

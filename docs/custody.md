@@ -1,4 +1,4 @@
-# Check B G1 runbook — auth / identity readiness
+# Token custody and the identity gate
 
 This is the runbook for the **G1 auth slice**: token custody, the puppet's
 device-code bootstrap + silent refresh, real sessionserver `hasJoined`, the
@@ -272,7 +272,9 @@ login.
 4. The command then fetches the Java token (used in-memory only), profile,
    entitlements, and the multiplayer privilege from
    `api.minecraftservices.com/player/attributes`, and prints to **stdout**
-   the safe identity line plus `uuid=… name=… alias=… dir=…`.
+   the safe identity line plus `uuid=… name=… alias=… dir=…`. The multiplayer
+   privilege is best-effort: if Microsoft rate-limits the check, the line says
+   `multiplayer=unknown` rather than guessing.
 5. `profile.json` and the token caches land in
    `.secrets/accounts/<uuid>/`. A failed bootstrap leaves its staging
    directory for inspection; it is never selectable.
@@ -476,18 +478,3 @@ Everything except step 2 is unattended.
 7. **Capture** — `status --json` before/after each step goes into the
    evidence bundle (the report helpers already tag anything token-shaped; the
    redaction sentinel test is the tripwire, but do not paste raw caches).
-
-## Current limitations / follow-ups
-
-- No live step has run yet: the user device-code approval (steps 2–3) is
-  deliberately not automated and not started by this slice.
-- The multiplayer privilege check is best-effort (`player/attributes`); if
-  Microsoft rate-limits it, reports `multiplayer=unknown` rather than lying.
-- The writer lock is a local custody lock for one host; the cluster Secret
-  write-back (post-Check B) needs its own locking story.
-- `mise.toml` task wiring (`auth:device-code`, `auth:status`,
-  `whitelist:add`) is left to the orchestrator — the `node src/custody/cli.js`
-  invocations above are the underlying commands.
-- The frontend fixture (`src/custody/fixture.js`) is intentionally NOT wired
-  into `src/spike/proxy.js`; that is the M0/monoplayer workstream's integration
-  point.
