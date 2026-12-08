@@ -14,7 +14,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { pickSlug } from '../../src/core/picker.js'
-import { landABody, LANDED_BODY, makeCore, warmABody } from '../support/harness.js'
+import { landABody, LANDED_BODY, makeCore, theBackendSendsItsJoin } from '../support/harness.js'
 
 const PLAYER = '0d8ea4d6-0b44-472b-b0d3-bb3db38c2a44'
 const TARGET = { host: '127.0.0.1', port: 25566 }
@@ -62,7 +62,7 @@ test('#261 a body whose claim is held reconnects, and comes back to the same cla
   rig.clock.tick(1000)
   assert.equal(rig.core.session.state, 'boot')
   assert.deepEqual(rig.events.map(event => event.attempt), [1], 'the adapter is told to dial once')
-  warmABody(rig.backendLeg, LANDED_BODY)
+  theBackendSendsItsJoin(rig.backendLeg, LANDED_BODY)
   assert.equal(rig.core.session.state, 'warm')
   assert.equal(rig.core.session.backendLogins, 2)
   assert.equal(rig.core.session.isAttachReady(), true, 'the body is up again, and a client may enter it')
@@ -165,7 +165,7 @@ test('#261 a claim dials a body back after it was ended', async () => {
   const again = rig.core.connectClaimedBody(CLAIMED)
   await Promise.resolve()
   assert.equal(rig.core.session.state, 'boot', 'the claim is the dial, out of down the way it left boot')
-  warmABody(rig.backendLeg, LANDED_BODY)
+  theBackendSendsItsJoin(rig.backendLeg, LANDED_BODY)
   rig.clock.tick(50)
   const landed = await again
   assert.equal(landed.connected, true)
