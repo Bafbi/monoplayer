@@ -190,6 +190,8 @@ test('the payload reader reads a comma inside a call, and a comma in a comment, 
     'a record with nothing to say names no field, and that is an answer rather than a throw')
   assert.throws(() => cased("log('pickerVerbRefused', { ...fields, ...refusal })"), /spreads \.\.\.fields/,
     'a spread is a throw, because this scan cannot name the keys it carries and a subset read silently is the defect (#999)')
+  assert.throws(() => cased("log('x', claimed ? { puppet: name } : { reason: 'none' })"), /does not pass a payload literal/,
+    'a ternary between two literals is a throw, not the fields of one branch read as the record\'s')
 })
 
 // The scans the shared module publishes, read from the module rather than written out here, the

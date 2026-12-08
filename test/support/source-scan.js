@@ -78,9 +78,9 @@ export function topLevelNames (body) {
 // at its every comma reads `100)` as a second one. That name is a spelling no rename reaches, and it
 // reached two write records in src/panel/ before #999.
 //
-// A comment is stripped before either read, because this tree explains a payload's fields in one:
-// `name, reason, // #717 …` is a shape thirteen payloads under src/ are written in, and a comment's
-// comma would otherwise be read as a field.
+// The literal is cut of its comments before both reads below — the brace match and the split —
+// because this tree explains a payload's fields in one: `name, reason, // #717 …` is a shape thirteen
+// payloads under src/ are written in, and a comment's comma would otherwise be read as a field.
 //
 // It reads the call's second argument, which callSpans already split, rather than the first brace
 // after the call opens: that brace belongs to a template literal in the event name when there is one,
@@ -96,9 +96,12 @@ export function topLevelNames (body) {
 // not read, and #861 owns the hole there. Both guards that read a payload's fields use this one,
 // whichever shape the literal is written in.
 export function payloadNames (call, what) {
-  const payload = call.args?.[1] ?? ''
-  if (!payload.includes('{')) {
-    throw new Error('source scan: ' + what + ' passes no payload literal to read')
+  const payload = (call.args?.[1] ?? '').trim()
+  // The argument has to be the literal and nothing else. A ternary between two literals starts here
+  // with its condition, and reading it would answer the fields of one branch and call them the
+  // record's: a subset nobody asked for, which is the shape this reader exists to refuse.
+  if (!payload.startsWith('{')) {
+    throw new Error('source scan: ' + what + ' does not pass a payload literal, so its fields cannot be read here')
   }
   const names = []
   for (const part of splitFields(blockSpan(withoutComments(payload), 0, what).body)) {

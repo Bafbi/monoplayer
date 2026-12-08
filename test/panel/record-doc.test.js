@@ -177,9 +177,9 @@ test('#341 the content-type records name the puppet and the header, and no name 
     '. A request refused for its header is the one an operator greps for, so both write routes log it')
   const drifted = [...written].filter(([, site]) => site.fields.join(', ') !== 'puppet, contentType')
   assert.deepEqual(drifted.map(([name, site]) => name + ' in ' + site.file + ' names ' + site.fields.join(', ')), [],
-    'a content-type record names the puppet and the header the request sent, and nothing else. The ' +
-    'payload is { puppet: puppet.name, contentType: contentType.slice(0, 100) }, so a reader that ' +
-    'splits it at every comma reads the tail of that call as a third field (#999)')
+    'a content-type record names the puppet and the header the request sent, and nothing else, so ' +
+    'its field list is puppet, contentType. A third name is the tail of a value a reader split at its ' +
+    'own comma, and no rename reaches that name (#999)')
 })
 
 // The fail-closed half of the code side. The written set is what reaches log(), so a
