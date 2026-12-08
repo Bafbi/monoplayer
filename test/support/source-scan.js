@@ -14,7 +14,7 @@
 // A scan that reads a block or a call throws, naming the byte or the thing it looked for,
 // rather than returning a partial read: a case that passes on an empty list is the defect these
 // guards exist to catch. A literal that holds no name is the one answer that is [] rather than a
-// throw, because a literal can be partial by nature; topLevelNames and payloadNames each say in
+// throw, because a literal can be partial by nature. topLevelNames and payloadNames each say in
 // their own comment what they do not read, and payloadNames throws for a shape it cannot name.
 // test/tooling/manifest-reader.js states the same policy for the manifests it reads.
 //
@@ -70,8 +70,8 @@ export function topLevelNames (body) {
 
 // The names a `log()` call's payload literal holds, at its own depth: the fields the record
 // writes. The literal is brace matched inside the argument the call passes, so a payload that spills
-// past it is a throw rather than a list taken from whatever follows, and it is then split at the
-// commas that sit outside brackets, braces and strings.
+// past it is a throw rather than a list taken from whatever follows. It is then split at the commas
+// that sit outside brackets, braces and strings.
 //
 // That split is the whole point: a value holds commas of its own, and a field is not the tail of the
 // value before it. `contentType: contentType.slice(0, 100)` is one field, and a reader that splits
@@ -83,8 +83,9 @@ export function topLevelNames (body) {
 // under src/ are written in, and a comment's comma would otherwise be read as a field.
 //
 // It reads the call's second argument, which callSpans already split, rather than the first brace
-// after the call opens: that brace belongs to a template literal in the event name when there is one,
-// and `log(\`… ${host} …\`)` would hand back a name from the wrong argument.
+// after the call opens. callSpans matches `console.log(` as well as the funnel, and the first brace
+// there sits inside the string it prints, so scanning the call's text would answer a name from the
+// wrong argument.
 //
 // What it cannot read is a spread, and a key that is not an identifier. `log('pickerVerbRefused',
 // { ...fields, ...refusal })` names keys built at run time, and `{ 'a-b': 1 }` names one no guard

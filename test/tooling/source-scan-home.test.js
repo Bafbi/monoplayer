@@ -12,7 +12,7 @@
 // not enough either way. A counter alone is a loop over a list, and a brace alone is a regex
 // or a sentence that quotes one.
 //
-// The second case reads the shared module's own export list instead: a guard that declares a
+// One case reads the shared module's own export list instead: a guard that declares a
 // function the module already exports is the same copy under a name this cannot spell in
 // advance, and a scan the module gains is covered here without an edit.
 //
@@ -172,9 +172,9 @@ test('the message names the file, the line, the counter, and the home to use', (
 
 // The payload reader, cased on its own shapes rather than on a site that happens to write one:
 // punctuation inside a payload belongs to the value it sits in, and a comma is not what ends a field.
-// Two write records under src/panel/ read `100)` as a field until #999, and payloads under src/
+// Two write records under src/panel/ were read as naming `100)` until #999, and payloads under src/
 // explain a field in a comment that holds commas of its own. A payload with nothing to say is the
-// third answer, and it is [] rather than a throw, because six records under src/ legally name none.
+// third answer, and it is [] rather than a throw, because records under src/ legally name none.
 const cased = source => {
   const [call] = callSpans(source, 'log')
   return payloadNames(call, 'the payload this case hands the reader')

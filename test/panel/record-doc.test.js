@@ -8,9 +8,9 @@
 // drift. The order nothing saw at all: with the log moved above the clears,
 // test/panel/stream.test.js passes 14 of 14, because stop() sets closed first.
 //
-// One case reads a record's fields against the record's own shape and not against the page: the
-// content-type records were written with a field name that was the tail of a call, and no page can
-// promise that away (#999).
+// One case reads a record's fields against the record's own shape and not against the page. The two
+// content-type records are the ones a reader invented a third name for, the tail of a call, and no
+// page can promise that name away (#999).
 //
 // The shape is test/observability/telemetry-doc.test.js: the page and the source are
 // read as text, the names are extracted from each side, and the two sets are
