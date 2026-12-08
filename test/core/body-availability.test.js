@@ -23,6 +23,7 @@ test('#1015 a held body refuses another claim, and names the body that holds the
     available: false,
     reason: 'one_body',
     held: 'play2.excalia.fr_25565',
+    onBody: false,
     takeOver: false
   }, 'the refusal names the body the lane is serving, so the sentence can name it too')
 
@@ -34,15 +35,16 @@ test('#1015 a held body refuses another claim, and names the body that holds the
     served: 'play2.excalia.fr_25565',
     claimed: true,
     state: 'boot'
-  }), { available: false, reason: 'one_body', held: 'play2.excalia.fr_25565', takeOver: false })
+  }), { available: false, reason: 'one_body', held: 'play2.excalia.fr_25565', onBody: false, takeOver: false })
 
-  // The same body is not a second body.
+  // #1063: the same body is not a second body, and it is not a body to give up either. The claim
+  // names the body the lane is on, so it is answered from the session the lane has.
   assert.deepEqual(bodyAvailability({
     body: 'play2.excalia.fr_25565',
     served: 'play2.excalia.fr_25565',
     claimed: true,
     state: 'warm'
-  }), { available: true, reason: null, held: 'play2.excalia.fr_25565', takeOver: false })
+  }), { available: true, reason: null, held: 'play2.excalia.fr_25565', onBody: true, takeOver: false })
 })
 
 // A disconnect that was requested left the lane naming a body the session no longer had,
@@ -55,7 +57,7 @@ test('#1015 a body the session no longer holds refuses nothing', () => {
       served: 'play2.excalia.fr_25565',
       claimed: true,
       state
-    }), { available: true, reason: null, held: null, takeOver: false }, state + ' holds no body')
+    }), { available: true, reason: null, held: null, onBody: false, takeOver: false }, state + ' holds no body')
   }
   // A lane whose body is not dialled yet is a body it holds, and the body asked for is
   // that body: boot is not a state that lets the body go.
@@ -64,10 +66,11 @@ test('#1015 a body the session no longer holds refuses nothing', () => {
     served: 'play2.excalia.fr_25565',
     claimed: true,
     state: 'boot'
-  }), { available: true, reason: null, held: 'play2.excalia.fr_25565', takeOver: false })
+  }), { available: true, reason: null, held: 'play2.excalia.fr_25565', onBody: true, takeOver: false })
   // And a lane that has dialled nothing and holds nothing has nothing to refuse.
   assert.deepEqual(bodyAvailability({ body: 'play2.excalia.fr_25565', state: 'boot' }),
-    { available: true, reason: null, held: null, takeOver: false }, 'a cold lane picks the body it is asked for')
+    { available: true, reason: null, held: null, onBody: false, takeOver: false },
+    'a cold lane picks the body it is asked for')
 })
 
 // #1063: the owner's report. The lane followed a server-driven transfer, so it is on
@@ -88,6 +91,7 @@ test('#1063 a body the lane is on and nobody claims refuses nothing, and says th
     available: true,
     reason: null,
     held: null,
+    onBody: false,
     takeOver: true
   }, 'an unclaimed body holds nothing, and the lane ends it to dial the one asked for')
 
@@ -102,6 +106,7 @@ test('#1063 a body the lane is on and nobody claims refuses nothing, and says th
     available: false,
     reason: 'one_body',
     held: 'sky-2.excalia.fr_25565',
+    onBody: false,
     takeOver: false
   }, 'a claimed body still holds the lane')
 
@@ -117,6 +122,7 @@ test('#1063 a body the lane is on and nobody claims refuses nothing, and says th
     available: false,
     reason: 'one_body',
     held: 'sky-2.excalia.fr_25565',
+    onBody: false,
     takeOver: false
   }, 'a watched body holds the lane')
 
@@ -126,5 +132,36 @@ test('#1063 a body the lane is on and nobody claims refuses nothing, and says th
     served: 'sky-2.excalia.fr_25565',
     claimed: false,
     state: 'down'
-  }), { available: true, reason: null, held: null, takeOver: false })
+  }), { available: true, reason: null, held: null, onBody: false, takeOver: false })
+})
+
+// #1063: the case the owner ran into, and the one #1071's answer had no arm for. The claim names
+// the body the lane serves. That is the row the player clicked, whose world a followed transfer
+// moved to another address. The answer says the lane is on that body, so the claim is answered
+// from the session the lane already has. There is nothing to take, because the body is the one the
+// claim asks for. There is nothing to dial either, because the leg holds the socket that body is
+// on.
+test('#1063 a claim for the body a followed transfer moved is the body the lane is on', () => {
+  for (const claimed of [true, false]) {
+    assert.deepEqual(bodyAvailability({
+      body: 'play2.excalia.fr_25565',
+      served: 'play2.excalia.fr_25565',
+      claimed,
+      state: 'warm'
+    }), {
+      available: true,
+      reason: null,
+      held: claimed ? 'play2.excalia.fr_25565' : null,
+      onBody: true,
+      takeOver: false
+    }, 'a claim and no claim both answer from the session: the lane is on this body')
+  }
+  // A body the session let go of is not a body it is on, so the claim dials it as it dials any
+  // other. That is the end-on-request incident, and it must not become a takeover of nothing.
+  assert.deepEqual(bodyAvailability({
+    body: 'play2.excalia.fr_25565',
+    served: 'play2.excalia.fr_25565',
+    claimed: true,
+    state: 'down'
+  }), { available: true, reason: null, held: null, onBody: false, takeOver: false })
 })

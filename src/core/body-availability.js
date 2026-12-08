@@ -34,21 +34,26 @@ const LETS_GO = new Set([STATES.FAILED, STATES.DOWN])
 // module's to read — the session refuses to give up a body a client stands in, or one a move
 // is in flight over — so the caller asks the session and passes its refusal on.
 //
-// `held` is the body that holds the lane, or null when it holds none. `takeOver` says the lane
-// is on a body it must end before it can dial the one asked for: true only while the session
-// has that body to give up. `reason` is one word a caller branches on and a record carries: a
-// body somebody holds is a body this lane cannot give up, so the one asked for cannot be
-// dialled.
+// `held` is the body that holds the lane, or null when it holds none. `onBody` says the claim
+// names the body this lane is already on. A claim on that body has nothing to take and nothing to
+// dial. A followed transfer is the case that matters: a move changes the address a body is on, and
+// not the body (#889), so the row the player asked for is the body the lane is in.
 //
-// A claim for the body the lane is already on is the caller's own case, and it answers it
-// before asking: the claim that dialled that body lands on the dial it already has
-// (src/service/monoplayer.js, `waitingOnSameBody`). So `takeOver` names a body the caller
-// asks for and the lane is not on.
+// `takeOver` says the lane is on another body and must end it before it can dial the one asked
+// for. It is true only while the session has that body to give up. `reason` is one word a caller
+// branches on and a record carries: a body somebody holds is a body this lane cannot give up, so
+// the one asked for cannot be dialled.
+//
+// A claim whose dial is already in flight for this body is the caller's own case. The caller
+// answers it before asking: the claim that dialled that body lands on the dial it already has
+// (src/service/monoplayer.js, `waitingOnSameBody`). So `onBody` and `takeOver` are read by a
+// caller that has no dial to wait on, and they cannot both be true.
 export function bodyAvailability ({ body = null, served = null, claimed = true, watched = false, state = null } = {}) {
   const letsGo = LETS_GO.has(String(state ?? ''))
   const nobodyHolds = claimed === false && watched === false
   const held = letsGo || nobodyHolds ? null : served
-  const takeOver = held === null && served !== null && !letsGo
-  if (held === null || body === null || held === body) return { available: true, reason: null, held, takeOver }
-  return { available: false, reason: 'one_body', held, takeOver: false }
+  const onBody = !letsGo && served !== null && served === body
+  const takeOver = held === null && served !== null && !letsGo && !onBody
+  if (held === null || body === null || held === body) return { available: true, reason: null, held, onBody, takeOver }
+  return { available: false, reason: 'one_body', held, onBody: false, takeOver: false }
 }

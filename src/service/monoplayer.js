@@ -540,6 +540,13 @@ export function createMonoplayer ({
       // session already serves, so its cache stays. A restore has already put the
       // session back on the body it came from (failTransfer).
       if (target !== null) {
+        // #1063: the body this move lands on is a body the lane serves, and it keeps the name it
+        // had. A move changes the address a body is on, and not the body (#889). A body a claim
+        // landed on is already named. One that nothing named is named here, from the body the move
+        // leaves. That is the lane's own body. It dialled at boot, and no claim has landed on it
+        // since. This branch is the one place a followed move lands, so it is the one place the
+        // name is set.
+        const leaving = claimBodyId()
         activateBody(bodyKeyFor(target))
         // #1015: a transfer takes the body to another server, and a claim names the body
         // the player clicked. With nobody left in it the claim holds nothing: it is
@@ -568,6 +575,7 @@ export function createMonoplayer ({
             })
           }
         }
+        if (claimedBody === null) claimedBody = leaving
       }
       // #22: after a restore the cache holds the snapshot the client was put
       // back on. The returning backend is a fresh session, and its frames must
@@ -2879,10 +2887,6 @@ export function createMonoplayer ({
       log('claimDialRefused', { body, reason: answer.reason, claimed: answer.held, claimedOn: on })
       return { connected: false, reason: answer.reason, body: answer.held, on }
     }
-    if (target === null || typeof target?.host !== 'string' || !Number.isInteger(target?.port)) {
-      log('claimDialRefused', { body, reason: 'no_target' })
-      return { connected: false, reason: 'no_target', body }
-    }
     // A body this session already dialled and has not given up on: either the wait
     // failed last time or the dial is still in flight. The second claim waits on it
     // rather than dialling over a live socket or refusing a client the picker just
@@ -2897,6 +2901,28 @@ export function createMonoplayer ({
         name
       })
       return finishClaimLanding({ body, server, dial: claimDial.target, bodyWarm: await awaitBodyWarm({ body }) })
+    }
+    // #1063: the claim names the body this lane is on, so it is answered from the session the lane
+    // has. Nothing is taken and nothing is dialled. A claim that landed on the lane's own body is
+    // this case whenever its dial record is gone, and a followed transfer is the one that matters
+    // here. The world the player asked for is the world the lane is in, because a move changes the
+    // address a body is on and not the body (#889). A retarget is what the leg refuses over a live
+    // socket. A redial would give a warm world up and buy it back cold.
+    if (answer.onBody) {
+      const dial = backendLeg?.target ?? null
+      log('claimOnServedBody', {
+        body,
+        server,
+        on: servingAddress(),
+        state: session.state
+      })
+      return finishClaimLanding({ body, server, dial, bodyWarm: await awaitBodyWarm({ body }) })
+    }
+    // The dial the claim asks for, checked after the arm that makes no dial: a claim for the body
+    // the lane is on needs no address of its own.
+    if (target === null || typeof target?.host !== 'string' || !Number.isInteger(target?.port)) {
+      log('claimDialRefused', { body, reason: 'no_target' })
+      return { connected: false, reason: 'no_target', body }
     }
     // #1063: the lane is on a body no claim holds, so it is a body the lane can give up,
     // and this claim takes it. The player asked for this server, the lane is on another,
@@ -2933,6 +2959,11 @@ export function createMonoplayer ({
       backendLeg.setTarget(dial, { keepCookies: false, transfer: false })
     } catch (error) {
       metrics.claimDialsFailed++
+      // #1063: the leg refused to be pointed at another server. That is a lane fault and not a
+      // server that never answered, and the sentence a player reads is the lane's family for it.
+      // The record keeps the leg's own word and its error, because that is what an operator reads
+      // against the leg's log. The takeover above and the answer before it are what keep this from
+      // being the answer to a claim after a transfer.
       log('claimDialRefused', {
         body,
         host: dial.host,
@@ -2940,7 +2971,7 @@ export function createMonoplayer ({
         reason: 'target_refused',
         error: String(error?.message ?? error).slice(0, 200)
       })
-      return { connected: false, reason: 'target_refused', body }
+      return { connected: false, reason: 'body_unreachable', body }
     }
     // #260: the body owns the cache, so the frames this dial brings land in this
     // body's cache and no other's. The body is the server the dial names, not the

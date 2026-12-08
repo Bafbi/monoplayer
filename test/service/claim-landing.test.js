@@ -8,8 +8,9 @@ import assert from 'node:assert/strict'
 
 import { CLAIM_REFUSAL, createClaims } from '../../src/core/claims.js'
 import { pickSlug } from '../../src/core/picker.js'
-import { CLAIM_WARM_GRACE_MS, CLAIM_WARM_TIMEOUT_MS } from '../../src/service/monoplayer.js'
-import { landABody, makeCore, warmABody } from '../support/harness.js'
+import { CLAIM_WARM_GRACE_MS, CLAIM_WARM_TIMEOUT_MS, createMonoplayer, loadConfig } from '../../src/service/monoplayer.js'
+import { createFakeBackendLeg, createFakeFrontLeg } from '../../src/legs/fake-legs.js'
+import { fakeClock, landABody, makeCore, warmABody } from '../support/harness.js'
 
 // The body a claim names, and the address its row carried. The address is a server
 // the lane's configured backend is not, so "the claimed body's cache" and "the
@@ -18,6 +19,56 @@ const CLAIMED_BODY = { body: 'paper_25565', target: { host: '127.0.0.1', port: 2
 // #260: the core keys a body's cache by the server the dial names.
 const CLAIMED_SERVER = pickSlug(CLAIMED_BODY.target.host + ':' + CLAIMED_BODY.target.port)
 
+// #1063: this is makeCore's rig, with one leg held to a contract the fake only records. A leg
+// whose socket is up refuses to be pointed at another server (src/legs/live-backend.js,
+// setTarget). #1071's green read the fake's answer to a call the live leg throws on, which is why
+// it passed and the lane failed. The double is where that refusal belongs, and it is outside this
+// ticket's fence (src/legs/fake-legs.js), so it is here for now: #1079 asks for it in the leg.
+function makeStrictRig ({ logLines = null } = {}) {
+  const clock = fakeClock()
+  const fake = createFakeBackendLeg()
+  // A leg that is the fake: its reads (connected, ended, target) answer from the fake, and the one
+  // call the live leg refuses is the one this case refuses.
+  const backendLeg = Object.create(fake, {
+    setTarget: {
+      value: (next, intent) => {
+        if (fake.connected) throw new Error('cannot change the backend target while connected')
+        return fake.setTarget(next, intent)
+      }
+    }
+  })
+  const frontLeg = createFakeFrontLeg()
+  const core = createMonoplayer({
+    config: loadConfig({ picker: true }),
+    backendLeg,
+    frontLeg,
+    clock,
+    logStream: logLines === null ? null : { write: line => logLines.push(JSON.parse(line)) }
+  })
+  const events = []
+  core.on('reconnect_due', event => events.push(event))
+  core.start()
+  return { clock, backendLeg, frontLeg, core, events }
+}
+
+// #1076: a case that names a mechanism must perform it, and the follow here is the service's. The
+// helper that would do it belongs in test/support/harness.js, which is outside this ticket's
+// fence, so this is that helper for this file and it says what it stands in for: the transfer
+// frame, the socket's close, the reconnect the core schedules, and the dial the orchestrator makes
+// on reconnect_due (src/service/start-live.js, onReconnectDue). It answers with the follow event.
+async function followATransfer (rig, target) {
+  const before = rig.events.length
+  rig.backendLeg.deliver({ state: 'play', name: 'transfer', buffer: Buffer.from('transfer'), data: target })
+  // The move ended the leg, and the socket's close is what takes the claim's dial record with it
+  // (src/service/monoplayer.js, backendEnd). The fake's end reports no event, so this says it.
+  rig.backendLeg.deliverEnd({ reason: 'backend_transfer' })
+  rig.clock.tick(1000)
+  const followed = rig.events[before] ?? null
+  rig.backendLeg.setTarget(target)
+  await rig.backendLeg.connect()
+  warmABody(rig.backendLeg)
+  return followed
+}
 test('#258 a lane without the picker never lands a claim', async () => {
   const { core } = makeCore()
   const outcome = await core.connectClaimedBody(CLAIMED_BODY)
@@ -212,11 +263,8 @@ test('#1063 a claim after a followed transfer takes the body nobody claims', asy
 
   // The claimed body's server hands the puppet on. Nobody is attached, so the puppet
   // moves alone and the lane serves the target.
-  rig.backendLeg.deliver({ state: 'play', name: 'transfer', buffer: Buffer.from('transfer'), data: MOVED })
-  rig.clock.tick(1000)
-  assert.deepEqual(rig.events.at(-1).target, MOVED, 'the lane dials the server the body moved to')
-  rig.backendLeg.setTarget(MOVED)
-  warmABody(rig.backendLeg)
+  const followed = await followATransfer(rig, MOVED)
+  assert.deepEqual(followed.target, MOVED, 'the lane dials the server the body moved to')
   assert.equal(rig.core.session.state, 'warm')
 
   // Nobody was standing in the body, so the hold the player made has no driver left:
@@ -310,6 +358,110 @@ test('#1063 a body somebody watches is not given up under them', async () => {
   assert.equal(refused.body, CLAIMED_BODY.body, 'the refusal names the body the watcher is in')
   assert.equal(rig.core.session.state, 'detached', 'and the body under the watcher was not ended')
   assert.equal(rig.backendLeg.ended, endsBefore, 'no leg was ended for a body somebody is standing in')
+})
+
+// #1063: the case #1071's tests never drove, and the owner's own report. The lane followed a
+// transfer away from the body a claim had named, and the player claimed that body back: the row
+// still names the server, whose world is now elsewhere, and the lane is in it. Two facts have to
+// agree for the claim to land: the body the lane serves keeps the name it had across the move
+// (#889), and a claim for that body is answered from the session the lane already has.
+//
+// The fake backend records a retarget instead of refusing one, so this case models the refusal
+// the real leg makes over a live socket (src/legs/live-backend.js, setTarget). The live lane threw
+// and #1071's green read a record, which is why that green proved nothing about this case.
+test('#1063 a claim on the body a followed transfer is in lands on it without a dial', async () => {
+  const logLines = []
+  const rig = makeStrictRig({ logLines })
+  // The lane's own body, with a claim landed on it: the state the owner's lane was in before the
+  // move.
+  await landABody(rig, CLAIMED_BODY, { pose: null })
+  const MOVED = { host: 'sky-2.excalia.fr', port: 25565 }
+  await followATransfer(rig, MOVED)
+  assert.equal(rig.core.session.state, 'warm', 'the lane is in the body the transfer moved it to')
+  assert.equal(rig.core.claimedBody, CLAIMED_BODY.body, 'and the body keeps the name it had (#889)')
+
+  // The player claims the server their row names, which is the body the lane is already in. The
+  // front records the claim before it calls the lander, which is the order production uses.
+  rig.frontLeg.claim(CLAIMED_BODY.body, { name: 'Bafbi' })
+  const dialled = rig.backendLeg.dialledTargets().length
+  const ended = rig.backendLeg.ended
+  const back = await rig.core.connectClaimedBody(CLAIMED_BODY)
+  assert.equal(back.connected, true,
+    'the claim lands: the lane is in the body, so a player is not told a server that answered did not answer')
+  assert.equal(back.body, CLAIMED_BODY.body)
+  assert.equal(rig.backendLeg.dialledTargets().length, dialled, 'no second dial: the lane is already in the body')
+  assert.equal(rig.backendLeg.ended, ended, 'and nothing was ended for the claim, because nothing had to be')
+  assert.equal(rig.core.claimedBody, CLAIMED_BODY.body, 'the lane serves the body the player asked for')
+  assert.equal(logLines.find(line => line.event === 'claimTakeover'), undefined,
+    'the body was not given up: the claim took the session the lane had')
+  const landed = logLines.find(line => line.event === 'claimOnServedBody')
+  assert.ok(landed, 'the record says which body the claim was answered from, with no dial')
+  assert.equal(landed.body, CLAIMED_BODY.body)
+  assert.equal(landed.on, 'sky-2.excalia.fr:25565', 'and names the address the body is on now')
+})
+
+
+// #1063: the naming line's own case, and the one the reopened issue called a missing input. A claim
+// dialled a body and the warm wait ran out, so the lane is on a body no landing has named while the
+// claim board still holds it (#258: a refused landing leaves the claim standing). Then that body's
+// server hands the puppet on. The move names the body it serves, so a claim for that body is
+// answered from the session. Without the name, the lane would answer with the target's address and
+// take a warm session over instead of handing the player into it.
+test('#1063 a move names the body it lands on when no claim had named it', async () => {
+  const logLines = []
+  const rig = makeCore({ config: { picker: true }, logLines })
+  // The body a row names, which is its address's slug (#265).
+  const BODY = { body: CLAIMED_SERVER, target: CLAIMED_BODY.target }
+  // The board first, as the front records it (#267), then the dial whose wait runs out.
+  rig.frontLeg.claim(CLAIMED_SERVER, { name: 'Bafbi' })
+  const dial = rig.core.connectClaimedBody(BODY)
+  await Promise.resolve()
+  warmABody(rig.backendLeg, { marker: false })
+  rig.clock.tick(CLAIM_WARM_TIMEOUT_MS)
+  const timedOut = await dial
+  assert.equal(timedOut.connected, false)
+  assert.equal(timedOut.reason, 'body_not_warm')
+  assert.equal(rig.core.claimedBody, null, 'no claim landed, so no landing named the body')
+
+  const MOVED = { host: 'sky-2.excalia.fr', port: 25565 }
+  await followATransfer(rig, MOVED)
+  assert.equal(rig.core.claimedBody, CLAIMED_SERVER,
+    'the move names the body it left, which is the body it serves')
+  assert.deepEqual(rig.backendLeg.target, MOVED, 'and the leg is on the address the body moved to')
+
+  // A claim for that body is answered from the session the lane has: no dial, and no end.
+  const dialled = rig.backendLeg.dialledTargets().length
+  const ended = rig.backendLeg.ended
+  const back = await rig.core.connectClaimedBody(BODY)
+  assert.equal(back.connected, true, 'the claim lands on the body the lane is on')
+  assert.equal(rig.backendLeg.dialledTargets().length, dialled, 'and dialled nothing for it')
+  assert.equal(rig.backendLeg.ended, ended, 'and ended nothing for it')
+})
+// #1063: the sentence that lied. The leg refuses to be pointed at another server while its socket
+// is up, and that refusal reached a player as "did not answer", for a lane that never asked the
+// server. The transfer path above no longer reaches it. The word a player reads when anything
+// does is the lane's own, and the record keeps the leg's word and its error for an operator.
+test('#1063 a leg that refuses the retarget is a lane fault, not a server that never answered', async () => {
+  const logLines = []
+  const rig = makeStrictRig({ logLines })
+  await landABody(rig, CLAIMED_BODY, { pose: null })
+  // The body a player ended is a body the session let go of, so it holds nothing and the next
+  // claim dials the server it asks for. The leg, meanwhile, carries a live socket. No caller in
+  // the service makes that state: a requested end arms no reconnect (src/core/session.js, end),
+  // so the dial below is this case's own, and it stands in for a leg that kept a socket the core
+  // has stopped tracking. That is the state where the retarget is reached with a socket up, and
+  // it is the lane's fault, not the server's.
+  const ended = rig.core.disconnectBody({ body: CLAIMED_BODY.body, server: CLAIMED_BODY.body, name: 'Bafbi' })
+  assert.equal(ended.ended, true, 'the fixture body ends, which is what lets the body go')
+  await rig.backendLeg.connect()
+  const refused = await rig.core.connectClaimedBody({ body: 'funblocks.fr_25565', target: { host: '127.0.0.1', port: 25567 } })
+  assert.equal(refused.connected, false)
+  assert.equal(refused.reason, 'body_unreachable',
+    'the player reads that this lane could not join the server, which is what happened')
+  const record = logLines.find(line => line.event === 'claimDialRefused' && line.reason === 'target_refused')
+  assert.ok(record, 'and the record keeps the leg word for what refused')
+  assert.match(record.error, /cannot change the backend target while connected/,
+    'with the leg error beside it, so an operator is not sent to debug a server nobody asked')
 })
 
 test('#258 a body that never warms is refused in bounded time, not held forever', async () => {
