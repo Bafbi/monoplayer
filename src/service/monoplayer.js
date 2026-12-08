@@ -473,8 +473,8 @@ export function createMonoplayer ({
   // by nobody else. The lane's own body — the configured backend, with no claim
   // behind it — is named the way a claim names a body. So a claim on that same
   // server lands on the cache the lane already warmed, not on a second one. A
-  // body's session is still one per process: a leg per body is #261, and
-  // per-channel delivery is #269.
+  // body's session is still one per process: a leg per body is #1048, and
+  // per-channel delivery is a channel's (#269).
   const bodies = createBodyCaches({ bounds: cfg.bounds })
   const configuredBody = pickSlug(cfg.backend.host + ':' + cfg.backend.port)
   let activeBody = configuredBody
@@ -762,7 +762,8 @@ export function createMonoplayer ({
   // #258: the one body this session has dialled for a picker claim, or null. It is
   // a slot rather than a map because the session holds one backend connection.
   // #260 gave each body its own cache, so what still refuses a second body is the
-  // session and not the cache. A leg per body is #261, and delivery is #269.
+  // session and not the cache. A leg per body is #1048, and delivery is a
+  // channel's (#269).
   let claimedBody = null
   // The body this session dialled for a claim, and the address it dialled. It is
   // what lets a second claim on the same body wait again instead of dialling a
@@ -2399,7 +2400,7 @@ export function createMonoplayer ({
     if (!Array.isArray(held)) return null
     // The first driver, with no body test: a leg serves one body at a time (#259), and the
     // leg's own delivery fan-out picks its driver the same way (src/legs/live-front.js,
-    // `deliveryTargets`). A leg per body is #261.
+    // `deliveryTargets`). A leg per body is #1048.
     for (const channel of held) {
       if (channel?.role !== CHANNEL_ROLES.DRIVER) continue
       return typeof channel.id === 'string' && channel.id !== '' ? channel.id : null
@@ -2688,7 +2689,7 @@ export function createMonoplayer ({
   // is made at the dial, the only place that knows which body the next frame
   // belongs to. The leg holds one connection, so one body is live at a time: a
   // frame can only be the body that connection serves. Two live bodies wait on a
-  // leg per body (#261) and a channel to deliver through (#269). A body the
+  // leg per body (#1048). Delivery is a channel's (#269). A body the
   // session already serves is the same binding: one body, one cache, whichever
   // path named it.
   // #260: the body the leg is pointed at, read from the leg rather than assumed.
@@ -2831,8 +2832,9 @@ export function createMonoplayer ({
   // A granted claim asks for the body the frame named, and this is the only place
   // the puppet dials on a claim: with nobody claiming, nothing is connected (Q6).
   // One body at a time, because the session holds one backend connection. The
-  // cache is already the body's (#260). A body per connection waits on #261, with
-  // #269's delivery. Losing the body afterwards is its lifecycle, not this path.
+  // cache is already the body's (#260), and its delivery is a channel's (#269). A
+  // body per connection waits on #1048. Losing the body afterwards is its
+  // lifecycle, not this path.
   // A dial that never opened a session fails here, and a fault after the landing
   // is the reconnect machine's (#261).
   async function connectClaimedBody ({ body = null, server = null, target = null, name = null } = {}) {
@@ -3085,8 +3087,8 @@ export function createMonoplayer ({
   // bag that owns it, at the call, so a snapshot taken after a claim reads the claim
   // and one taken after a move reads the body the move landed on.
   //
-  // One row, because one session holds one backend connection (#261). That ticket
-  // gives each body its leg, and this row gains its siblings there.
+  // One row, because one session holds one backend connection. #1048 gives each
+  // body its leg, and #629 gives this row its siblings.
   //
   // `state` is the session's own word, from `STATES` (src/core/session.js). The
   // move's own phases stay the move's: `moveKind`, the phase of `move`, and
@@ -3120,7 +3122,7 @@ export function createMonoplayer ({
       // snapshot, not read from the wiring report: that report is null until start()
       // and fixed afterwards, so a group taken from it would answer "no window" for a
       // lane whose leg has one. One window serves the lane, because one leg accepts
-      // its sockets; #261 gives each body its leg, and the group moves onto the row.
+      // its sockets; #1048 gives each body its leg, and the group moves onto the row.
       preAuth: typeof frontLeg?.preAuthStats === 'function' ? frontLeg.preAuthStats() : null
     }
   }
@@ -3147,7 +3149,7 @@ export function createMonoplayer ({
     }
     if (body !== null && body !== claimedBody) {
       // One body at a time is this session's limit, so a row naming another body
-      // is not something there is to watch. A leg per body is #261.
+      // is not something there is to watch. A leg per body is #1048.
       log('spectateRefused', { body, server, name, reason: 'body_not_served', claimed: claimedBody })
       return { watching: false, reason: 'body_not_served', body: claimedBody }
     }
@@ -4213,7 +4215,7 @@ export function createMonoplayer ({
     get restoring () { return restoreReplayPending },
     get backendSessionOpen () { return backendSessionOpen },
     // #258: the body a claim landed, or null. One body per session: a second
-    // body's session is #261 and its delivery is #269.
+    // body's session is #1048, and its delivery is a channel's (#269).
     get claimedBody () { return claimedBody },
     get backendLeg () { return backendLeg },
     get frontLeg () { return frontLeg }
