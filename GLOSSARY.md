@@ -25,7 +25,7 @@ An attaching player who watches a body without control. They receive the body's 
 _Avoid_: viewer, watcher, observer, audience
 
 **Channel**:
-One attaching player's delivery of one body: whether they are its driver or a spectator, what they have been sent, and their own client settings. A body's frames go to every channel on that body, and the channel is what keeps two clients on one body apart. A spectator's channel receives the body's stream and sends nothing to the server: its frames are dropped at the front, before the backend leg.
+One attaching player's delivery of one body: whether they are its driver or a spectator, what they have been sent, and their own client settings. A body's frames go to every channel on that body, and the channel is what keeps two clients on one body apart. A spectator's channel receives the body's stream and sends nothing to the server: its frames stop at the front, before the backend leg. The frame that says where that client is is read there, for the draw that body's other channels are given (#636); every other frame it sends is dropped (#1022).
 _Avoid_: connection, socket, session, slot, seat
 
 **Picker**:

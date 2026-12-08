@@ -887,10 +887,11 @@ first dial and its target warms in five seconds.
   driver's change travels the serverbound rewrite. The driver's reaches the puppet
   as one Client Information frame with the driver's locale. The spectator's reaches
   the fake as nothing, and the front counts it as a spectator's. A position the
-  spectator sends moves nothing on the server's side: the front drops it before the
-  core's pipeline, the core forwards nothing, and the session pose is byte for byte the
-  one it had. `#636` reads that dropped frame for where that client is, which is a fact
-  about the body's other channels and not about the body. `O71` is the row that reads it.
+  spectator sends moves nothing on the server's side: the front keeps it out of the
+  core's pipeline and reads it for where that client is (`#636`), the core forwards
+  nothing, and the session pose is byte for byte the one it had. `#1022` counts that frame
+  in a counter of its own, beside the drop count: the pose is a fact about the body's
+  other channels and not about the body. `O71` is the row that reads the move.
 
   The surface is not decided here: an eighth bot reaches the driven body's own
   dialog and reads its `Spectate` button, and this assertion stops there. `O62`
@@ -962,11 +963,13 @@ first dial and its target warms in five seconds.
   when it landed, not what the body does next.
 
   A spectator changes nothing, and the proof is the far end of the socket. It sends a
-  position, a chat line, a command and a dig. The front drops all four, the core
-  forwards nothing, the session pose is unchanged, and the fake backend's own
-  counters are the numbers it had before the click: logins, positions, chats,
-  commands, digs, places and settings. A counter in the front would only say the
-  front believes it dropped them.
+  position, a chat line, a command and a dig. The position is the one frame of the four
+  the front uses, for the pose the body's other channels are drawn from (`#636`), and it
+  drops the other three: no frame is in both counts (`#1022`). The move that pose
+  produces is `O71`'s. The core forwards nothing, the session pose is unchanged, and the
+  fake backend's own counters are the numbers it had before the click: logins,
+  positions, chats, commands, digs, places and settings. A counter in the front would
+  only say the front believes it dropped them.
 
   The row is read as a client reads it. A fresh join lists the driven body as
   `<address> - claimed (Pilot), 2 watching`: the driver from the claim, the spectators
@@ -1328,12 +1331,15 @@ first dial and its target warms in five seconds.
   supplies one, for that client's own channel, and `O76` is the row that supplies one for
   every other channel of the body.
 
-  Then the second position source. The spectator's own client sends a position, the front
-  drops the frame (#269) and hands the core the pose out of it, and the driver's copy of that
-  player arrives at the coordinates that client sent. The move is read from the frames that
-  arrive **after** the send: a client sends its own position unbidden, on the body's
-  synchronize frame, so a move for that entity may already exist and the first one is not the
-  one this row asked for.
+  Then the two frame kinds the list holds (#1022). The spectator's own client sends a
+  position. The front passes the frame to no other client (#269) and hands the core the
+  pose out of it, in the count for what it used. The driver's copy of that player arrives
+  at the coordinates that client sent. The same client then sends a `look`, and that
+  entity is moved to the two angles it sent. A turn is read as angles, because the
+  coordinates it keeps are the ones it already had. Both reads are taken from the frames
+  that arrive **after** each send: a client sends its own position unbidden on the body's
+  synchronize frame, so a move for that entity may already exist and the first one is not
+  the one this row asked for.
 
   The backend half is the thing this ticket can break, and it is read at the fake rather than
   in the front's own counter, exactly as `O62` reads it: every counter the fake keeps —

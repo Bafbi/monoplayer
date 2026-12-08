@@ -982,7 +982,7 @@ function createFrontLeg ({
   // cannot disagree about how many refusals there were. #616: the disconnect's own
   // number is written by that same helper, so a refusing branch has one place to
   // count and not two numbers it must remember.
-  const metrics = { denied: 0, libraryLoginRefused: 0, libraryLoginRefusedByReason: {}, sessionVerificationRefused: 0, allowed: 0, attaches: 0, pickers: 0, pickerPicks: 0, pickerServerDialogs: 0, pickerVerbs: 0, pickerClaims: 0, pickerRefusals: 0, pickerRefusalsByReason: {}, pickerDisconnects: 0, pickerDisconnectsRefused: 0, claimLandings: 0, claimLanded: 0, claimRestored: 0, policyRefused: 0, stateRefused: 0, configFramesAfterFinish: 0, playFramesDuringRoundOpening: 0, clientboundSocketClosed: 0, reconfigurations: 0, reconfigured: 0, reconfigurationFramesFlushed: 0, reconfigurationFramesDropped: 0, preAuthRefused: 0, channelRefused: 0, spectateLandings: 0, spectatorJoins: 0, spectatorFramesDropped: 0, spectatorSettings: 0, spectatorModeWithheld: 0, spectatorScreenWithheld: 0, spectatorViewWithheld: 0, spectatorWithheldByName: {}, spectatorDroppedByName: {} }
+  const metrics = { denied: 0, libraryLoginRefused: 0, libraryLoginRefusedByReason: {}, sessionVerificationRefused: 0, allowed: 0, attaches: 0, pickers: 0, pickerPicks: 0, pickerServerDialogs: 0, pickerVerbs: 0, pickerClaims: 0, pickerRefusals: 0, pickerRefusalsByReason: {}, pickerDisconnects: 0, pickerDisconnectsRefused: 0, claimLandings: 0, claimLanded: 0, claimRestored: 0, policyRefused: 0, stateRefused: 0, configFramesAfterFinish: 0, playFramesDuringRoundOpening: 0, clientboundSocketClosed: 0, reconfigurations: 0, reconfigured: 0, reconfigurationFramesFlushed: 0, reconfigurationFramesDropped: 0, preAuthRefused: 0, channelRefused: 0, spectateLandings: 0, spectatorJoins: 0, spectatorFramesUsed: 0, spectatorFramesDropped: 0, spectatorSettings: 0, spectatorModeWithheld: 0, spectatorScreenWithheld: 0, spectatorViewWithheld: 0, spectatorWithheldByName: {}, spectatorDroppedByName: {} }
   const clients = new Map() // Client -> { interceptor, channel, picker, loginAt, endRequested, ended }
   // #269: the channels this leg delivers through (src/core/channels.js). A channel
   // is one connection's delivery of one body: its role, what it has been sent, and
@@ -2720,29 +2720,56 @@ function createFrontLeg ({
       // is refused should be able to say so.
       const channel = channelFor(client)
       if (channel !== null && channel.role === CHANNEL_ROLES.SPECTATOR) {
-        metrics.spectatorFramesDropped++
-        // #1014: and by name, so a run can tell "the confirmation a body's teleport
-        // asks for" from "chat a spectator tried to speak". Neither was answerable
-        // before this line: the run that filed it had one number for every frame.
-        bumpBounded(metrics.spectatorDroppedByName, meta.name, MAX_SPECTATOR_FRAME_NAMES)
         // #636: where its client is, read before the frame goes nowhere. A spectator is not
         // a player the server knows, so nothing it sends can be relayed — and the proxy draws
         // it for the body's other channels, which is why the position is the one thing this
         // leg keeps. The frame itself still reaches no core pipeline: the call-in carries a
         // pose and nothing else, and a pose is never written to the backend.
+        //
+        // #1022: the list decides which frames are read, and the two counts below partition
+        // every frame this client sends, so a frame is in one of them and never both.
+        // `spectatorFramesUsed` is a frame the pose was handed on from; `spectatorFramesDropped`
+        // is a frame that went nowhere. A used frame counted as dropped is the reading this
+        // split exists to prevent. The only frames the lane keeps would chart as the frames it
+        // refuses, and an operator reading the drop counter would be told to watch the one
+        // path that works.
+        //
+        // The count is the leg's answer and not the core's: this branch sees a frame read and
+        // handed on. Whether the core keeps it is `spectatorPose`'s own answer, and on a lane
+        // whose core registered the spectator it keeps every one.
+        //
+        // #1014: the drops are counted by name as well, so a run can tell "the confirmation a
+        // body's teleport asks for" from "chat a spectator tried to speak". Neither was
+        // answerable before that line: the run that filed it had one number for every frame.
+        // #1022: the map is the drop count's, frame by frame, so the two move together and a
+        // pose frame the leg used is in neither. A by-name count that kept the pose frames
+        // would put the double count back one level down.
         const same = decoded.state === meta.state && decoded.byName[meta.name] !== undefined
-        const moved = isPoseFrame(meta.name) && same
-        if (moved) {
-          spectatorPoseHandler?.({ channel: channel.id, name: meta.name, data: decoded.byName[meta.name] })
-          // Consumed, like the driver's own frames below: a decode left standing is one a
-          // later frame of the same name can be confused for.
+        const pose = isPoseFrame(meta.name) && same
+        // A pose frame is used only when a pose reader is there to take it. A lane with no core
+        // wired keeps nothing, so its frame is dropped like any other and says why below.
+        const used = pose && spectatorPoseHandler !== null
+        if (pose) {
+          const data = decoded.byName[meta.name]
+          // Consumed whether or not it was handed on, like the driver's own frames below: a
+          // decode left standing is one a later frame of the same name can be confused for.
           decoded.byName[meta.name] = undefined
+          if (used) {
+            spectatorPoseHandler({ channel: channel.id, name: meta.name, data })
+            metrics.spectatorFramesUsed++
+          }
         }
-        record(client, 'spectatorFrameDropped', {
+        if (!used) {
+          metrics.spectatorFramesDropped++
+          bumpBounded(metrics.spectatorDroppedByName, meta.name, MAX_SPECTATOR_FRAME_NAMES)
+        }
+        record(client, used ? 'spectatorFrameUsed' : 'spectatorFrameDropped', {
           username: client.username ?? null,
           state: meta.state,
           name: meta.name,
-          moved
+          // The one cause a dropped pose frame has: the frame was one this leg reads, and no
+          // reader was there for it. Every other dropped frame is a name the list does not hold.
+          ...(pose && !used ? { reason: 'no_pose_reader' } : {})
         })
         return
       }
