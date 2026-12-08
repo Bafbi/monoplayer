@@ -384,8 +384,8 @@ test('#722 the doc names the sessionserver refusal, its reason, and the counter 
 })
 
 // #709: the words `configurationEnded`'s `reason` can hold, read off the leg's own end
-// sites. Every end takes three arguments and the reason is the second: a literal at ten
-// sites, and one string concatenation at the eleventh, which is the guard for a verb no lane
+// sites. Every end takes three arguments and the reason is the second: a literal at eleven
+// sites, and one string concatenation at the twelfth, which is the guard for a verb no lane
 // carries. The scan that reads them is test/support/source-scan.js's (#764).
 
 // The one end whose word is composed rather than written: the guard for a verb `PICK_VERBS`
@@ -394,7 +394,7 @@ test('#722 the doc names the sessionserver refusal, its reason, and the counter 
 const UNBUILT_SITE = /^'verb_' \+ [\w$]+\.verb \+ '_unbuilt'$/
 const UNBUILT_WORD = 'verb_<verb>_unbuilt'
 
-// The words the leg ends a client under: ten of them, sorted.
+// The words the leg ends a client under: eleven of them, sorted.
 function endWords (source) {
   const words = new Set()
   for (const site of endSites(source)) {
@@ -492,7 +492,7 @@ test('#709 the page names every word an ended client is recorded under, and no o
     'endConfiguration reports a disconnect it could not write under the same reason the end line carries')
 })
 
-// #709: which of the ten is an interface and which is documentation of a decision is a claim
+// #709: which of the eleven is an interface and which is documentation of a decision is a claim
 // about code, so this reads it off src/. One reader filters that record on one word, and a
 // second reader on another word is a word the page calls documentation and no longer is. A line
 // that names the record and quotes no word is a comment, so it is skipped; and a branch that

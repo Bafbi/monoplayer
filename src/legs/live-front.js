@@ -115,6 +115,7 @@ import {
   createPickerBoard,
   pickTarget,
   pickerDialogParams,
+  pickerQuitText,
   serverDialogParams,
   verbIdFor
 } from '../core/picker.js'
@@ -1858,6 +1859,23 @@ function createFrontLeg ({
     const answer = pickerBoard.click({ buffer, rows: pickerOffer().rows })
     if (answer.kind === 'ignore') {
       log('pickerPickIgnored', { username: client.username ?? null, reason: 'not_a_pick' })
+      return
+    }
+    // #1013: the picker's exit. The client asked to leave, and the lane does what it
+    // asked: the connection ends with a reason of its own, rather than the screen
+    // closing and leaving the connection in a configuration phase with nothing on it.
+    // A quit is not a refusal, so nothing is counted; `pickerQuit` is the record that
+    // says which click ended the client.
+    if (answer.kind === 'quit') {
+      // The record goes through the seam that stamps the connection's identity, as
+      // `configurationEnded` does: a quit is about this connection, and a picker client
+      // holds no channel, so the seam adds none.
+      record(client, 'pickerQuit', {
+        username: client.username ?? null,
+        uuid: client.uuid ?? null,
+        id: answer.id
+      })
+      endConfiguration(client, 'picker_quit', pickerQuitText())
       return
     }
     if (answer.level === 'pick') {

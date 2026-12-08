@@ -3,8 +3,8 @@
 // The picker is a dialog the front shows a joining client during the
 // configuration phase, when no backend is connected. Two levels (#257, #266) and
 // two clicks, and none of it is a socket. The front sends a dialog and reads a
-// click back. The first level names a server. The second names a verb on that
-// server.
+// click back. The first level names a server, or leaves (#1013). The second names a
+// verb on that server.
 //
 // Where the pick rides. The vanilla answer frame is
 //   Identifier id, lengthPrefixed(optional anonymous NBT) payload
@@ -31,6 +31,12 @@ import { CHANNEL_ROLES } from './channels.js'
 import { claimRefusalText } from './claims.js'
 
 export const PICK_NAMESPACE = 'monoplayer:pick'
+// #1013: the picker's way out. Escape stays off (see `pickerDialog`), so the dialog
+// carries an exit action instead, and the click it sends has an id of its own. One
+// namespace per verb (#266) is extended to the level the pick lives at: a quit is told
+// from a pick at the first field, and no server is named, because leaving names none.
+export const PICK_QUIT_ID = 'monoplayer:quit'
+const PICK_QUIT_LABEL = 'Quit'
 // #266: the second level's verbs. One namespace per verb, not one namespace with
 // the verb inside it. With the verb in the path (`monoplayer:pick/<slug>/claim`),
 // `readPickAction` returns a pick of a server called `<slug>/claim`. The two levels
@@ -225,7 +231,9 @@ export function pickerDialog ({ rows = [], title = 'Choose a server' } = {}) {
       type: { type: 'string', value: PICK_DIALOG_TYPE },
       title: textComponent(title),
       // A picker that Esc closes would leave the client in a configuration phase
-      // with nothing on screen: the dialog is the whole phase here.
+      // with nothing on screen: the dialog is the whole phase here. The reason survives
+      // #1013: the way out is a click this lane receives and acts on, never a screen
+      // that closes itself and leaves the connection behind.
       can_close_with_escape: { type: 'byte', value: 0 },
       // One column: the allowed list is short, and a second column is a design
       // decision no ticket has made.
@@ -233,7 +241,14 @@ export function pickerDialog ({ rows = [], title = 'Choose a server' } = {}) {
       actions: {
         type: 'list',
         value: { type: 'compound', value: buttons }
-      }
+      },
+      // #1013: the way out for a client that decides not to claim. `exit_action` is the
+      // same button type as an entry in `actions` (Paper's `MultiActionType.exitAction`
+      // answers an `ActionButton`, whose `action` is optional), so it flattens the way
+      // `actionButton` writes one, and the click it sends names no server. A lane that did
+      // not write this field left such a client with claiming or killing its client as the
+      // only moves.
+      exit_action: { type: 'compound', value: actionButton(PICK_QUIT_LABEL, PICK_QUIT_ID) }
     }
   }
 }
@@ -270,12 +285,19 @@ export function readActionId (buffer) {
 
 // Read the pick out of a serverbound `custom_click_action` frame. Returns null for
 // a frame that is not one, so a caller cannot mistake an unrelated click for a pick.
+//
+// #1013: the picker's exit rides in this answer too, because it is a click on the same
+// dialog. `quit` is the field a caller branches on: a pick names the server in `slug`,
+// and a quit names none. Every answer carries it, so a reader that forgets to look is
+// reading `false` and never an absent fact.
 export function readPickAction (buffer) {
   const identifier = readActionId(buffer)
-  if (identifier === null || !identifier.startsWith(PICK_NAMESPACE + '/')) return null
+  if (identifier === null) return null
+  if (identifier === PICK_QUIT_ID) return { id: identifier, slug: null, quit: true }
+  if (!identifier.startsWith(PICK_NAMESPACE + '/')) return null
   const slug = identifier.slice(PICK_NAMESPACE.length + 1)
   if (slug.length === 0) return null
-  return { id: identifier, slug }
+  return { id: identifier, slug, quit: false }
 }
 
 // #266: the second level. A clicked server opens its own dialog, and each button
@@ -430,6 +452,13 @@ export function buildPickAnswer ({ name } = {}) {
   ])
 }
 
+// #1013: the sentence a client is given when it takes the picker's exit. It is not a
+// refusal, so it asks nothing of the player and names no server: the client asked to
+// leave and the lane did what it asked.
+export function pickerQuitText () {
+  return 'Monoplayer: you left the picker.'
+}
+
 // A pick naming a server the lane does not offer. The dialog on screen may be a
 // moment older than the list, so the sentence says which id did not match rather
 // than repeating the list.
@@ -540,6 +569,10 @@ export function createPickerBoard ({ claims = null, channels = null } = {}) {
     const offered = pickerRows(rows ?? [])
     const pick = readPickAction(buffer)
     if (pick !== null) {
+      // #1013: a quit names no server, so it is not looked up in the offer. It answers the
+      // first level's dialog, so that is the level it carries. The client leaves whatever
+      // list the dialog was drawn from, including one that emptied while the dialog was open.
+      if (pick.quit === true) return { kind: 'quit', level: 'pick', id: pick.id }
       const row = offered.find(candidate => candidate.slug === pick.slug) ?? null
       if (row === null) return refusal({ id: pick.id, slug: pick.slug, reason: 'unknown_server', level: 'pick' })
       return { kind: 'pick', level: 'pick', id: pick.id, slug: pick.slug, row }
