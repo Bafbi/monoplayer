@@ -12,7 +12,7 @@
 // not enough either way. A counter alone is a loop over a list, and a brace alone is a regex
 // or a sentence that quotes one.
 //
-// The second case reads the shared module's own export list instead: a guard that declares a
+// One case reads the shared module's own export list instead: a guard that declares a
 // function the module already exports is the same copy under a name this cannot spell in
 // advance, and a scan the module gains is covered here without an edit.
 //
@@ -32,6 +32,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+
+import { callSpans, payloadNames } from '../support/source-scan.js'
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const SELF = fileURLToPath(import.meta.url)
@@ -166,6 +168,40 @@ test('the message names the file, the line, the counter, and the home to use', (
   assert.match(text, /test\/tooling\/x\.test\.js:4/, 'the file and the line: ' + text)
   assert.match(text, /depth \+= 1/, 'the counter it found: ' + text)
   assert.match(text, /test\/support\/source-scan\.js/, 'the home to use instead: ' + text)
+})
+
+// The payload reader, cased on its own shapes rather than on a site that happens to write one:
+// punctuation inside a payload belongs to the value it sits in, and a comma is not what ends a field.
+// Two write records under src/panel/ were read as naming `100)` until #999, and payloads under src/
+// explain a field in a comment that holds commas of its own. A payload with nothing to say is the
+// third answer, and it is [] rather than a throw, because records under src/ legally name none.
+const cased = source => {
+  const [call] = callSpans(source, 'log')
+  return payloadNames(call, 'the payload this case hands the reader')
+}
+
+test('the payload reader reads a comma inside a call, and a comma in a comment, as text', () => {
+  assert.deepEqual(cased("log('puppetSkinSent', { account: name, skin: skin.slice(0, 200), attached })"),
+    ['account', 'skin', 'attached'],
+    'a comma inside a call belongs to the value, and the shorthand that closes the literal is a field')
+  assert.deepEqual(cased("log('puppetSkinSent', { account: name // refused, once\n})"), ['account'],
+    'a comma inside a comment is not a field: the comment is cut before the literal is split')
+  assert.deepEqual(cased("log('sendClearDialog', {})"), [],
+    'a record with nothing to say names no field, and that is an answer rather than a throw')
+})
+
+// The other side of that reader: the shapes it refuses, each cased because each is a decision and
+// not an accident. A subset read silently is the defect #999 was filed for, so a payload whose
+// fields this scan cannot name is a throw that names the shape, not an answer that hides it.
+test('the payload reader refuses a payload whose fields it cannot name, and says which', () => {
+  assert.throws(() => cased("log('pickerVerbRefused', { ...fields, ...refusal })"), /spreads \.\.\.fields/,
+    'a spread is a throw, because its keys are built at run time')
+  assert.throws(() => cased("log('x', claimed ? { puppet: name } : { reason: 'none' })"), /does not pass a payload literal/,
+    'a ternary between two literals is a throw, not the fields of one branch read as the record\'s')
+  assert.throws(() => cased("log('x', { 'a-b': 1 })"), /writes a field this reader cannot name/,
+    'a quoted key is a throw, because its name is one no guard can compare against a page')
+  assert.throws(() => cased("log('x', { puppet: name }, extra)"), /passes 3 argument\(s\)/,
+    'a field beside the payload is a throw: the funnel takes one event and one payload')
 })
 
 // The scans the shared module publishes, read from the module rather than written out here, the
