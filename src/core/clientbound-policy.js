@@ -364,9 +364,20 @@ export function chatRelayAllowed (name, mode) {
 // True when a clientbound frame may be written to the front at all. Used by
 // the front leg as a last-write gate, independent of the core router. Pass the
 // chat mode so that gate answers the way the router does.
-export function mayCrossToFront (state, name, { chat = null } = {}) {
+//
+// #1138: pass `fromReplay` when the write is part of a replay of the cache. A
+// `cache_only` frame is never relayed live: the router caches it and returns. It is
+// replayed to an attaching client, and both writes reach the leg's one raw funnel. The
+// replay is the only write that carries one, so the marker is what separates them.
+//
+// The option is named for the write and not for the policy's `replay` flag, which is the
+// table's answer about the frame rather than a statement about this write.
+export function mayCrossToFront (state, name, { chat = null, fromReplay = false } = {}) {
   const policy = clientboundPolicy(state, name)
   if (policy.decision === DECISION.BLOCK) return false
+  // `login` and `chunk_batch_start`: cached for a replay, never relayed (#1135). Only the
+  // play table holds a `cache_only` row, so this needs no state of its own.
+  if (policy.decision === DECISION.CACHE_ONLY && !fromReplay) return false
   if (chat === null || state !== 'play') return true
   return chatRelayAllowed(name, chat)
 }

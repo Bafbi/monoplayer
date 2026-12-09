@@ -1714,7 +1714,13 @@ function createFrontLeg ({
   // that arrived mid-stream is never reported as having seen what the driver saw.
   // #417: the frame's length rides beside the count, passed by the caller that holds
   // the buffer. A caller writing a packet object holds none, and passes none.
-  function noteDelivered (client, meta, { replay = false, bytes = null } = {}) {
+  //
+  // #1138: this took a `replay` option that no caller ever set, and that could not be set
+  // correctly: a landing is one replay of many frames, and `markReplay` counts the
+  // landing, so a per-frame call would count one landing as N. The two call-ins that
+  // start a landing mark it where they are (`onClientJoined`), and that is the only
+  // place the count moves.
+  function noteDelivered (client, meta, { bytes = null } = {}) {
     const channel = channelFor(client)
     if (channel === null) return
     channels.noteDelivery({
@@ -1723,7 +1729,6 @@ function createFrontLeg ({
       name: typeof meta?.name === 'string' ? meta.name : null,
       bytes
     })
-    if (replay) channels.markReplay(channel.id)
   }
 
   // The body's configuration frames as this leg may send them: the cache's own
@@ -3142,13 +3147,20 @@ function createFrontLeg ({
     // clientbound policy blocks never reaches the client. The cache and
     // router already drop these; this is the independent backstop. It takes
     // the chat mode so it refuses what the router refuses (#19).
+    //
+    // #1138: and `meta.replay`, which the one replay writer sets (src/service/monoplayer.js,
+    // `writeSynthFrame`). A `cache_only` frame is never relayed live, and it is written
+    // again as a replay through this same funnel, so the write has to say which one it is.
+    // The marker rides the meta the core already passes, rather than a window around a
+    // call-in, because some replay origins are started where this leg is not on the stack.
     if (meta && (meta.state === 'play' || meta.state === 'configuration')) {
-      if (!mayCrossToFront(meta.state, meta.name, { chat: chatMode })) {
+      if (!mayCrossToFront(meta.state, meta.name, { chat: chatMode, fromReplay: meta.replay === true })) {
         const policy = clientboundPolicy(meta.state, meta.name)
         metrics.policyRefused++
         record(client, 'clientboundRefused', {
           state: meta.state,
           name: meta.name,
+          decision: policy.decision,
           unknown: policy.unknown === true
         })
         return false
