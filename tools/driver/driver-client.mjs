@@ -11,6 +11,16 @@ const port = Number(process.env.GATEB_DRIVER_PORT || 25599)
 
 const request = { op }
 if (op === 'click') request.label = args.join(' ')
+if (op === 'clickAt') {
+  // A missing coordinate is refused here: Number(undefined) is NaN, which JSON writes as
+  // null, and the mod reads that as a point it was given.
+  if (args.length < 2 || args.slice(0, 2).some(arg => !Number.isFinite(Number(arg)))) {
+    console.error('usage: driver-client.mjs clickAt <x> <y>   (the point a screen read reported)')
+    process.exit(2)
+  }
+  request.x = Number(args[0])
+  request.y = Number(args[1])
+}
 if (op === 'perspective') request.mode = args[0] ?? 'third_back'
 if (op === 'move') request.ms = Number(args[0] || 1000)
 if (op === 'look') {
