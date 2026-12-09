@@ -51,8 +51,16 @@ accepts and loads.
   configuration-phase pack from the holder at `configuringReady`, because that
   is the only moment the client parses the frame: a warm attach is in play.
 - A play-state pack is re-delivered to every client that attaches while it is
-  held, in send order. A client that already has the pack re-applies its local
-  copy; the frame costs one packet, not one download.
+  held, in send order. A landing client is offered the pack, and one that already
+  has it re-applies its local copy rather than downloading it again. That
+  re-apply is not free. Measured on the live lane at 2026-12-09 01:27 local
+  (#1123): as a spectator landed, the modded client cleared 32370 caches and kept
+  the world behind its overlay for 53 seconds. One pack was re-offered on that
+  landing, and `resourcePacksResent` read 3 for it, because that metric counts
+  offers as well as resends (#1164). The cost is accepted rather than
+  overlooked, because the client is applying a pack its server requires and
+  withholding the re-offer leaves a fresh client with none. A reader who changes
+  the re-offer prices it at a reload, not at a packet.
 - A pack a player never answered becomes the puppet's answer on detach, the same
   shape as #73's gate fallback, because a required pack the server hears nothing
   about can end the session. The puppet answers only when no player is attached:
@@ -73,3 +81,10 @@ accepts and loads.
   — or answered to a server that never sent it.
 - `client-parity` predicts `both` for a control frame. Before this, a control
   frame had no prediction and any one-sided pack row reported as unexplained.
+- The holder is bounded in entries (#1123): `config.bounds.maxPacks`, defaulted
+  in `src/core/pending-resource-pack.js`, evicting the oldest entry the server is
+  not still owed an answer for. So the reasoning above under "Release the held
+  pack when the player answers" holds where it says an answer does not release,
+  and is short where it says only a withdrawal does: the bound is a further
+  exit, beside the `clear()` runs this record lists above, and `GLOSSARY.md`'s
+  **Pending resource pack** entry states all of them.

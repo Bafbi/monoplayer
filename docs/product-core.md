@@ -267,8 +267,16 @@ and never caches or replays, because a pending holder keeps the one copy.
 The router, `state-cache` (`classifyPlay`/`classifyConfig`), `join-synth`
 (`LEG_OWNED`), and the front leg's configuration replay read the same policy.
 The front leg's `writeRaw` keeps a counted last-write gate, so a router
-regression cannot leak a blocked frame. A coverage test walks the vendored
-26.2 protocol and fails when a name is not classified.
+regression cannot leak a blocked frame. The gate is `mayCrossToFront`
+(`src/core/clientbound-policy.js`), which reads the policy's `decision` and
+refuses a `block` frame outright. It refuses a second subject as well: a
+`cache_only` frame written while a client is in play, which the table above says
+is never relayed live. The one `cache_only` write it admits is the replay, and
+that write is marked where the frame is built. `writeSynthFrame`
+(`src/service/monoplayer.js`) puts `replay: true` in the meta, and the leg hands
+it to the gate as `fromReplay`, so a `cache_only` frame without that marker is
+refused (#1138). A coverage test walks the vendored 26.2 protocol and fails when
+a name is not classified.
 
 A **refused** transfer while a client is in play (follow disabled, invalid
 target, a loop, or the chain limit) sends one proxy notice per attach. The

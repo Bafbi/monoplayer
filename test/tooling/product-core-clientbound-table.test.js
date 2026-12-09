@@ -71,6 +71,8 @@ const CLOSE = '\nThe router, `state-cache`'
 
 const read = name => fs.readFileSync(path.join(ROOT, name), 'utf8')
 const page = read(PAGE)
+const SERVICE = read('src/service/monoplayer.js')
+const LIVE_FRONT = read('src/legs/live-front.js')
 const protocol = JSON.parse(fs.readFileSync(
   path.join(ROOT, 'vendor/minecraft-data-26.2/data/pc/26.2/protocol.json'), 'utf8'
 ))
@@ -186,12 +188,12 @@ function rowFindings (text) {
 // Every word of the section the policy answers for, which is every clientbound frame name the section
 // may not use. A serverbound name is not one: the policy classifies clientbound frames, so a sentence
 // about what a client answers stays quiet here.
-function frameFindings (text) {
+function frameFindings (text, where = PAGE + '\'s containment section') {
   const words = new Set(text.toLowerCase().match(/[a-z][a-z0-9_]*/g) ?? [])
   return [...words]
     .filter(word => decisionOf(word) !== null)
     .sort()
-    .map(word => PAGE + '\'s containment section names ' + word + ', which ' + MODULE +
+    .map(word => where + ' names ' + word + ', which ' + MODULE +
       ' classifies as a frame. Membership is the module\'s answer, so the section names the set that ' +
       'holds it (PLAY_LIVE_ONLY, PLAY_BLOCK, and so on) and never a member. A name here drifts the ' +
       'moment the frame moves or the set grows, which is what #1139 found.')
@@ -207,6 +209,47 @@ function pointerFindings (text) {
 }
 
 const TEXT = section(page)
+
+// #1150: the paragraph under the section is the last-write gate's, and it named a blocked frame
+// only. #1138 gave the gate a second subject, a `cache_only` frame written while a client is in
+// play, so the sentence is narrower than the code and the page is the shipped design. The gate
+// is `mayCrossToFront` (src/core/clientbound-policy.js), and what the page has to name is that
+// function and the marker that sends `fromReplay` true. `writeSynthFrame` sets `replay: true`, and
+// src/legs/live-front.js passes it as `fromReplay`, which is the one `cache_only` write the gate
+// crosses on. The paragraph sits outside the section above (CLOSE ends the slice), so this is
+// where a case about it belongs. It is held to the same rule, a reader is pointed at the decision
+// and never at a frame name, and each of the three names is read against the module that holds it
+// rather than against this copy, so a rename fails here instead of leaving the page pointing at
+// nothing.
+test('#1150 the gate paragraph names the function that decides and where the replay is marked', () => {
+  const at = page.indexOf(CLOSE)
+  assert.ok(at > 0, PAGE + ' still ends the containment section before ' + JSON.stringify(CLOSE.trim()))
+  const end = page.indexOf('\n\n', at + 1)
+  const paragraph = page.slice(at, end === -1 ? page.length : end)
+
+  for (const symbol of ['mayCrossToFront', 'writeSynthFrame', 'fromReplay']) {
+    assert.ok(paragraph.includes('`' + symbol + '`'),
+      PAGE + '\'s gate paragraph does not name `' + symbol + '`. The gate is ' + symbol +
+        '\'s answer, and the replay is the one `cache_only` write it admits, so the paragraph ' +
+        'names it rather than describing it: a reader asking what stops a live `cache_only` frame ' +
+        'finds the function (#1150)')
+  }
+  assert.ok(paragraph.includes('replay: true'),
+    PAGE + '\'s gate paragraph no longer says how the replay\'s write is marked. `writeSynthFrame` ' +
+      'puts `replay: true` in the meta, and that marker is what the gate admits (#1138, #1150)')
+
+  // The three names are the modules' to keep. A copy of a name here is what #1139's guard exists
+  // to prevent one level up, and a rename would leave the page pointing at a symbol nothing holds.
+  assert.ok('mayCrossToFront' in policy, MODULE + ' no longer exports mayCrossToFront, and ' +
+    PAGE + ' names it as the gate: restore the export, or move the page')
+  assert.match(SERVICE, /function writeSynthFrame \(/, 'src/service/monoplayer.js no longer builds ' +
+    'the synth write in writeSynthFrame, and ' + PAGE + ' says that is where the replay is marked')
+  assert.match(LIVE_FRONT, /fromReplay: meta\.replay === true/, 'src/legs/live-front.js no longer ' +
+    'hands meta.replay to the gate as fromReplay, and ' + PAGE + ' says it does')
+
+  assert.deepEqual(frameFindings(paragraph, PAGE + '\'s gate paragraph'), [],
+    'and the paragraph names no frame: the two subjects are decisions, and the frames are the sets\'')
+})
 
 test('the page\'s decision table is the policy\'s, row for row', () => {
   assert.ok(rows(TEXT).size > 0, PAGE + ' carries the decision table, one row per decision')
