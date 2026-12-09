@@ -673,8 +673,6 @@ export function createServiceLegs ({
   isHumanAttached = () => false,
   onDialogAnswered = null,
   log = () => {},
-  dumpRaw = null,
-  dumpFramed = null,
   // #1143: the packet journal, handed to the front leg because the leg is the only thing
   // that holds a channel. The core journals the two edges it sits between; a frame the front
   // writes into a channel is the third direction, and it exists nowhere else.
@@ -743,8 +741,6 @@ export function createServiceLegs ({
     wireMode: 'warn',
     chat: cfg.chat,
     log,
-    dumpRaw,
-    dumpFramed,
     journal
   }
 
@@ -1224,35 +1220,6 @@ export async function startLive ({ argv = [], io = process } = {}) {
   })
   const log = createJsonlLog({ sink, account: accountId })
 
-  // Attach-time raw byte dump (diagnostic; off by default).
-  let dumpRaw = null
-  if (process.env.MONOPLAYER_DEBUG_REPLAY) {
-    const dumpFile = process.env.MONOPLAYER_DEBUG_REPLAY
-    const fd = fs.openSync(dumpFile, 'w')
-    let index = 0
-    dumpRaw = ({ kind, buffer }) => {
-      try {
-        fs.writeSync(fd, JSON.stringify({ i: index++, kind, b64: buffer.toString('base64') }) + '\n')
-      } catch { /* diagnostic sink is best effort */ }
-    }
-    log('debugReplayDump', { file: dumpFile })
-  }
-  // Framed-byte dump (config + play): the client.framer output is framed and
-  // possibly compressed, not plaintext. This is the client-facing truth for
-  // decode-desync forensics (off by default).
-  let dumpFramed = null
-  if (process.env.MONOPLAYER_DEBUG_FRAMED) {
-    const framedFile = process.env.MONOPLAYER_DEBUG_FRAMED
-    const fd = fs.openSync(framedFile, 'w')
-    let index = 0
-    dumpFramed = buffer => {
-      try {
-        fs.writeSync(fd, JSON.stringify({ i: index++, b64: buffer.toString('base64') }) + '\n')
-      } catch { /* diagnostic sink is best effort */ }
-    }
-    log('debugFramedDump', { file: framedFile })
-  }
-
   // --- 1c. the control document, and the attach whitelist it drives (#229) ---
   // With the whitelist file named, the attach whitelist is a file an operator edits:
   // it is read at each login, so a UUID added through the panel is allowed on the
@@ -1336,8 +1303,6 @@ export async function startLive ({ argv = [], io = process } = {}) {
     isHumanAttached: () => core.attached === true,
     onDialogAnswered: ({ state }) => core.notePuppetDialogAnswer({ state }),
     log,
-    dumpRaw,
-    dumpFramed,
     journal
   })
 

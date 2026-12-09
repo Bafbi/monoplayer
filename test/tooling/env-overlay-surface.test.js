@@ -3,14 +3,14 @@
 //
 // AGENTS.md said the config surface is one function and nothing else read the
 // environment. The reads below disprove it, and the ticket behind them has the
-// count. startLive reads the JSONL sink and the dump paths straight off
-// process.env, reads the backend host before any document exists, and hands the
-// whole environment to telemetry; telemetry reads its own endpoint and the alias
-// startLive stamps into it. #406 settled that they stay outside. A dump path names
-// a file the process writes, a collector is a subsystem's own business, and
-// telemetry's whole interface is the env object it is handed, so moving these into
-// the document would either add a key whose only validation is 'is a string' or
-// split a subsystem's environment between two homes.
+// count. startLive reads the JSONL sink straight off process.env, reads the backend
+// host before any document exists, and hands the whole environment to telemetry;
+// telemetry reads its own endpoint and the alias startLive stamps into it. #406
+// settled that they stay outside. A log path names a file the process writes, a
+// collector is a subsystem's own business, and telemetry's whole interface is the env
+// object it is handed, so moving these into the document would either add a key whose
+// only validation is 'is a string' or split a subsystem's environment between two
+// homes.
 //
 // A decision that lives in one sentence drifts, and this one governs where a
 // reader of the service looks. So the list lives here too:
@@ -95,18 +95,6 @@ const EXCEPTIONS = [
     variable: 'MONOPLAYER_LOG',
     why: 'the JSONL sink names a file the process writes. A path that does not open costs the ' +
       'operator their log, which is not a reason to refuse to start the lane'
-  },
-  {
-    file: OVERLAY_FILE,
-    variable: 'MONOPLAYER_DEBUG_REPLAY',
-    why: 'a forensics dump an operator asks for while chasing a desync, off by default. It names ' +
-      'an artifact, not a value the relay branches on'
-  },
-  {
-    file: OVERLAY_FILE,
-    variable: 'MONOPLAYER_DEBUG_FRAMED',
-    why: 'the framed-byte dump, for the same reason as the replay dump: a diagnostic file, not ' +
-      'lane configuration'
   },
   {
     file: OVERLAY_FILE,
