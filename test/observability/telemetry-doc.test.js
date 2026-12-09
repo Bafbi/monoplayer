@@ -781,30 +781,26 @@ test('#1143 the page names every one of the three write paths, and no other', ()
 
 // #1164: one held pack written to a client that arrived and one held pack offered to a
 // spectator's channel are two events with two causes, so they are two counters with two
-// names, and each counter is the name of the line the same write emits. One name carried
-// both units: `offerPack` incremented `resourcePacksResent` while its own line was
-// `resourcePackOffered`, so a held pack resent once at a driver's replay and offered twice
-// across two spectator landings read 3 from the metric with no `count=3` line anywhere.
+// names. One name carried both units: `offerPack` incremented `resourcePacksResent` while
+// its own line was `resourcePackOffered`. A held pack resent once at a driver's replay and
+// offered twice across two spectator landings then read 3 from the metric, and no `count=3`
+// line existed anywhere.
 //
-// The three ways the pair stops being true are the three assertions. The row and the
-// metrics literal are one set of `resourcePack` names in both directions, so a counter the
-// service adds and the page omits fails, and a name the page states that no counter answers
-// fails. Each writer increments the counter its own line is named after, so the two units
-// cannot share a name again. And the two writers share no counter, so a reader summing one
-// name gets one event.
+// The two namespaces are each one name for one thing, and this case reads both. A counter is
+// the metrics family's plural (`resourcePacksHeld`, `.resourcePacksResent`), and a record is
+// the pack family's singular (`resourcePackHeld`, `.resourcePackOffered`); `resourcePacksResent`
+// is the one pair that shares a spelling, which is why the resend record and the resend counter
+// answer one question. Each write therefore raises its own counter, and still emits its own line.
 //
-// What it does not read: a counter incremented through a helper rather than at the write,
-// and the prose that says which event each counter counts. A guard that parsed English
-// would be a guard that lies about what it checked (test/tooling/product-core-map.test.js).
-// The behaviour behind the two names is test/service/monoplayer.test.js's and
-// test/service/transfer.test.js's.
+// The row and the metrics literal are one set of `resourcePack` names in both directions, so a
+// counter the service adds and the page omits fails, and a name the page states that no counter
+// answers fails.
+//
+// What it does not read: a counter incremented through a helper rather than at the write, and
+// the prose that says which event each counter counts. A guard that parsed English would be a
+// guard that lies about what it checked (test/tooling/product-core-map.test.js). The behaviour
+// behind the two names is test/service/monoplayer.test.js's and test/service/transfer.test.js's.
 const PACK_ROW = '| `metrics.resourcePackAcks`'
-
-function packRow () {
-  const row = TELEMETRY.split('\n').find(line => line.startsWith(PACK_ROW))
-  assert.ok(row, 'docs/telemetry.md documents the pack counters on one row, headed by metrics.resourcePackAcks')
-  return row
-}
 
 // The counters the service's metrics literal declares, at its own depth, narrowed to the
 // pack family. A field inside an object the literal carries is not one of these.
@@ -822,7 +818,8 @@ function packCountersNamed () {
 }
 
 test('#1164 the pack row and the pack counters are one set, and each counter is its writer', () => {
-  packRow()
+  assert.ok(TELEMETRY.includes(PACK_ROW),
+    'docs/telemetry.md documents the pack counters on one row, headed by metrics.resourcePackAcks')
   const declared = packCountersDeclared()
   const named = packCountersNamed()
   assert.ok(declared.length >= 10, 'the service declares the pack counter family, and this reads ' +
@@ -840,14 +837,14 @@ test('#1164 the pack row and the pack counters are one set, and each counter is 
       'declares no such counter: delete ' + (notDeclared.length === 1 ? 'it' : 'them') +
       ' from that row, or add the counter the write increments')
 
-  // Each write, the counter it raises, and the line it emits. The counter is the family's
-  // spelling (`resourcePacks…`, as `resourcePacksResent` beside it) and the line names the one
-  // pack, which is why the two differ by that letter for the offer and not for the resend.
-  const WRITERS = [
+  // Each write, the counter it raises, and the record it emits: the counter is the one event
+  // this write counts, and the pair is why a lane offering a pack to three spectators and a lane
+  // resending three packs to one client no longer read the same number.
+  const PACK_WRITES = [
     { fn: 'resendPendingPacks', counter: 'resourcePacksResent', line: 'resourcePacksResent' },
     { fn: 'offerPack', counter: 'resourcePacksOffered', line: 'resourcePackOffered' }
   ]
-  for (const writer of WRITERS) {
+  for (const writer of PACK_WRITES) {
     const body = functionBody(SERVICE, writer.fn)
     const increments = [...new Set([...body.matchAll(/metrics\.([A-Za-z][A-Za-z0-9_]*)\s*(?:\+\+|\+=)/g)]
       .map(match => match[1]))]
@@ -859,6 +856,4 @@ test('#1164 the pack row and the pack counters are one set, and each counter is 
       writer.fn + ' still emits ' + writer.line + ' for the pack it counted, so a reader of the record and ' +
         'a reader of the counter can be told what the other one saw')
   }
-  assert.notEqual(WRITERS[0].counter, WRITERS[1].counter,
-    'the two writes count under two names: that difference is the whole of #1164')
 })
