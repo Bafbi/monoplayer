@@ -4,8 +4,9 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { createTelemetry } from '../../src/observability/telemetry.js'
-import { createMonoplayer, DEFAULT_CONFIG } from '../../src/service/monoplayer.js'
+import { createMonoplayer, DEFAULT_CONFIG, S2C_FRAME_RESULT } from '../../src/service/monoplayer.js'
 import { createFakeBackendLeg, createFakeFrontLeg } from '../../src/legs/fake-legs.js'
+import { DECISION, PLAY_CACHE_ONLY } from '../../src/core/clientbound-policy.js'
 
 const PLAYER = '0d8ea4d6-0b44-472b-b0d3-bb3db38c2a44'
 const OTHER = '3f7f2c60-5fd1-4b3c-94b7-000000000042'
@@ -350,6 +351,9 @@ test('the core forwards lifecycle logs, journals both directions, and emits fram
   deliver('play', 'login', Buffer.from('backend:login'))
   deliver('play', 'game_state_change')
   deliver('play', 'position')
+  // #1137: the second `cache_only` frame, so the test holds both to the one word the
+  // metric names for a frame the router kept for a replay instead of relaying it.
+  deliver('play', 'chunk_batch_start')
   deliver('play', 'chunk_batch_finished')
 
   const denied = frontLeg.loginStart({ name: 'Other', uuid: OTHER })
@@ -362,13 +366,26 @@ test('the core forwards lifecycle logs, journals both directions, and emits fram
   frontLeg.serverbound({ name: 'chat_message' })
 
   const s2c = journal.frames.filter(frame => frame.dir === 's2c').map(frame => frame.name)
-  assert.deepEqual(s2c, ['registry_data', 'login', 'game_state_change', 'position', 'chunk_batch_finished'])
+  assert.deepEqual(s2c, ['registry_data', 'login', 'game_state_change', 'position', 'chunk_batch_start', 'chunk_batch_finished'])
   const c2s = journal.frames.filter(frame => frame.dir === 'c2s')
   assert.deepEqual(c2s.map(frame => [frame.name, frame.state]), [['position', 'play'], ['chat_message', 'play']])
 
   const frameMetrics = telemetry.metrics.filter(([name]) => name === 'monoplayer.frames')
+  // #1137: the live stream never carries a `cache_only` frame — the router caches it
+  // and returns. The replay hands both to an attaching client, and that is what
+  // `monoplayer.replay.frames` counts; `cached` is this series' word for the live path.
+  // Both frames are named here and the policy's set is held to them, so a member leaving
+  // the set fails this line rather than silently unpinning a frame.
+  const cacheOnlyFrames = ['login', 'chunk_batch_start']
+  assert.deepEqual([...PLAY_CACHE_ONLY].sort(), [...cacheOnlyFrames].sort(),
+    'the policy set still holds the two frames this test delivers')
+  for (const name of cacheOnlyFrames) {
+    assert.ok(frameMetrics.some(([, value, attrs]) =>
+      value === 1 && attrs.direction === 's2c' && attrs.name === name && attrs.result === 'cached'),
+    `${name} was cached, so its result says cached, not forwarded`)
+  }
   assert.ok(frameMetrics.some(([, value, attrs]) =>
-    value === 1 && attrs.direction === 's2c' && attrs.name === 'login' && attrs.result === 'forwarded'))
+    value === 1 && attrs.direction === 's2c' && attrs.name === 'game_state_change' && attrs.result === 'forwarded'))
   assert.ok(frameMetrics.some(([, value, attrs]) =>
     value === 1 && attrs.direction === 'c2s' && attrs.name === 'position' && attrs.result === 'forwarded'))
   assert.ok(frameMetrics.some(([, value, attrs]) =>
@@ -383,5 +400,21 @@ test('the core forwards lifecycle logs, journals both directions, and emits fram
   assert.ok(telemetry.metrics.some(([name, value]) => name === 'monoplayer.denials' && value === 1))
   // Backend logins are a log event and the heartbeat gauge in start-live; the
   // core does not also emit a same-name sum, which would collide in the backend.
-  assert.ok(telemetry.metrics.some(([name, value]) => name === 'monoplayer.replay.frames' && value === 4))
+  // #1137: five, not four, because the test now delivers `chunk_batch_start` too and the
+  // replay hands it over beside the finish that closes its batch.
+  assert.ok(telemetry.metrics.some(([name, value]) => name === 'monoplayer.replay.frames' && value === 5))
+})
+
+// #1137: the word table has one row per decision, so a fifth decision is a row somebody
+// adds rather than an arm a chain silently reads wrong. `ignored` is the sixth word and
+// belongs outside the table: it is what the series says when the policy has no table for
+// the state at all. docs/telemetry.md's row names the same words, and
+// test/observability/telemetry-doc.test.js holds it to this table.
+test('every clientbound decision has a word in monoplayer.frames', () => {
+  for (const decision of Object.values(DECISION)) {
+    assert.ok(typeof S2C_FRAME_RESULT[decision] === 'string' && S2C_FRAME_RESULT[decision].length > 0,
+      `the decision ${decision} has no result word`)
+  }
+  assert.equal(Object.keys(S2C_FRAME_RESULT).length, Object.values(DECISION).length,
+    'the table holds no word for a decision the policy does not have')
 })
