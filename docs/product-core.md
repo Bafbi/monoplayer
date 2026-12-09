@@ -1186,7 +1186,13 @@ A write without `channel` goes to every channel on the body: its driver, and the
 spectators watching it. A write with one goes to that connection alone, which is
 how a spectator is handed its body's replay without the driver receiving it twice. A
 write that reached no channel is a dropped frame, and the caller can tell it from a delivered
-one. `end` ends every channel of the body, for a kick or a denial;
+one.
+
+The bag also takes `path` (#1143), which is where the bytes came from: `relay` for a frame
+the backend sent and this leg is writing on, `replay` for bytes the state cache held, and
+`synth` for a frame this proxy authored. It is the journal's record of the write, so a write
+that names none is a relay, and a frame the leg withheld names no path at all: the withhold is
+the fact. `end` ends every channel of the body, for a kick or a denial;
 `close` ends the socket and the listener and resolves once it has.
 The leg keeps one channel per connection: its role, what it has been sent, and its
 own client information (`src/core/channels.js`). The claim decides who drives

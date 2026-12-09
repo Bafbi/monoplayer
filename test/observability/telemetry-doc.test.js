@@ -9,13 +9,14 @@ import { fileURLToPath } from 'node:url'
 
 import { createTelemetry } from '../../src/observability/telemetry.js'
 import { RECORD_IDENTITY_FIELDS } from '../../src/core/channels.js'
-import { LIBRARY_LOGIN_REFUSALS, MAX_REFUSAL_REASONS, PICKER_REFUSAL_REASONS } from '../../src/legs/live-front.js'
+import { LIBRARY_LOGIN_REFUSALS, MAX_REFUSAL_REASONS, PICKER_REFUSAL_REASONS, WITHHELD_REASONS } from '../../src/legs/live-front.js'
 import { CLAIM_REFUSAL } from '../../src/core/claims.js'
 import { OVERFLOW_KEY, UNKNOWN_KEY } from '../../src/core/bounded-counter.js'
 import { PICK_VERBS } from '../../src/core/picker.js'
 import { DENY_REASONS } from '../../src/custody/attach.js'
 import { pickerClaimOutcome, sampleHeartbeatGroups } from '../../src/service/start-live.js'
 import { S2C_FRAME_RESULT } from '../../src/service/monoplayer.js'
+import { CHANNEL_WRITE_PATHS } from '../../src/observability/journal.js'
 import { DECISION, PLAY_PER_LEG } from '../../src/core/clientbound-policy.js'
 import { blockAfter, countedSites, endSites, functionBody, topLevelNames } from '../support/source-scan.js'
 import { documentedFields } from '../support/doc-fields.js'
@@ -664,4 +665,72 @@ test('docs/ quote the value once, so a reader has one place to check it', () => 
     })
   }
   assert.equal(hits.length, 1, 'docs/ quote aggregationTemporality once, found ' + hits.join(', '))
+})
+
+// #1143: a withhold is a fact the leg counted and no page named, so the five numbers behind
+// it were readable only by someone who already knew the leg's field names. The counters come
+// from the leg's own table (WITHHELD_REASONS), so a fourth reason fails here until the page
+// names its counter, and a rename fails here rather than in an operator's query.
+//
+// The two maps beside them have no table: the leg keeps them by name, and this case pins the
+// name in the page and in the file that keeps it. What the counters cannot say — which channel
+// a frame was withheld from — is the journal's, and the page says so where it describes the
+// square: the channels[].viewX row points at the f2c record for the per-channel answer.
+test('#1143 the page names every withhold counter the leg keeps, and the two maps beside them', () => {
+  // Every field the page documents under the heartbeat's front group, read by the parser the
+  // channel guard above reads, so a name in another column is not one of these.
+  const documented = new Set(documentedFields(TELEMETRY, 'front.'))
+
+  const counters = [...new Set(Object.values(WITHHELD_REASONS).map(rule => rule.counter))]
+  assert.ok(counters.length >= 3, 'the leg counts a withhold under more than one counter')
+  for (const counter of counters) {
+    assert.ok(documented.has(counter),
+      'docs/telemetry.md does not document front.' + counter + ', which src/legs/live-front.js counts: ' +
+        'add it to the front group\'s table, and say which frames it covers')
+    // The table names the counter and the metrics object declares it; the increment is the
+    // table lookup below, so a counter renamed in one of the two fails here rather than
+    // counting nothing.
+    assert.ok(LIVE_FRONT.includes(counter + ': 0'),
+      'src/legs/live-front.js does not declare ' + counter + ' in its metrics object')
+  }
+  assert.ok(LIVE_FRONT.includes('metrics[rule.counter]++'),
+    'the leg increments the counter its own table names, which is what makes that table the set')
+
+  // The two maps, by the name the leg keeps them under and the heartbeat publishes.
+  for (const map of ['clientWithheldByName', 'spectatorDroppedByName']) {
+    assert.ok(LIVE_FRONT.includes(map), 'src/legs/live-front.js keeps ' + map)
+    assert.ok(documented.has(map), 'docs/telemetry.md does not document front.' + map + ', which the heartbeat publishes')
+  }
+
+  // The counters reach the heartbeat with no sampler of their own: the front group is the
+  // leg's whole metrics object, which is why the page is the only place left to state them.
+  assert.match(START_LIVE, /front: front\.metrics/,
+    'the heartbeat publishes the front leg metrics object, so every counter in it is on the front group')
+})
+
+// #1143: the page spends a table on the three path words, and the writer keeps the set
+// (CHANNEL_WRITE_PATHS). Both directions, as the counters above are held: a fourth path in
+// code leaves the page saying three, and a row the code cannot write is a reader looking for
+// a word nothing sends.
+test('#1143 the page names every one of the three write paths, and no other', () => {
+  const heading = '\n### The frames the proxy wrote to a client\n'
+  const at = TELEMETRY.indexOf(heading)
+  assert.notEqual(at, -1, 'docs/telemetry.md documents the records the front leg writes')
+  const next = TELEMETRY.indexOf('\n### ', at + 1)
+  const section = TELEMETRY.slice(at, next === -1 ? TELEMETRY.length : next)
+
+  const cells = line => line.split('|').map(cell => cell.trim())
+  const words = section.split('\n')
+    .filter(line => /^\| `[a-z_]+` \|/.test(line))
+    .map(line => cells(line)[1].replaceAll('`', ''))
+
+  assert.ok(words.length >= 3, 'the section names its paths in a table, in backticks')
+  const missing = [...CHANNEL_WRITE_PATHS].filter(word => !words.includes(word))
+  assert.deepEqual(missing, [],
+    'src/observability/journal.js writes ' + missing.join(', ') + ', and the path table in ' +
+      'docs/telemetry.md omits ' + (missing.length === 1 ? 'it' : 'them') + ': add a row saying where those bytes came from')
+  const extra = words.filter(word => !CHANNEL_WRITE_PATHS.includes(word))
+  assert.deepEqual(extra, [],
+    'docs/telemetry.md names ' + extra.join(', ') + ' as a path, and CHANNEL_WRITE_PATHS does not: ' +
+      'delete the row, or add the word to the set')
 })

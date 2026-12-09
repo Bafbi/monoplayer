@@ -407,7 +407,7 @@ test('--dir and --state filter the frames, and an unknown direction is a usage e
 
   const wrong = h.run('names', '--dir', 'client', '--path', h.dir)
   assert.equal(wrong.status, 2)
-  assert.match(wrong.stderr, /--dir must be s2c or c2s/)
+  assert.match(wrong.stderr, /--dir must be one of s2c, c2s, f2c/)
 })
 
 // ---------------------------------------------------------------------------

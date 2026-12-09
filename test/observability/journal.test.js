@@ -619,3 +619,93 @@ test('#416 a journal with no account writes no account key', async () => {
   const records = (await collect(readJournal(dir))).map(entry => entry.record)
   assert.equal('account' in records[0], false, 'a lane with no account names none')
 })
+
+// #1143: the record of a frame the front leg wrote into a channel. Three facts beyond the
+// edge record it sits beside — the channel, which path wrote it, and (for a frame that never
+// went out) the reason — and one rule that keeps the directory affordable: a relay carries no
+// body, because the s2c record for the same frame already holds those bytes.
+test('#1143 a channel record names the channel, the path and the reason, and a relay keeps no body', async () => {
+  const { dir, journal } = withJournal()
+  const body = Buffer.from('block_change')
+  const relayed = journal.frame({
+    dir: 'f2c', state: 'play', name: 'block_change', buffer: body, channel: 'holder-3', path: 'relay', body: 'sky'
+  })
+  const replayed = journal.frame({
+    dir: 'f2c', state: 'play', name: 'block_change', buffer: body, channel: 'holder-3', path: 'replay', body: 'sky'
+  })
+  // A packet object has no bytes at this layer: the library serializes it.
+  const synthesized = journal.frame({
+    dir: 'f2c', state: 'play', name: 'game_state_change', channel: 'holder-3', path: 'synth', body: 'sky'
+  })
+  const withheld = journal.frame({ dir: 'f2c', state: 'play', name: 'map_chunk', buffer: body, channel: 'holder-3', withheld: 'view_range' })
+  // A connection the lane admitted and never landed holds no channel, and the record says so
+  // rather than leaving the key out (#1127's rule for an absent square).
+  const landlord = journal.frame({ dir: 'f2c', state: 'configuration', name: 'show_dialog', buffer: body, channel: null, path: 'synth' })
+  journal.close()
+  assert.equal(relayed, true)
+  assert.equal(replayed, true)
+  assert.equal(synthesized, true)
+  assert.equal(withheld, true)
+  assert.equal(landlord, true)
+
+  const records = (await collect(readJournal(dir))).map(entry => entry.record)
+  const of = name => records.filter(record => record.dir === 'f2c' && record.name === name)
+  const [relay] = of('block_change')
+  const replay = of('block_change').find(record => record.path === 'replay')
+  const synth = of('game_state_change')[0]
+  const drop = of('map_chunk')[0]
+  const noChannel = of('show_dialog')[0]
+
+  assert.equal(relay.path, 'relay')
+  assert.equal(relay.channel, 'holder-3', 'the channel the frame went to')
+  assert.equal(relay.body, 'sky', 'and the body that channel watches')
+  assert.equal('b64' in relay, false, 'a relay keeps no body: the s2c record for it holds the bytes')
+  assert.equal(relay.lengthOnly, true)
+  assert.equal(relay.len, 12, "the length is still the frame's")
+
+  assert.equal(replay.path, 'replay')
+  assert.equal(typeof replay.b64, 'string', 'a replay keeps its body: no s2c record holds those bytes')
+
+  assert.equal(synth.path, 'synth')
+  assert.equal('len' in synth, false, 'a packet object has no length at this layer, which is not a length of 0')
+  assert.equal('b64' in synth, false)
+
+  assert.equal(drop.withheld, 'view_range', 'a withheld frame names the reason it did not go out')
+  assert.equal(drop.channel, 'holder-3')
+  assert.equal('path' in drop, false, 'a frame that never went out names no path')
+  assert.equal('b64' in drop, false, 'and carries no body, because nothing was sent')
+
+  assert.equal('channel' in noChannel, true, 'a channel the leg does not know is written, not left out')
+  assert.equal(noChannel.channel, null)
+
+  // The number docs/telemetry.md rests its cost on: a relay record is under 200 bytes with no
+  // body. A field added above this line is a field the page must re-price.
+  const line = JSON.stringify(relay) + "\n"
+  assert.ok(Buffer.byteLength(line) < 200,
+    'a relay record is ' + Buffer.byteLength(line) + ' bytes, and docs/telemetry.md says under 200')
+})
+
+test('#1143 a channel record names no path that is not one of the three', async () => {
+  const { dir, journal } = withJournal()
+  // A word outside the set is a writer that would make the record lie, and the journal does
+  // not take the product down for it: it does not write the record, and counts the error.
+  assert.equal(journal.frame({ dir: 'f2c', state: 'play', name: 'login', buffer: Buffer.from('x'), channel: 'holder-1', path: 'forwarded' }), false)
+  assert.equal(journal.stats().errors, 1)
+  assert.equal(journal.frame({ dir: 'f2c', state: 'play', name: 'login', buffer: Buffer.from('x'), channel: 'holder-1' }), false,
+    'and a channel record that names no path is refused the same way')
+  // A frame that went out and did not go out is one question with two answers, and the page
+  // says a withhold names no path: neither record can hold both.
+  assert.equal(journal.frame({
+    dir: 'f2c', state: 'play', name: 'login', buffer: Buffer.from('x'), channel: 'holder-1', path: 'synth', withheld: 'view_range'
+  }), false)
+  // The withhold's own words are the leg's (WITHHELD_REASONS, src/legs/live-front.js), and this
+  // writer takes the reason as given: it refuses a record with no reason, not an unknown one.
+  assert.equal(journal.stats().errors, 3)
+  assert.equal(journal.frame({
+    dir: 'f2c', state: 'play', name: 'login', buffer: Buffer.from('x'), channel: 'holder-1', withheld: 'view_range'
+  }), true, 'a reason is the leg\'s word, and the writer does not keep a second copy of the set')
+  journal.close()
+  const records = (await collect(readJournal(dir))).map(entry => entry.record)
+  assert.deepEqual(records.map(record => record.withheld ?? record.path), ['view_range'],
+    'only the record with a reason reached a file: the refused three did not')
+})

@@ -1961,7 +1961,10 @@ export function createMonoplayer ({
       if (frame.name === 'finish_configuration') { finish = frame; continue }
       if (!Buffer.isBuffer(frame.buffer)) continue
       if (!clientboundPolicy('configuration', frame.name).relay) continue
-      if (frontLeg.writeRaw(frame.buffer, { state: 'configuration', name: frame.name }) !== false) replayed++
+      // #1143: this round writes the cache's copy of a phase the client already had, so the
+      // record says `replay` and keeps its body — the `s2c` record that filled the cache is
+      // not the frame this client is being handed now.
+      if (frontLeg.writeRaw(frame.buffer, { state: 'configuration', name: frame.name }, { path: 'replay' }) !== false) replayed++
     }
     metrics.configFramesReconfigured += replayed
     restoreReplayPending = true
@@ -1970,7 +1973,7 @@ export function createMonoplayer ({
     armReconfigurationTimer()
     try {
       if (finish && Buffer.isBuffer(finish.buffer)) {
-        frontLeg.writeRaw(finish.buffer, { state: 'configuration', name: 'finish_configuration' })
+        frontLeg.writeRaw(finish.buffer, { state: 'configuration', name: 'finish_configuration' }, { path: 'replay' })
       } else {
         // A session whose finish frame was never cached still has to end the
         // phase the client is in. The frame carries no fields, but it must go
@@ -1982,7 +1985,8 @@ export function createMonoplayer ({
           ? frontLeg.finishConfigurationFrame()
           : null
         if (Buffer.isBuffer(synthesized)) {
-          frontLeg.writeRaw(synthesized, { state: 'configuration', name: 'finish_configuration' })
+          // #1143: the leg built these bytes, so the record says `synth` rather than `relay`.
+          frontLeg.writeRaw(synthesized, { state: 'configuration', name: 'finish_configuration' }, { path: 'synth' })
         } else {
           log('reconfigurationRestoreNoFinish', {})
         }
@@ -2215,7 +2219,10 @@ export function createMonoplayer ({
       if (!clientboundPolicy('configuration', frame.name).relay) continue
       // Count only what actually reached the client: the front refuses a frame
       // whose state is not the client's own.
-      if (frontLeg.writeRaw(frame.buffer, { state: 'configuration', name: frame.name }) !== false) {
+      //
+      // #1143: the cache's copy of frames the backend already sent, written into a client
+      // that arrived mid-phase, so the record says `replay`.
+      if (frontLeg.writeRaw(frame.buffer, { state: 'configuration', name: frame.name }, { path: 'replay' }) !== false) {
         metrics.configFramesRelayed++
       }
     }

@@ -28,7 +28,12 @@ const STATES = ['handshaking', 'status', 'login', 'configuration', 'play']
 // the usage block must name. test/tooling/journal-cli.test.js holds the two
 // equal in both directions: an option accepted here and missing below is a flag
 // a reader never learns, and the reverse is a command line that fails.
-export const OPTIONS = ['path', 'dir', 'state', 'name', 'event']
+export const OPTIONS = ['path', 'dir', 'state', 'name', 'channel', 'event']
+
+// #1143: the three directions a frame record carries. `s2c` is what the backend leg
+// received, `c2s` what the front leg received, and `f2c` what the front leg wrote into a
+// channel, or withheld from one. A fourth word is a typo, not an empty answer.
+export const DIRECTIONS = ['s2c', 'c2s', 'f2c']
 
 export const USAGE = `usage: node tools/journal.mjs <command> [options]
 
@@ -45,7 +50,8 @@ export const USAGE = `usage: node tools/journal.mjs <command> [options]
                      Default: MONOPLAYER_JOURNAL_DIR, or MONOPLAYER_LOG for
                      heartbeat.
   --name <pattern>   only frames whose name contains the pattern
-  --dir <s2c|c2s>    only frames in that direction
+  --dir <direction>  only frames in that direction: s2c, c2s, or f2c
+  --channel <id>     only the frames one channel was handed, or had withheld
   --state <state>    only frames in that protocol state
   --event <name>     only records whose event is exactly that name, narrowing
                      tail. An event name nothing wrote prints nothing on stdout
@@ -79,8 +85,8 @@ function parseArgs (argv) {
     }
   }
 
-  if (options.dir !== null && options.dir !== 's2c' && options.dir !== 'c2s') {
-    usage(`--dir must be s2c or c2s, not ${options.dir}`)
+  if (options.dir !== null && !DIRECTIONS.includes(options.dir)) {
+    usage(`--dir must be one of ${DIRECTIONS.join(', ')}, not ${options.dir}`)
   }
   if (options.state !== null && !STATES.includes(options.state)) {
     usage(`--state must be one of ${STATES.join(', ')}, not ${options.state}`)
@@ -148,6 +154,7 @@ function passesFilters (record, options) {
   if (options.event && record.event !== options.event) return false
   if (options.name && !String(record.name).includes(options.name)) return false
   if (options.dir && record.dir !== options.dir) return false
+  if (options.channel && record.channel !== options.channel) return false
   if (options.state && record.state !== options.state) return false
   return true
 }
