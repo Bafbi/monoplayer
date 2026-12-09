@@ -426,9 +426,11 @@ says why, and it is the reason to add assertions one row at a time.
 - `O3` no `encryption_begin`, `compress`, or `success` frame was replayed into
   play, and the core counted at least two ignored non-play frames.
 - `O4` `front.lastConfigMode` is `cached_replay`.
-- `O5` the first six play frames are `login`, `game_state_change`, `position`,
-  `chunk_batch_start`, `map_chunk`, `chunk_batch_finished`. A second
-  `game_state_change` is allowed only after `map_chunk`.
+- `O5` the first seven play frames are `login`,
+  `game_state_change`, `update_view_position`, `position`,
+  `chunk_batch_start`, `map_chunk`, `chunk_batch_finished`, and the replay
+  states the square exactly once. A second `game_state_change` is allowed only
+  after `map_chunk`.
 - `O6` login `entityId` is 42, the first position is `0.5/1.62/0.5`, and the
   first chunk is `0,0`.
 - `O7` no `spawn_entity` appears in the replay.
@@ -1467,6 +1469,37 @@ first dial and its target warms in five seconds.
   What it cannot prove: the real server's transfer handshake. Both bodies are fakes, so this is the
   fake's transfer and the live lane still owns the real one. The state machine is the same one, and
   it is the state machine that failed.
+
+- `O79` a chunk frame inside the square the fake backend declares reaches the
+  first client, and one outside it does not: exactly one of the two arrives, carrying
+  the inside chunk's own coordinates, and `front.metrics.clientViewWithheld` and
+  `clientWithheldByName.map_chunk` each rise by exactly one (#1126).
+
+  #1014 and #1040: a client keeps one square of chunks, the centre and the radius it was
+  last told. It answers every chunk frame outside that square with "Ignoring chunk since
+  it's not in the view range" and stores nothing. The front leg decides that before the
+  frame reaches a socket. So the leg's own decision shows in the counter, and the
+  client's half of it shows in what the bot received.
+
+  Until #1126 nothing this rung runs could see it. `src/legs/fake-backend.js` stated the
+  play login's view distance and no centre, so no channel held a square. Then
+  `chunkOutsideSquare` answered false for every frame, and a leg that withheld nothing,
+  or withheld the chunk the client was standing in, passed every other assertion in this
+  run. Only `test/legs/client-view-square.test.js` saw the decision, and it states the
+  square itself.
+
+  The fixture states one now, and this is the reading. The chunk at `1,-2` is inside the
+  square the login's own view distance advertises, and the one at `20,20` is not. Both go
+  out through the fake's own sockets, so the bytes are a backend's and the path is the
+  live one. The check asks the leg's own rule (`viewSquareHolds`) about both chunks, so
+  the two coordinates have to straddle the square the fixture declares. A radius that
+  swallowed both fails here, before the count is read.
+
+  What it cannot prove: that the client decodes the frame. The bot records the names and
+  parsed packet of what it received, and the leg withholds before the write, so this
+  measures the delivery decision and not the client's answer to it. Nor does it prove the
+  role split: the lane's first client is the body's driver, and a spectator is
+  `test/legs/spectator-frames.test.js`'s question.
 
 ## The client parity rung
 
