@@ -10,9 +10,9 @@
 //
 // Seam: the fake-integration rig (test/support/harness.js). A real socket hides which write the
 // service made; `core.metrics` is the service's own object, and `frontLeg.frames()` is what
-// reached a client. The resend half runs over a real socket in the loopback rung's O47. No rung
-// reads `resourcePacksOffered`: O60 and O62 land a spectator without asking what the landing
-// offered, so the offer half is proved here.
+// reached a client. The resend half runs over a real socket in the loopback rung's O47, and the
+// offer half in its O80, where a lane's own holder keeps the pack and a real client lands on it.
+// This case is the cheap one, and it is the one that holds the pair apart.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
