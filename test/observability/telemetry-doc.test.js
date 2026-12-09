@@ -794,12 +794,15 @@ test('#1143 the page names every one of the three write paths, and no other', ()
 //
 // The row and the metrics literal are one set of `resourcePack` names in both directions, so a
 // counter the service adds and the page omits fails, and a name the page states that no counter
-// answers fails.
+// answers fails. Every name in the set is also raised somewhere, so a counter the page documents
+// and nothing increments is a row that always reads 0.
 //
-// What it does not read: a counter incremented through a helper rather than at the write, and
-// the prose that says which event each counter counts. A guard that parsed English would be a
-// guard that lies about what it checked (test/tooling/product-core-map.test.js). The behaviour
-// behind the two names is test/service/monoplayer.test.js's and test/service/transfer.test.js's.
+// What it does not read: which function raises the rest of the family. Two of them are raised at
+// more than one site (`resourcePacksRelayed`, `resourcePacksWithheld`), so this names only the two
+// writes that shared one counter, and holds the others to being raised at all. It reads no prose:
+// a guard that parsed English would be a guard that lies about what it checked
+// (test/tooling/product-core-map.test.js). The behaviour behind the two names is
+// test/service/monoplayer.test.js's and test/service/transfer.test.js's.
 const PACK_ROW = '| `metrics.resourcePackAcks`'
 
 // The counters the service's metrics literal declares, at its own depth, narrowed to the
@@ -817,7 +820,7 @@ function packCountersNamed () {
   return documentedFields(TELEMETRY, 'metrics.').filter(name => name.startsWith('resourcePack')).sort()
 }
 
-test('#1164 the pack row and the pack counters are one set, and each counter is its writer', () => {
+test('#1164 the pack row and the pack counters are one set, and the two writes that shared a name no longer do', () => {
   assert.ok(TELEMETRY.includes(PACK_ROW),
     'docs/telemetry.md documents the pack counters on one row, headed by metrics.resourcePackAcks')
   const declared = packCountersDeclared()
@@ -836,6 +839,18 @@ test('#1164 the pack row and the pack counters are one set, and each counter is 
     'docs/telemetry.md\'s pack row names ' + notDeclared.join(', ') + ', and src/service/monoplayer.js ' +
       'declares no such counter: delete ' + (notDeclared.length === 1 ? 'it' : 'them') +
       ' from that row, or add the counter the write increments')
+
+  // A counter nothing raises is a row that reads 0 for the life of the process. The reader is
+  // proved on a name the service does raise first, so the silence below is a fact about the
+  // literal and not a regex that stopped matching.
+  const raises = name => new RegExp('metrics\\.' + name + '\\s*(?:\\+\\+|\\+=)').test(SERVICE)
+  assert.ok(raises('resourcePackAcks'),
+    'the reader finds the increment of a counter this file can see, so a name it reports as unraised ' +
+      'is one nothing raises rather than one this regex missed')
+  const unraised = declared.filter(name => !raises(name))
+  assert.deepEqual(unraised, [],
+    'src/service/monoplayer.js declares ' + unraised.join(', ') + ' and no write raises ' +
+      (unraised.length === 1 ? 'it' : 'them') + ': delete the counter, or count the write it names')
 
   // Each write, the counter it raises, and the record it emits: the counter is the one event
   // this write counts, and the pair is why a lane offering a pack to three spectators and a lane
