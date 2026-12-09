@@ -426,6 +426,30 @@ const NOOP_JOURNAL = Object.freeze({
   stats: () => ({ enabled: false })
 })
 
+// #1137: what `monoplayer.frames` calls what happened to a clientbound frame. One row
+// per decision, so a decision this table does not classify is a row somebody has to
+// add, not another arm of a chain.
+//
+// `forwarded` is every other fate. That includes the `per_leg` frames, which the router
+// answers, drops, or writes as a frame of its own rather than relaying them, and #1149 is
+// that word's own ticket.
+//
+// `cache_only` is `cached`: the router keeps the frame for a replay and returns, so it
+// never relays it live, and the copy a client is handed is the replay's, which
+// `monoplayer.replay.frames` counts.
+//
+// The word is true of the push as well as the decision: `cache.push` refuses only a frame
+// its own classification drops, and it drops exactly what `clientboundPolicy` says not to
+// cache, so a `cache_only` frame is always stored.
+export const S2C_FRAME_RESULT = Object.freeze({
+  [DECISION.STATE]: 'forwarded',
+  [DECISION.LIVE_ONLY]: 'forwarded',
+  [DECISION.PER_LEG]: 'forwarded',
+  [DECISION.CONTROL]: 'control',
+  [DECISION.CACHE_ONLY]: 'cached',
+  [DECISION.BLOCK]: 'blocked'
+})
+
 // #312: the words a second client reads on a lane that offers no picker. One
 // sentence, because the client has no action left: there is no dialog to answer
 // and no claim to make. It rides the login-state disconnect, so it is the whole
@@ -3717,11 +3741,8 @@ export function createMonoplayer ({
       direction: 's2c',
       state,
       name,
-      result: !metricPolicy
-        ? 'ignored'
-        : metricPolicy.decision === DECISION.BLOCK
-          ? 'blocked'
-          : metricPolicy.decision === DECISION.CONTROL ? 'control' : 'forwarded'
+      // A state the policy has no table for is `ignored`: nothing routed the frame.
+      result: metricPolicy ? S2C_FRAME_RESULT[metricPolicy.decision] : 'ignored'
     })
     if (state === 'configuration') {
       metrics.configFrames++

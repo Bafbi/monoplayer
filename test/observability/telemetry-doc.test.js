@@ -15,6 +15,7 @@ import { OVERFLOW_KEY, UNKNOWN_KEY } from '../../src/core/bounded-counter.js'
 import { PICK_VERBS } from '../../src/core/picker.js'
 import { DENY_REASONS } from '../../src/custody/attach.js'
 import { pickerClaimOutcome } from '../../src/service/start-live.js'
+import { S2C_FRAME_RESULT } from '../../src/service/monoplayer.js'
 import { blockAfter, countedSites, endSites, functionBody, topLevelNames } from '../support/source-scan.js'
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -539,6 +540,20 @@ test('#709 only spectate_refused is branched on, and the page says which word it
     }
     assert.equal(branched, 'no',
       'the row for ' + row.word + ' says no branch reads it, in the table\'s third column: ' + branched)
+  }
+})
+
+// #1137: the `monoplayer.frames` row spells the s2c `result` words, and that row is a
+// copy of a fact the service owns, so this reads the two together. One direction: a word
+// the table can send and the row does not name is a reader who cannot learn it. The other
+// direction has no guard because the row's prose repeats the words of other rows too, and
+// a word it names and the code stopped sending is a removal somebody sees in a query.
+test('#1137 the frames row names every s2c result word the service can send', () => {
+  const row = TELEMETRY.split('\n').find(line => line.startsWith('| `monoplayer.frames`'))
+  assert.ok(row, 'docs/telemetry.md still has a monoplayer.frames row')
+  for (const word of new Set([...Object.values(S2C_FRAME_RESULT), 'ignored'])) {
+    assert.ok(row.includes('`' + word + '`'),
+      'the monoplayer.frames row names `' + word + '`, which src/service/monoplayer.js can send')
   }
 })
 
