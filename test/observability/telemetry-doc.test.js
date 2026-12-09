@@ -708,6 +708,50 @@ test('#1143 the page names every withhold counter the leg keeps, and the two map
     'the heartbeat publishes the front leg metrics object, so every counter in it is on the front group')
 })
 
+// #1161: the clientbound refusals have one row, and one of the counters in that row's subject
+// was on the heartbeat and on no page. `front.clientboundMetaMissing` (#1151) counts a raw write
+// that names no state or no frame: the leg refuses it before the funnel, so it is a clientbound
+// refusal like the socket one beside it, and #1151's review found it twice as a documented record
+// field with no definition. The set is the leg's own metrics literal, split here because it is
+// written on one line, so a third `clientbound` counter fails until the row names it — and every
+// name the row does carry has to be a counter the leg declares.
+//
+// The row is not held to the whole metrics object: twelve counters in it are documented nowhere
+// (pickerServerDialogs, pickerVerbs, claimLandings, claimLanded, claimRestored, channelRefused,
+// spectateLandings, spectatorJoins, spectatorFramesUsed, spectatorFramesDropped, spectatorSettings,
+// and this one before #1161). One prefix at a time is the edit a reader can make, and a case that
+// asked for all twelve would be red for a reason that is not this ticket.
+const CLIENTBOUND_ROW = '| `front.policyRefused`'
+
+function frontCounters (source) {
+  const literal = blockAfter(source, 'const metrics = {',
+    'the front leg metrics object in src/legs/live-front.js').body
+  return [...new Set([...literal.matchAll(/([A-Za-z][A-Za-z0-9_]*): /g)].map(match => match[1]))]
+}
+
+test('#1161 the clientbound-refusal row names every clientbound counter the leg keeps', () => {
+  const row = TELEMETRY.split('\n').find(line => line.startsWith(CLIENTBOUND_ROW))
+  assert.ok(row, 'docs/telemetry.md documents the clientbound refusals on one row, headed by front.policyRefused')
+
+  const declared = frontCounters(LIVE_FRONT)
+  const counted = declared.filter(name => name.startsWith('clientbound'))
+  assert.ok(counted.length >= 2, 'the leg names its clientbound refusals with one prefix, and this reads ' +
+    counted.join(', '))
+
+  const named = [...new Set([...row.matchAll(/`front\.([A-Za-z][A-Za-z0-9_]*)`/g)].map(match => match[1]))]
+  const missing = counted.filter(name => !named.includes(name))
+  assert.deepEqual(missing, [],
+    'src/legs/live-front.js counts ' + missing.join(', ') + ', and docs/telemetry.md\'s clientbound-refusal ' +
+      'row omits ' + (missing.length === 1 ? 'it' : 'them') + ': add ' +
+      (missing.length === 1 ? 'it' : 'them') + ' to that row\'s Field column, and say what it counts')
+
+  const notDeclared = named.filter(name => !declared.includes(name))
+  assert.deepEqual(notDeclared, [],
+    'docs/telemetry.md\'s clientbound-refusal row names front.' + notDeclared.join(', front.') +
+      ', and src/legs/live-front.js declares no such counter: delete ' +
+      (notDeclared.length === 1 ? 'it' : 'them') + ' from that row, or add the counter the record writes')
+})
+
 // #1143: the page spends a table on the three path words, and the writer keeps the set
 // (CHANNEL_WRITE_PATHS). Both directions, as the counters above are held: a fourth path in
 // code leaves the page saying three, and a row the code cannot write is a reader looking for
