@@ -16,6 +16,7 @@ import { PICK_VERBS } from '../../src/core/picker.js'
 import { DENY_REASONS } from '../../src/custody/attach.js'
 import { pickerClaimOutcome, sampleHeartbeatGroups } from '../../src/service/start-live.js'
 import { S2C_FRAME_RESULT } from '../../src/service/monoplayer.js'
+import { DECISION, PLAY_PER_LEG } from '../../src/core/clientbound-policy.js'
 import { blockAfter, countedSites, endSites, functionBody, topLevelNames } from '../support/source-scan.js'
 import { documentedFields } from '../support/doc-fields.js'
 
@@ -611,12 +612,47 @@ test('#1127 every channel field docs/telemetry.md names is a field the row write
 // the table can send and the row does not name is a reader who cannot learn it. The other
 // direction has no guard because the row's prose repeats the words of other rows too, and
 // a word it names and the code stopped sending is a removal somebody sees in a query.
-test('#1137 the frames row names every s2c result word the service can send', () => {
+// The one row that describes `monoplayer.frames`. Both cases below read it, so the lookup is
+// made once: a row the page renames is one finding, not two.
+function framesRow () {
   const row = TELEMETRY.split('\n').find(line => line.startsWith('| `monoplayer.frames`'))
   assert.ok(row, 'docs/telemetry.md still has a monoplayer.frames row')
+  return row
+}
+
+test('#1137 the frames row names every s2c result word the service can send', () => {
+  const row = framesRow()
   for (const word of new Set([...Object.values(S2C_FRAME_RESULT), 'ignored'])) {
     assert.ok(row.includes('`' + word + '`'),
       'the monoplayer.frames row names `' + word + '`, which src/service/monoplayer.js can send')
+  }
+})
+
+// #1149: a `per_leg` frame is one decision with one word, and the four frames under it meet
+// four different fates. So the row has to say what happened to each of them, and this case
+// reads the word off the table and the frames off the policy's own set rather than keeping a
+// second list here. The word is read against `forwarded` too, because that is the defect this
+// ticket is: a word naming a delivery the router never made.
+test('#1149 the frames row names what happened to each per_leg frame', () => {
+  const row = framesRow()
+
+  const word = S2C_FRAME_RESULT[DECISION.PER_LEG]
+  assert.ok(typeof word === 'string' && word.length > 0,
+    'the per_leg decision has a word in src/service/monoplayer.js, and this case reads it from there')
+  assert.notEqual(word, 'forwarded',
+    'the per_leg decision is not `forwarded`: the router relays none of its frames, and a word saying ' +
+      'it did is the delivery #1137 fixed one decision over')
+  assert.ok(row.includes('`' + word + '`'),
+    'the monoplayer.frames row names `' + word + '`, which is the word the per_leg decision carries')
+
+  // The four names: a row that states the word and not the frames it covers is one an operator
+  // cannot read. What happened to each is prose this case does not parse, because a guard that
+  // read English would be a guard that lies about what it checked (test/tooling/product-core-map.test.js).
+  for (const name of PLAY_PER_LEG) {
+    assert.ok(row.includes('`' + name + '`'),
+      'the monoplayer.frames row names `' + name + '`, one of the frames PLAY_PER_LEG holds ' +
+        '(src/core/clientbound-policy.js). The four meet different fates, so the word alone does not ' +
+        'say what happened to it')
   }
 })
 

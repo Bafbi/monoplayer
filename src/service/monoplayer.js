@@ -430,9 +430,14 @@ const NOOP_JOURNAL = Object.freeze({
 // per decision, so a decision this table does not classify is a row somebody has to
 // add, not another arm of a chain.
 //
-// `forwarded` is every other fate. That includes the `per_leg` frames, which the router
-// answers, drops, or writes as a frame of its own rather than relaying them, and #1149 is
-// that word's own ticket.
+// `per_leg` is `handled`: the leg that owns the frame answers it, drops it, or rewrites it,
+// and the router relays none of them as the backend sent it. The four meet different fates,
+// so the word names the one thing they share, and a word naming any one of those fates would
+// be false of the other three (#1149). `docs/telemetry.md`'s `monoplayer.frames` row carries
+// the fates, and the lane that answers two of them before this router sees them, so neither is
+// restated here.
+//
+// `forwarded` is every other fate.
 //
 // `cache_only` is `cached`: the router keeps the frame for a replay and returns, so it
 // never relays it live, and the copy a client is handed is the replay's, which
@@ -444,7 +449,7 @@ const NOOP_JOURNAL = Object.freeze({
 export const S2C_FRAME_RESULT = Object.freeze({
   [DECISION.STATE]: 'forwarded',
   [DECISION.LIVE_ONLY]: 'forwarded',
-  [DECISION.PER_LEG]: 'forwarded',
+  [DECISION.PER_LEG]: 'handled',
   [DECISION.CONTROL]: 'control',
   [DECISION.CACHE_ONLY]: 'cached',
   [DECISION.BLOCK]: 'blocked'
