@@ -76,8 +76,8 @@ export const ATTACH_DECLINED = {
 // directions, so a documented field with no entry here is a red gate and not a
 // number the page silently drops.
 const BODIES = ['body', 'active', 'warm', 'frames', 'chunkBytes', 'framesCached', 'framesDropped', 'claimMs']
-const CHANNELS = ['channel', 'body', 'role', 'ageMs', 'frames', 'play', 'configuration', 'bytes',
-  'replays', 'spectators', 'claimMs']
+const CHANNELS = ['channel', 'body', 'role', 'viewX', 'viewZ', 'viewRadius', 'ageMs', 'frames',
+  'play', 'configuration', 'bytes', 'replays', 'spectators', 'claimMs']
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const clean = value => (typeof value === 'string' ? redact(value) : value)

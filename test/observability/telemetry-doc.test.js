@@ -14,9 +14,10 @@ import { CLAIM_REFUSAL } from '../../src/core/claims.js'
 import { OVERFLOW_KEY, UNKNOWN_KEY } from '../../src/core/bounded-counter.js'
 import { PICK_VERBS } from '../../src/core/picker.js'
 import { DENY_REASONS } from '../../src/custody/attach.js'
-import { pickerClaimOutcome } from '../../src/service/start-live.js'
+import { pickerClaimOutcome, sampleHeartbeatGroups } from '../../src/service/start-live.js'
 import { S2C_FRAME_RESULT } from '../../src/service/monoplayer.js'
 import { blockAfter, countedSites, endSites, functionBody, topLevelNames } from '../support/source-scan.js'
+import { documentedFields } from '../support/doc-fields.js'
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const DOC = path.join(ROOT, 'docs', 'telemetry.md')
@@ -541,6 +542,68 @@ test('#709 only spectate_refused is branched on, and the page says which word it
     assert.equal(branched, 'no',
       'the row for ' + row.word + ' says no branch reads it, in the table\'s third column: ' + branched)
   }
+})
+
+// #1127: the channel group's rows, read page to record.
+//
+// #415's guard in test/service/heartbeat-groups.test.js reads the other direction: every key a
+// sampled row writes is a row this page names. Together the two are the pair a field needs, so
+// a field added to the record alone fails there and a field added to the page alone fails here.
+// #419's guard in test/panel/groups.test.js holds this table to the panel's whitelist, which is
+// why the row reaches the page as well as the log.
+//
+// The fixture carries every key the table says can be absent, so a documented field is missing
+// here because the row stopped writing it and not because the fixture left it out. The second
+// channel is a leg older than the square: the row writes the absence rather than dropping the key.
+const CHANNEL_ROW_FIXTURE = {
+  channels: [
+    {
+      id: 'holder-1',
+      body: 'sky',
+      role: 'driver',
+      name: 'Bafbi',
+      at: 1000,
+      delivered: { frames: 2, play: 2, configuration: 0, bytes: 64, last: { state: 'play', name: 'map_chunk' }, replays: 1 },
+      settings: null,
+      settingsAt: null,
+      view: { x: 3, z: -7, radius: 4 }
+    },
+    {
+      id: 'holder-2',
+      body: 'sky',
+      role: 'spectator',
+      name: 'Watcher',
+      at: 1500,
+      delivered: { frames: 1, play: 1, configuration: 0, bytes: 32, last: { state: 'play', name: 'map_chunk' }, replays: 0 },
+      settings: null,
+      settingsAt: null
+    }
+  ],
+  claims: [{ body: 'sky', server: 'Sky', holder: 'holder-1', name: 'Bafbi', at: 900 }]
+}
+
+test('#1127 every channel field docs/telemetry.md names is a field the row writes', () => {
+  // The Field column only, read by the parser test/panel/groups.test.js reads the same table
+  // with, so the two guards cannot disagree about what a field name is.
+  const named = documentedFields(TELEMETRY, 'channels[].')
+  assert.ok(named.length > 0, 'docs/telemetry.md still has the channel group its rows are read from')
+
+  const [driver, spectator] = sampleHeartbeatGroups({ front: CHANNEL_ROW_FIXTURE, now: 4000 }).channels
+  // The driver's row is the one that holds every key: the fixture claims its body and stamps
+  // its open, so the three fields the table says can be absent are present. A spectator holds
+  // no claim, which is why its row is read for the square alone.
+  const missing = named.filter(name => !(name in driver))
+  assert.deepEqual(missing, [],
+    'docs/telemetry.md names ' + missing.join(', ') + ', and the row writes none of ' +
+      (missing.length === 1 ? 'it' : 'them') + ': write the field, or delete its row')
+
+  // #1127: and the field this ticket adds, both ways a run reads it. A square the socket took
+  // is what the client holds; a channel that was told none says so in three nulls rather than
+  // by leaving the key out, because the absence is the state an operator is looking for.
+  assert.deepEqual([driver.viewX, driver.viewZ, driver.viewRadius], [3, -7, 4],
+    'the square the record carries is the square the row reports')
+  assert.deepEqual([spectator.viewX, spectator.viewZ, spectator.viewRadius], [null, null, null],
+    'a leg that recorded no square reports the absence of each part, and not a missing key')
 })
 
 // #1137: the `monoplayer.frames` row spells the s2c `result` words, and that row is a

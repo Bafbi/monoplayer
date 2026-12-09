@@ -214,3 +214,43 @@ test('#1132 the leg withholds by the radius the replay stated, so the terrain in
     assert.deepEqual(clientErrors, [])
   })
 })
+
+// #1127: the square is on the channel record, so a run can read which square a client
+// holds. Before this, `viewSquares` was private to the leg and `clientViewWithheld` was a
+// count with nothing beside it: a client stuck on "Loading terrain" could not be asked
+// what square it had been told.
+//
+// The refused declaration is the case that has to be visible rather than assumed: a
+// socket that took no statement leaves no square, and that silence is #1040's third
+// argument. A record that wrote the square this leg computed rather than the one the
+// client read would hide exactly the client that is stuck.
+test('#1127 a channel record carries the square its client was told, and no part it refused', async () => {
+  await withDrivingClient(async ({ leg, received, clientErrors }) => {
+    assert.deepEqual(leg.channels[0].view, { x: null, z: null, radius: null },
+      'a channel that has just landed was told no square, and its record says so')
+
+    // A declaration offered in a state the client does not read it in: the writer refuses
+    // it, so nothing reached the client and the record must not claim a centre.
+    const refused = leg.writeRaw(playFrame('update_view_position', { chunkX: 0, chunkZ: 0 }),
+      { state: 'configuration', name: 'update_view_position' })
+    assert.equal(refused, false, 'the fixture refused the one declaration')
+    assert.deepEqual(leg.channels[0].view, { x: null, z: null, radius: null },
+      'a declaration the socket refused is no square at all, and the record shows the absence')
+
+    // The radius does reach the client. The square is then half told, which is its own
+    // state and not a square with a guessed centre.
+    const told = leg.writeRaw(playFrame('update_view_distance', { viewDistance: 4 }),
+      { state: 'play', name: 'update_view_distance' })
+    assert.equal(told, true, 'the client read the radius')
+    assert.deepEqual(leg.channels[0].view, { x: null, z: null, radius: 4 },
+      'the part the client read is on the record, and the part it did not stays absent')
+
+    // The centre completes it, and the record is the square the leg judges the next chunk
+    // by: one home for the fact, so the two cannot disagree.
+    leg.writeRaw(playFrame('update_view_position', { chunkX: 3, chunkZ: -7 }),
+      { state: 'play', name: 'update_view_position' })
+    assert.deepEqual(leg.channels[0].view, { x: 3, z: -7, radius: 4 })
+    assert.equal(leg.metrics.clientViewWithheld, 0, 'and nothing was withheld by a square nobody was told')
+    assert.deepEqual(clientErrors, [])
+  })
+})

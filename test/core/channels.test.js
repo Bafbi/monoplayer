@@ -57,6 +57,36 @@ test('#269 a body serves a driver and a spectator, each with its own delivery st
   assert.equal(channels.size, 2)
 })
 
+// #1127: the square a channel's client keeps is on the record, because a withhold is
+// invisible without it: `clientViewWithheld` counts frames and says nothing about the
+// square they fell outside of. The fact is the client's (#1040), and it arrives one part
+// at a time, so the record states each part or its absence. #263 D2 asks a key be written
+// where the thing it names exists: a square exists as a fact about the client from the
+// moment its channel opens, and the three parts are what the leg has been told so far.
+test('#1127 a channel carries the square it was told, part by part, or the absence of each', () => {
+  const channels = createChannels()
+  const opened = channels.open({ id: 'c1', body: BODY, role: CHANNEL_ROLES.DRIVER, name: 'Pilot', at: 1000 })
+
+  assert.deepEqual(opened.channel.view, { x: null, z: null, radius: null },
+    'a channel that was told no square carries the absence of each part, and not a missing key')
+
+  assert.deepEqual(channels.noteView('c1', { radius: 4 }).view, { x: null, z: null, radius: 4 },
+    'a radius the socket took is what the client keeps so far, and the centre it was never told stays absent')
+  assert.deepEqual(channels.noteView('c1', { x: 3, z: -7 }).view, { x: 3, z: -7, radius: 4 },
+    'the centre completes the square, and the radius it was told is not overwritten by it')
+
+  assert.equal(channels.noteView('nobody', { radius: 4 }), null, 'a channel the registry does not hold takes no square')
+  assert.deepEqual(channels.noteView('c1', {}).view, { x: 3, z: -7, radius: 4 },
+    'a statement that names no part changes nothing')
+  assert.throws(() => channels.noteView('c1', { radius: 2.5 }), TypeError,
+    'a radius that is not a chunk count is a caller mistake and is refused')
+
+  // A reader holds a copy, the way every other field of the record is read.
+  const view = channels.of('c1')
+  view.view.radius = 40
+  assert.equal(channels.of('c1').view.radius, 4, 'a square written back into a view cannot reach the registry')
+})
+
 test('#269 two clients on one body never share one record', () => {
   const channels = createChannels()
   channels.open({ id: 'c1', body: BODY, role: CHANNEL_ROLES.DRIVER, name: 'Pilot' })

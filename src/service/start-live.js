@@ -375,10 +375,23 @@ function sampleChannels ({ front = null, claims = new Map(), now = Date.now() } 
     // A driver's claim, held since the pick. A spectator holds none, so its row
     // carries no claim age rather than a zero.
     const claimMs = claimAgeMs(record.role === 'driver' ? claims.get(record.body) : null, now)
+    // #1127: the square this channel's client was last told to keep. A leg that recorded no
+    // square (`src/legs/fake-legs.js`) reports the absence rather than failing, the way a leg
+    // that counted no byte reports 0 above.
+    const view = record.view ?? {}
     return {
       channel: record.id ?? null,
       ...(body === null ? {} : { body }),
       role: record.role ?? null,
+      // #1127: one field per part of that square, each `null` until the frame that states it
+      // reached the socket. The parts are flattened here because a row of this group is
+      // numbers, strings and nulls (#419's projection keeps those shapes and drops the rest),
+      // and a reader of the journal wants the radius as a number. `docs/telemetry.md` says
+      // what the nulls mean; the record keeps the parts as one square, which is the shape the
+      // leg's rule takes.
+      viewX: view.x ?? null,
+      viewZ: view.z ?? null,
+      viewRadius: view.radius ?? null,
       ...(ageMs === null ? {} : { ageMs }),
       frames: sent.frames ?? 0,
       play: sent.play ?? 0,

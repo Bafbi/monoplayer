@@ -14,7 +14,9 @@
 //     took, and the last frame, so a late arrival and a driver are never confused
 //     for one, and a cap has a size to be decided from (#417);
 //   - its own client information, so one client's settings cannot overwrite
-//     another's.
+//     another's;
+//   - the square of chunks it was told to keep, so a withhold has a square beside
+//     it (#1127).
 //
 // One body carries one driver, and any number of spectators. The exclusivity is
 // the claim's (src/core/claims.js): a second claim on a body is refused there,
@@ -90,6 +92,21 @@ export function accountIdentifier ({ alias = null, uuid = null, name = null } = 
   return null
 }
 
+// #1127: the square a channel's client keeps, as the record states it: the centre's
+// chunk coordinates and the radius, each of which arrives in its own frame and can be
+// absent. A frame that states one part says nothing about the other two, so a square is
+// recorded part by part and never written whole from a leg's own arithmetic: a square
+// this process computed but no socket took is not a fact about the client, and a leg that
+// recorded one would judge the next chunk by a square its client does not hold (#1040).
+//
+// The three parts start absent rather than unset. A channel whose declaration was refused
+// withholds nothing (#1040's third argument), and that silence is the state an operator
+// has to be able to read: a missing key would make "no square" and "a record from before
+// the square existed" the same question (#263 D2 names a key written where the thing it
+// names exists; the thing a square names is the client's view, and it exists from the
+// moment the channel does).
+const VIEW_SQUARE_PARTS = Object.freeze(['x', 'z', 'radius'])
+
 // One channel's identity: what a record about it says. A channel the lane admitted
 // with no claim names no body, so it writes none. The account is the lane's and not
 // the channel's, so it is stamped where the line is written, not here.
@@ -124,7 +141,8 @@ function channelView (record) {
     at: record.at,
     delivered: { ...record.delivered, last: record.delivered.last === null ? null : { ...record.delivered.last } },
     settings: record.settings === null ? null : { ...record.settings },
-    settingsAt: record.settingsAt
+    settingsAt: record.settingsAt,
+    view: { ...record.view }
   }
 }
 
@@ -159,7 +177,8 @@ export function createChannels () {
       at,
       delivered: { frames: 0, play: 0, configuration: 0, bytes: 0, last: null, replays: 0 },
       settings: null,
-      settingsAt: null
+      settingsAt: null,
+      view: { x: null, z: null, radius: null }
     }
     byId.set(id, record)
     onBody.set(id, record)
@@ -239,6 +258,24 @@ export function createChannels () {
     return channelView(record)
   }
 
+  // #1127: one part of the square this channel's client was told, as the frame that states
+  // it arrived. The leg calls this only after the socket took the frame, so the record is
+  // what the client read. A part that is not a chunk count is the caller's mistake and is
+  // refused, because a fractional or absent coordinate makes the square judge frames the
+  // client would have kept.
+  function noteView (id, fields = {}) {
+    const record = byId.get(id)
+    if (record === undefined) return null
+    for (const part of VIEW_SQUARE_PARTS) {
+      if (fields[part] === undefined) continue
+      if (!Number.isInteger(fields[part])) {
+        throw new TypeError('view ' + part + ' must be an integer when given, got ' + JSON.stringify(fields[part]))
+      }
+      record.view[part] = fields[part]
+    }
+    return channelView(record)
+  }
+
   function of (id) {
     const record = byId.get(id)
     return record === undefined ? null : channelView(record)
@@ -275,6 +312,7 @@ export function createChannels () {
     open,
     close,
     noteDelivery,
+    noteView,
     markReplay,
     settings,
     of,

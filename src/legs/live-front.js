@@ -1520,10 +1520,9 @@ function createFrontLeg ({
     const closed = channels.close(id)
     if (closed === null) return null
     clientByChannel.delete(id)
-    // #1014: the channel's square ends with the channel. A record left behind would
-    // answer for a client that is gone, and a channel id is reused by the next
-    // connection only if the registry ever reuses one, which it does not.
-    viewSquares.delete(id)
+    // #1014: the channel's square ends with the channel. It is the record's own field
+    // (#1127), so closing the record is what forgets it: there is no second map to leave an
+    // entry behind in, and no channel id is reused by the next connection.
     recordOfChannel(closed, 'channelClosed', {
       username: client.username ?? null,
       role: closed.role,
@@ -1554,14 +1553,19 @@ function createFrontLeg ({
     if (channel !== null) {
       const client = clientOfChannel(channel)
       if (client === null) return 0
-      if (bodyFrameWithheld({ role: channels.of(channel)?.role ?? null, channel, name, header, single: true })) return 0
+      const held = channels.of(channel)
+      if (bodyFrameWithheld({ role: held?.role ?? null, view: held?.view ?? null, name, header, single: true })) return 0
       if (!deliver(client)) return 0
       noteSquare(channel, header)
       return 1
     }
     let sent = 0
     for (const target of deliveryTargets()) {
-      if (bodyFrameWithheld({ role: target.channel.role, channel: target.channel.id, name, header })) continue
+      // #1127: the square the decision reads is the one on the channel view this loop
+      // already holds, so a chunk frame costs no second read of the registry. A frame that
+      // states a square is never a frame the square is consulted for (only the three
+      // view_range names are), so the view cannot be stale for the question asked.
+      if (bodyFrameWithheld({ role: target.channel.role, view: target.channel.view, name, header })) continue
       if (!deliver(target.client)) continue
       noteSquare(target.channel.id, header)
       sent++
@@ -1635,30 +1639,34 @@ function createFrontLeg ({
   // offered it (`deliverEach` calls this after `deliver` answered yes). A client that
   // never read a declaration does not keep the square in it, and a leg that believed it
   // had would withhold the chunk that client was standing in.
-  const viewSquares = new Map() // channel id -> { x, z, radius }
-
+  //
+  // #1127: the square is the channel record's own field (src/core/channels.js), not a map
+  // beside the registry. A withhold is invisible without it: `clientViewWithheld` counts
+  // frames and cannot say which square they fell outside of, and the channel whose
+  // declaration was refused is exactly the one an operator needs to see. So the leg writes
+  // the part the client read onto the record and reads the square back out of it, and the
+  // leg and the heartbeat cannot disagree about a square because there is one of it.
   function noteSquare (channelId, header) {
     if (typeof channelId !== 'string' || header === null) return
-    const held = viewSquares.get(channelId) ?? { x: null, z: null, radius: null }
-    if (header.kind === 'view_centre') viewSquares.set(channelId, { ...held, x: header.x, z: header.z })
-    else if (header.kind === 'view_radius') viewSquares.set(channelId, { ...held, radius: header.radius })
+    if (header.kind === 'view_centre') channels.noteView(channelId, { x: header.x, z: header.z })
+    else if (header.kind === 'view_radius') channels.noteView(channelId, { radius: header.radius })
   }
 
-  // True when the client would drop this chunk frame. A square with no centre or no
-  // radius answers nothing, and neither does a frame whose header this leg cannot
-  // read. Whether a chunk is inside a square is `viewSquareHolds`'s answer, so the
-  // replay that states the square and the leg that judges by it read one rule.
-  function chunkOutsideSquare (channelId, header) {
-    const square = typeof channelId === 'string' ? viewSquares.get(channelId) : undefined
-    if (square === undefined || square.x === null || square.z === null || square.radius === null) return false
+  // True when the client would drop this chunk frame. The square is the channel's own
+  // record field, handed in by the caller that already holds the channel view (#1127). A
+  // square with no centre or no radius answers nothing, and neither does a frame whose
+  // header this leg cannot read. Whether a chunk is inside a square is `viewSquareHolds`'s
+  // answer, so the replay that states the square and the leg that judges by it read one rule.
+  function chunkOutsideSquare (square, header) {
+    if (square === null || square.x === null || square.z === null || square.radius === null) return false
     if (header === null || header.kind !== 'chunk') return false
-    return !viewSquareHolds({ x: square.x, z: square.z, radius: square.radius }, header.x, header.z)
+    return !viewSquareHolds(square, header.x, header.z)
   }
 
   // The one decision. It answers for one frame and one channel, and it counts every
   // frame it withholds, by reason and by name, so a run can see what a client was not
   // told and which frame it was.
-  function bodyFrameWithheld ({ role = null, channel = null, name = null, header = null, single = false } = {}) {
+  function bodyFrameWithheld ({ role = null, view = null, name = null, header = null, single = false } = {}) {
     const reason = typeof name === 'string' ? CHANNEL_FRAME_REASONS[name] ?? null : null
     if (reason === null) return false
     const rule = WITHHELD_REASONS[reason]
@@ -1669,7 +1677,7 @@ function createFrontLeg ({
     // spectator only that way; a screen and a chunk outside the square are withheld on
     // both paths, because the replay writes them one channel at a time.
     if (reason === 'mode' && single) return false
-    if (reason === 'view_range' && !chunkOutsideSquare(channel, header)) return false
+    if (reason === 'view_range' && !chunkOutsideSquare(view, header)) return false
     metrics[rule.counter]++
     bumpBounded(metrics.clientWithheldByName, name, MAX_FRAME_NAMES)
     return true
@@ -3322,8 +3330,9 @@ function createFrontLeg ({
     },
     get listening () { return Boolean(server) },
     // #269: the channels this leg holds, one record per connection delivered a
-    // body: its role, what it has been sent, and its own client information. A lane
-    // that never lands a client keeps this empty.
+    // body: its role, what it has been sent, its own client information, and the square of
+    // chunks its client was last told to keep (#1127). A lane that never lands a client
+    // keeps this empty.
     get channels () { return channels.snapshot() },
     // The socket the body is delivered to. A caller that needs the connection rather
     // than its delivery record reads this; it is the driver's channel's client, and

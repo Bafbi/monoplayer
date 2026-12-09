@@ -91,6 +91,25 @@ function renderBodies (bodies) {
   ]))
 }
 
+// #1127: the square of chunks this channel's client was told to keep, in words. Each part
+// is absent on its own, so a half-told square reads as the half it is and never as a square
+// with a guessed centre.
+function squareWords (channel) {
+  // A lane older than the field carries no part of it, which is not a square that was
+  // refused. The row is read for the keys, so a record with no part at all says so.
+  if (!('viewX' in channel) && !('viewZ' in channel) && !('viewRadius' in channel)) {
+    return 'the record carries no square'
+  }
+  const centre = Number.isInteger(channel.viewX) && Number.isInteger(channel.viewZ)
+    ? channel.viewX + ', ' + channel.viewZ
+    : null
+  const radius = Number.isInteger(channel.viewRadius) ? channel.viewRadius : null
+  if (centre === null && radius === null) {
+    return 'none declared: this client was told no square, so no chunk is withheld by one'
+  }
+  return 'centre ' + (centre ?? 'not declared') + ', radius ' + (radius ?? 'not declared')
+}
+
 // The per-channel group. `claim held` is the claim on the channel's body and
 // `spectator channels` is the audience of that body, which is what the doc's two rows
 // say. A spectator holds no claim, so its row says that in words. A connection the
@@ -101,6 +120,7 @@ function renderChannels (channels) {
     // `role` is always written (docs/telemetry.md), so a null here is a record the
     // page cannot explain, and it says that rather than printing no line at all.
     row('role', channel.role ?? 'the record carries no role'),
+    row('view square', squareWords(channel)),
     row('open for', duration(channel.ageMs) ?? 'the front stamped no open'),
     row('frames', count(channel.frames)),
     row('play frames', count(channel.play)),
