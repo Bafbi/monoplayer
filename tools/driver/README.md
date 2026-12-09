@@ -90,8 +90,9 @@ lane it uses, are in [deploy/driver/README.md](../../deploy/driver/README.md).
 | Command | What it does |
 |---|---|
 | `status` | screen (class/title/narration), level/player, connected, the server address the client joined, position, dimension, loaded chunks, rendered sections, FPS, held item |
-| `screen` | current screen class, title, narration, and widget list (label/active/visible/x/y/width/height); disconnect screens also report `reason` |
-| `click <label>` | press the first visible button whose label contains `<label>` (case-insensitive); `{"label":".."}` or `{"index":n}` in raw JSON also work by exact label or position |
+| `screen` | current screen class, title, narration, and every widget it draws or hands a click to (label/class/active/visible/x/y/width/height), a container's children included; disconnect screens also report `reason` |
+| `click <label>` | press the first visible button whose label contains `<label>` (case-insensitive); `{"label":".."}` or `{"index":n}` in raw JSON also work by exact label or position. The candidates are the rows `screen` reports, and `n` counts that list's visible buttons |
+| `clickAt <x> <y>` | press whatever the screen gives a click at that point to, the point a `screen` read reported. When nothing there takes a click, it refuses with the rows it read |
 | `pause` | open the vanilla pause menu (Escape screen) |
 | `move [ms]` | hold vanilla forward for `ms` (default 1000) |
 | `look <yaw> <pitch>` | set player rotation |
@@ -208,6 +209,33 @@ cannot say a body is absent, and its sentence says so instead. Absence names the
 and how many entities the level held, so it never claims a fact about the whole level
 from a filtered read.
 
+## Pressing a row a label cannot name (#1198)
+
+A dialog screen puts its buttons inside a scroll container, so the rows are the screen's
+grandchildren. A reader that walked the screen's own children reported the container
+`ScrollableLayout$Container` and never the row inside it. The container's message is
+empty, so the one row a picker client must press arrived with no label at all.
+`click` answered `no button matched` for a row a person can see.
+
+`screen` now walks the widget tree the way vanilla dispatch does, so a container and its
+children are both rows and every row names its class. `clickAt` asks the client's own
+`getChildAt` descent for the row under the point, then requires that row to be one
+`screen` reports. So a press cannot land on a widget a run never saw, and the answer
+names the row it pressed. A row a container has scrolled out of view is not reached: the
+point is on the container and on none of its children, so the descent stops at the
+container and the press is refused.
+
+A press that lands on nothing answers `ok: false` with `labels` and `rows`. `labels` is
+what `click` has always answered with. `rows` names each row's rectangle, so a row with
+no label is still named. When the point was on a row that would not take the click,
+`refused` names that row's class.
+
+An index in `click` counts the visible buttons of that list too, so an index and a label
+cannot mean different rows, and the row #1198 could not press is now index 0. Both press
+ops deliver the click the same way, through the widget's own `mouseClicked`. A visible
+button that is inactive is refused by both, where `click` used to press it and report a
+click that wrote nothing.
+
 ## Menus and screenshots
 
 The scenario can drive menus without touching the compositor: `screen` reads
@@ -248,6 +276,19 @@ server-side block and position checks. On 2026-11-07, `screen`, `pause`,
 client returned to play with `click Back to Game`. The driver-owned pause
 screenshot was taken in that run, and its entry is [testdata/runs.md](../../testdata/runs.md).
 See [docs/driver-validation.md](../../docs/driver-validation.md).
+
+`clickAt` was taken on `nath` against the dev lane on 2026-12-09 (#1198).
+`screen` reported the picker's row as a `Button$Plain` labelled
+`paper.monoplayer-dev.svc.cluster.local:25565 - down`, and `clickAt 479 73` answered
+`clicked: true` with that label. The front logged `pickerPick` for the row's slug and
+answered with the second level's dialog, whose rows read Claim, Spectate and Disconnect.
+
+The same client took the other two presses. `click` by the row's label pressed the same
+row, so the walk alone reaches it. `clickAt` at the Spectate row's point answered
+`clicked: true` with `Spectate`, and the front logged `pickerVerb` and then
+`spectateRefused` with `no_body`, which is what an unclaimed body answers. A click
+inside the container and outside the row was refused, naming the container it landed on.
+The jar the read used is the one `mise run driver:build` writes.
 
 ## Safety
 

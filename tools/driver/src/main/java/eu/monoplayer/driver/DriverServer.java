@@ -20,6 +20,7 @@ import net.minecraft.client.gui.screens.PauseScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.input.MouseButtonInfo;
+import net.minecraft.client.gui.components.events.ContainerEventHandler;
 import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -139,16 +140,24 @@ public final class DriverServer {
                 int index = request.has("index") ? request.get("index").getAsInt() : -1;
                 JsonObject result = mc.submit(() -> clickButton(label, index))
                     .get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
-                if (result.get("clicked").getAsBoolean()) {
-                    return ok(result);
-                }
                 // Not found: tell the caller what was available instead.
-                JsonObject notFound = new JsonObject();
-                notFound.addProperty("ok", false);
-                notFound.addProperty("error", "no button matched: "
-                    + (label == null ? "index " + index : label));
-                notFound.add("labels", result.get("labels"));
-                return notFound;
+                return pressAnswer("no button matched: " + (label == null ? "index " + index : label), result);
+            }
+            // #1198: press the widget a screen read reported, by the point it reported.
+            // The picker's one pressable row is a button inside a scroll container, and
+            // the user's own click is what presses it, so a coordinate is the whole
+            // request: the screen already answered where every row is.
+            case "clickAt": {
+                // Both coordinates must arrive as numbers. A missing one arrives as a
+                // JSON null, which has() accepts and getAsInt throws on.
+                if (!isNumber(request, "x") || !isNumber(request, "y")) {
+                    return error("clickAt needs x and y as numbers, the point a screen read reported");
+                }
+                int x = request.get("x").getAsInt();
+                int y = request.get("y").getAsInt();
+                JsonObject result = mc.submit(() -> clickAt(x, y))
+                    .get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                return pressAnswer("no widget took the click at (" + x + ", " + y + ")", result);
             }
             case "pause":
                 return ok(mc.submit(() -> {
@@ -313,7 +322,7 @@ public final class DriverServer {
             className = screen.getClass().getName();
             title = screen.getTitle();
             narration = screen.getNarrationMessage();
-            out.add("buttons", widgetRows(screen));
+            out.add("buttons", widgetRows(widgetsOn(screen)));
         }
         out.addProperty("screen", className);
         out.addProperty("title", stringOf(title));
@@ -331,22 +340,101 @@ public final class DriverServer {
         return component == null ? null : component.getString();
     }
 
-    private static JsonArray widgetRows(Screen screen) {
-        JsonArray rows = new JsonArray();
-        for (GuiEventListener child : screen.children()) {
+    /**
+     * Every widget the screen draws or hands a click to, in the order the screen holds
+     * them: its own children, then whatever a container among them holds.
+     *
+     * <p>A dialog screen's action buttons are grandchildren. The client builds a
+     * {@code MultiButtonDialogScreen} with a {@code ScrollableLayout$Container} as the
+     * screen child that holds them, and that container's message is
+     * {@code CommonComponents.EMPTY}, so a walk that stopped at the screen's own children
+     * reported an empty-labelled box in place of the row a player presses (#1198). The
+     * walk descends into a container the way vanilla dispatch does
+     * ({@code ContainerEventHandler.mouseClicked}), so every row this reports is a row a
+     * click can reach and the reverse holds too.
+     *
+     * <p>One list, read by {@code screen}, by {@code click} and by {@code clickAt}, so a
+     * press can only land on a row a read reported. The list holds a container as well as
+     * its children, and a container is not pressable: that is what the {@code class} field
+     * on a row is for, so a caller can tell the box from the row inside it.
+     */
+    private static List<AbstractWidget> widgetsOn(Screen screen) {
+        List<AbstractWidget> widgets = new ArrayList<>();
+        if (screen != null) {
+            collectWidgets(screen.children(), widgets);
+        }
+        return widgets;
+    }
+
+    private static void collectWidgets(List<? extends GuiEventListener> children, List<AbstractWidget> out) {
+        for (GuiEventListener child : children) {
             if (child instanceof AbstractWidget widget) {
-                JsonObject row = new JsonObject();
-                row.addProperty("label", widget.getMessage().getString());
-                row.addProperty("active", widget.isActive());
-                row.addProperty("visible", widget.visible);
-                row.addProperty("x", widget.getX());
-                row.addProperty("y", widget.getY());
-                row.addProperty("width", widget.getWidth());
-                row.addProperty("height", widget.getHeight());
-                rows.add(row);
+                out.add(widget);
+            }
+            if (child instanceof ContainerEventHandler container) {
+                collectWidgets(container.children(), out);
             }
         }
+    }
+
+    private static JsonArray widgetRows(List<AbstractWidget> widgets) {
+        JsonArray rows = new JsonArray();
+        for (AbstractWidget widget : widgets) {
+            JsonObject row = new JsonObject();
+            row.addProperty("label", widget.getMessage().getString());
+            // The widget's class, so a reader can tell a row it can press from a box that
+            // only holds rows. Both carry a rectangle and only one of them is pressed,
+            // which is the difference #1198 turned on. Not `type`: that key already
+            // names a registry id in `entities`.
+            row.addProperty("class", widget.getClass().getName());
+            row.addProperty("active", widget.isActive());
+            row.addProperty("visible", widget.visible);
+            row.addProperty("x", widget.getX());
+            row.addProperty("y", widget.getY());
+            row.addProperty("width", widget.getWidth());
+            row.addProperty("height", widget.getHeight());
+            rows.add(row);
+        }
         return rows;
+    }
+
+    // The label column of the rows above, so an answer can carry the labels without a
+    // second walk.
+    private static JsonArray labelsOf(JsonArray rows) {
+        JsonArray labels = new JsonArray();
+        for (JsonElement row : rows) {
+            labels.add(row.getAsJsonObject().get("label"));
+        }
+        return labels;
+    }
+
+    /**
+     * One answer shape for both press ops: the press when a widget took it, and what the
+     * screen offered when none did. The refusal carries the labels `click` has always
+     * reported, the rows behind them, and the row the point landed on when the caller
+     * asked by point. A label alone cannot name the container the picker draws, so the
+     * rectangle is here as well (#1198).
+     */
+    private static JsonObject pressAnswer(String what, JsonObject result) {
+        if (result.get("clicked").getAsBoolean()) {
+            return ok(result);
+        }
+        JsonObject out = error(what);
+        // "nothing there" and "that row takes no click" are different findings and read
+        // the same without the row.
+        if (result.has("refused")) {
+            out.add("refused", result.get("refused"));
+        }
+        out.add("labels", result.get("labels"));
+        out.add("rows", result.get("rows"));
+        return out;
+    }
+
+    // A number a caller actually sent. Not `has`: Gson answers true for a JSON null, so
+    // a client that forwards a missing argument would reach getAsInt and throw.
+    private static boolean isNumber(JsonObject request, String name) {
+        JsonElement value = request.get(name);
+        return value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isNumber();
     }
 
     /**
@@ -354,21 +442,25 @@ public final class DriverServer {
      * (or by index) without window focus; the synthetic input is delivered
      * straight to the widget on the render thread. Returns the visible button
      * labels either way so the caller can pick a better match.
+     *
+     * <p>The candidates are {@link #widgetsOn}'s list, so a button this op cannot name is
+     * a button {@code screen} does not report either. An index counts the visible buttons
+     * of that list, in the order the screen holds them.
      */
     private JsonObject clickButton(String label, int index) {
         JsonObject out = new JsonObject();
         JsonArray labels = new JsonArray();
         List<AbstractButton> buttons = new ArrayList<>();
         Screen screen = mc.gui.screen();
-        if (screen != null) {
-            for (GuiEventListener child : screen.children()) {
-                if (child instanceof AbstractButton button && button.visible) {
-                    labels.add(button.getMessage().getString());
-                    buttons.add(button);
-                }
+        List<AbstractWidget> widgets = widgetsOn(screen);
+        for (AbstractWidget widget : widgets) {
+            if (widget instanceof AbstractButton button && button.visible) {
+                labels.add(button.getMessage().getString());
+                buttons.add(button);
             }
         }
         out.add("labels", labels);
+        out.add("rows", widgetRows(widgets));
         out.addProperty("clicked", false);
         if (screen == null) {
             out.addProperty("error", "no screen");
@@ -392,11 +484,88 @@ public final class DriverServer {
         Component targetLabel = target.getMessage();
         double centerX = target.getX() + target.getWidth() / 2.0;
         double centerY = target.getY() + target.getHeight() / 2.0;
-        target.onPress(new MouseButtonEvent(centerX, centerY, new MouseButtonInfo(0, 0)));
+        // The same press `clickAt` delivers, from the button's own centre: the widget
+        // decides whether it takes the click, so a visible button that is inactive is
+        // refused rather than pressed. `onPress` skipped both checks, and two press
+        // mechanisms that disagree about which widgets are pressable is #1198 again.
+        if (!target.mouseClicked(new MouseButtonEvent(centerX, centerY, new MouseButtonInfo(0, 0)), false)) {
+            out.addProperty("refused", target.getClass().getName());
+            return out;
+        }
         out.addProperty("clicked", true);
         out.addProperty("label", targetLabel.getString());
         out.addProperty("screen", mc.gui.screen() == null ? "none" : mc.gui.screen().getClass().getName());
         return out;
+    }
+
+    /**
+     * Press whatever the screen gives a click at {@code (x, y)} to, the point a
+     * {@code screen} read reported.
+     *
+     * <p>The row is chosen by {@link #rowAt}, which is the client's own
+     * {@code getChildAt} descent, and the click is delivered with
+     * {@link AbstractWidget#mouseClicked}, the call that descent's dispatch ends in. Both
+     * are the client's, so this op cannot disagree with what a person's click would reach.
+     *
+     * <p>The row is then required to be one {@link #widgetsOn} reports, which is the list
+     * {@code screen} reads: a widget the screen dispatches to but a read never shows is
+     * refused, because a press a caller cannot name is a press that proves nothing.
+     *
+     * <p>Reports the row it pressed, and the rows it could not press when the point is on
+     * nothing, on a row that takes no click, or on one no read reports.
+     */
+    private JsonObject clickAt(int x, int y) {
+        JsonObject out = new JsonObject();
+        Screen screen = mc.gui.screen();
+        List<AbstractWidget> widgets = widgetsOn(screen);
+        JsonArray rows = widgetRows(widgets);
+        out.add("labels", labelsOf(rows));
+        out.add("rows", rows);
+        out.addProperty("clicked", false);
+        if (screen == null) {
+            out.addProperty("error", "no screen");
+            return out;
+        }
+        AbstractWidget target = rowAt(screen, x, y);
+        if (target == null) {
+            return out;
+        }
+        // The widget under the point still may not take the click: a body label, a
+        // container with nothing at this point, or a row no read reports. Say which row
+        // refused rather than reporting a press that wrote nothing.
+        if (!widgets.contains(target)
+                || !target.mouseClicked(new MouseButtonEvent(x, y, new MouseButtonInfo(0, 0)), false)) {
+            out.addProperty("refused", target.getClass().getName());
+            return out;
+        }
+        out.addProperty("clicked", true);
+        out.addProperty("label", target.getMessage().getString());
+        out.addProperty("class", target.getClass().getName());
+        out.addProperty("x", x);
+        out.addProperty("y", y);
+        out.addProperty("screen", mc.gui.screen() == null ? "none" : mc.gui.screen().getClass().getName());
+        return out;
+    }
+
+    /**
+     * The widget a click at {@code (x, y)} reaches: the client's own
+     * {@code getChildAt} descent, followed down while the widget it picks holds children.
+     *
+     * <p>A container answers for its own box and its children answer for theirs, so a row
+     * a container has scrolled out of view is not reached: the point is on the container
+     * and on none of its children, so the descent stops at the container and the press is
+     * refused. Null when no child holds the point, or when what holds it is not a widget.
+     */
+    private static AbstractWidget rowAt(Screen screen, double x, double y) {
+        GuiEventListener target = screen.getChildAt(x, y).orElse(null);
+        while (target instanceof ContainerEventHandler container) {
+            GuiEventListener deeper = container.getChildAt(x, y).orElse(null);
+            if (deeper == null) {
+                break;
+            }
+            target = deeper;
+        }
+        return target instanceof AbstractWidget widget ? widget : null;
     }
 
     /**
