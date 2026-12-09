@@ -1470,10 +1470,10 @@ first dial and its target warms in five seconds.
   fake's transfer and the live lane still owns the real one. The state machine is the same one, and
   it is the state machine that failed.
 
-- `O79` a chunk frame inside the square the fake backend declares reaches the
-  first client, and one outside it does not: exactly one of the two arrives, carrying
+- `O79` a chunk frame inside the square the leg recorded for the driver's channel
+  reaches the first client, and one outside it does not: exactly one of the two arrives, carrying
   the inside chunk's own coordinates, and `front.metrics.clientViewWithheld` and
-  `clientWithheldByName.map_chunk` each rise by exactly one (#1126).
+  `clientWithheldByName.map_chunk` each rise by exactly one (#1126, #1153).
 
   #1014 and #1040: a client keeps one square of chunks, the centre and the radius it was
   last told. It answers every chunk frame outside that square with "Ignoring chunk since
@@ -1488,12 +1488,20 @@ first dial and its target warms in five seconds.
   run. Only `test/legs/client-view-square.test.js` saw the decision, and it states the
   square itself.
 
-  The fixture states one now, and this is the reading. The chunk at `1,-2` is inside the
-  square the login's own view distance advertises, and the one at `20,20` is not. Both go
-  out through the fake's own sockets, so the bytes are a backend's and the path is the
-  live one. The check asks the leg's own rule (`viewSquareHolds`) about both chunks, so
-  the two coordinates have to straddle the square the fixture declares. A radius that
-  swallowed both fails here, before the count is read.
+  The fixture states one, and this is the reading. The chunk at `1,-2` is inside the
+  declared square, and the one at `20,20` is not. Both go out through the fake's own
+  sockets, so the bytes are a backend's and the path is the live one.
+
+  #1153: the square the check judges by is the one the leg recorded on the channel it
+  delivered to. `front.channels[].view` is that record, and `noteView` writes it part by
+  part as each stating frame reaches the socket. Until then the check rebuilt the square
+  from its own fixture and the bot's login, so it measured the fixture against the
+  fixture. A leg that withheld by a square its client was never told still passed, and
+  that is the failure #1040 exists for. The check compares each recorded part with the
+  declared one, so a leg that records nothing, or records a square the fixture does not
+  declare, fails here. It asks the leg's own rule (`viewSquareHolds`) about the
+  recorded square, so the two coordinates have to straddle it. A radius that swallowed
+  both fails here, before the count is read.
 
   What it cannot prove: that the client decodes the frame. The bot records the names and
   parsed packet of what it received, and the leg withholds before the write, so this
