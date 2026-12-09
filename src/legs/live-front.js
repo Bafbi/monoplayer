@@ -913,14 +913,12 @@ function createFrontLeg ({
   wireCheck,
   wireMode,
   chat = 'read-only',
-  dumpRaw,
-  dumpFramed,
   // #1143: the packet journal, or null for a lane that writes none. The leg is where a
   // channel exists, and a channel is the only thing that can say which connection was
   // handed which frame, so the record of a clientbound frame belongs here rather than at
   // the core's edge: the core knows the body a frame reached, and never the sockets.
-  // Optional like `log` and `dumpRaw`: a rig that runs without a journal says nothing and
-  // journals nothing, which is every rig in this repo today.
+  // Optional like `log`: a rig that runs without a journal says nothing and journals
+  // nothing, which is every rig in this repo today.
   journal = null
 }) {
   const chatMode = chat
@@ -933,8 +931,6 @@ function createFrontLeg ({
   if (wireMode !== 'off' && typeof wireCheck !== 'function') {
     throw new TypeError('wireCheck is required unless wireMode is off')
   }
-  if (dumpRaw !== null && typeof dumpRaw !== 'function') throw new TypeError('dumpRaw must be null or a function')
-  if (dumpFramed !== null && typeof dumpFramed !== 'function') throw new TypeError('dumpFramed must be null or a function')
   if (journal !== null && typeof journal?.frame !== 'function') throw new TypeError('journal must be null or expose frame()')
   if (pickerServers !== null && typeof pickerServers !== 'function') {
     throw new TypeError('pickerServers must be null or a function returning an offer: { source, reason, rows }')
@@ -1335,10 +1331,6 @@ function createFrontLeg ({
         }
         client.on('end', () => { closePreAuthWindow(client) })
         wireClient(client)
-        if (dumpFramed) {
-          // Diagnostic: framer output is framed (and compressed) bytes.
-          client.framer.on('data', buf => { try { dumpFramed(buf) } catch { /* best effort */ } })
-        }
       })
 
       // configuration done: resolve the per-client interceptor + hand the
@@ -3355,9 +3347,6 @@ function createFrontLeg ({
     // when it drops one. A closed socket is not a question the wire check has an opinion
     // about, so it is asked here with the leg's other per-socket rules.
     if (refuseClosedSocket(client, { path: 'raw', name: meta?.name ?? null, state: meta?.state ?? null })) return false
-    if (dumpRaw) {
-      dumpRaw({ kind: 'raw', buffer, state: meta?.state ?? null, name: meta?.name ?? null })
-    }
     // #16: the core's own finish_configuration ends the client's
     // configuration phase. The interceptor must drop the library's deferred
     // finish so the client never sees two of them.
@@ -3572,8 +3561,6 @@ export function createLiveFrontLeg (options = {}) {
     wireCheck = null,
     wireMode = 'off',
     chat = 'read-only',
-    dumpRaw = null,
-    dumpFramed = null,
     // #1143: the packet journal a deployed lane passes, forwarded like every other option so
     // the offline rig proves the same code the lane runs.
     journal = null
@@ -3610,8 +3597,6 @@ export function createLiveFrontLeg (options = {}) {
     wireCheck,
     wireMode,
     chat,
-    dumpRaw,
-    dumpFramed,
     journal
   })
 }
@@ -3642,8 +3627,6 @@ export function createOfflineFrontLeg (options = {}) {
     log = () => {},
     wireCheck = null,
     wireMode = 'throw',
-    dumpRaw = null,
-    dumpFramed = null,
     journal = null,
     // #391: the same fence-lift the offline backend leg takes, for the same
     // reason. A deployed test lane binds a pod address, and only the composition
@@ -3701,8 +3684,6 @@ export function createOfflineFrontLeg (options = {}) {
     log,
     wireCheck,
     wireMode,
-    dumpRaw,
-    dumpFramed,
     journal
   })
 }

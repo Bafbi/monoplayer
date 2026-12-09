@@ -37,7 +37,7 @@ const read = name => fs.readFileSync(path.join(ROOT, name), 'utf8')
 
 // A comment is not a read. A module that names a literal while explaining why it
 // spells no such thing wires nothing, and the sibling guard says so the same way
-// (test/tooling/env-overlay-surface.test.js:168).
+// (test/tooling/env-overlay-surface.test.js, its `isCode` filter).
 const code = source => source.split('\n')
   .filter(line => !/^\s*(\/\/|\*|\/\*)/.test(line))
   .join('\n')

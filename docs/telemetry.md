@@ -701,6 +701,12 @@ clientbound policy, `clientboundStateMismatch` for a state the client cannot par
 record is the stream a client was handed, and a refusal is its own fact with its own count and
 its own line.
 
+**This is the only file of bytes the front leg keeps.** The leg writes no second, unbounded copy
+of what it handed a socket. Such a dump cannot say which client a line belongs to, and it cannot
+separate a delivered frame from one the wire check or the socket refused. It would also keep the
+bytes of names the policy skips. So a body the policy drops or trims is not recorded anywhere
+else, and the policy is the table in `src/observability/journal.js`.
+
 Two clientbound frames are unrecorded for another reason, both written straight to the
 library's writer because a funnel would refuse them or serialize them for the wrong phase: the
 `finish_configuration` a landing ends its phase with, and the configuration `disconnect` that
