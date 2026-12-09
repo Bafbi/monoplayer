@@ -21,6 +21,22 @@ if (op === 'clickAt') {
   request.x = Number(args[0])
   request.y = Number(args[1])
 }
+if (op === 'interact') {
+  // No argument is the entity under the crosshair. A named id is the whole number `entities`
+  // reports, and a word is refused here: Number('sheep') is NaN, which JSON writes as null, and
+  // the mod reads a null id as the crosshair — so a typo would press whatever the client happens
+  // to be aiming at.
+  if (args.length >= 1) {
+    const id = Number(args[0])
+    // Whole digits, and a number Gson can read as an int: a value past 2^53 arrives as a
+    // rounded double, and the mod would press an entity the caller never named.
+    if (!/^\d+$/.test(args[0]) || !Number.isSafeInteger(id)) {
+      console.error('usage: driver-client.mjs interact [id]   (the id entities reports, or no id for the crosshair)')
+      process.exit(2)
+    }
+    request.id = id
+  }
+}
 if (op === 'perspective') request.mode = args[0] ?? 'third_back'
 if (op === 'move') request.ms = Number(args[0] || 1000)
 if (op === 'look') {

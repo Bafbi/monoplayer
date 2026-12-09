@@ -93,6 +93,7 @@ lane it uses, are in [deploy/driver/README.md](../../deploy/driver/README.md).
 | `screen` | current screen class, title, narration, and every widget it draws or hands a click to (label/class/active/visible/x/y/width/height), a container's children included; disconnect screens also report `reason` |
 | `click <label>` | press the first visible button whose label contains `<label>` (case-insensitive); `{"label":".."}` or `{"index":n}` in raw JSON also work by exact label or position. The candidates are the rows `screen` reports, and `n` counts that list's visible buttons |
 | `clickAt <x> <y>` | press whatever the screen gives a click at that point to, the point a `screen` read reported. When nothing there takes a click, it refuses with the rows it read |
+| `interact [id]` | right-click the entity under the crosshair, or the entity `entities` reports with that id. Answers with that entity's row, the point the frame carries, and the frame's name. A press that reached no body refuses, with how many bodies the level held and the nearest one |
 | `pause` | open the vanilla pause menu (Escape screen) |
 | `move [ms]` | hold vanilla forward for `ms` (default 1000) |
 | `look <yaw> <pitch>` | set player rotation |
@@ -236,6 +237,145 @@ ops deliver the click the same way, through the widget's own `mouseClicked`. A v
 button that is inactive is refused by both, where `click` used to press it and report a
 click that wrote nothing.
 
+## Interacting with an entity (#1210)
+
+`break` and `place` are blocks, and `entities` only reads. A right-click on a body is
+`use_entity` serverbound, and until this op nothing in the mod could produce one. So the
+owner's "my click on the server's PNJ does nothing" had three causes that read the same from
+outside: a click a GUI swallowed, a frame the front dropped, a frame the backend ignored.
+`interact` tells the first from the other two.
+
+Two ways to name the target. With no argument it presses the entity the client itself has
+under the crosshair, read from `mc.hitResult`, the hit result the crosshair is drawn from.
+With an id from `entities` it presses that body in the client's own level, which is the form
+to use when the body is known by id: the crosshair picks only what the client is looking at.
+
+Both forms press through `MultiPlayerGameMode.interact`, the call the client's own use
+button reaches with a body under the crosshair. It writes one `ServerboundInteractPacket`,
+then runs the client's local prediction and returns what it answered. The op does not read
+that answer: a client's prediction is not the server's, and an op that reported it would
+claim a delivery it cannot see. The mod builds no frame of its own, so what a run measures is
+the client's.
+
+The answer, one payload per call. `DriverServer.interact` is the source; this is the shape
+it writes, with the numbers from the run below rounded for reading. The envelope wraps it: a
+press answers `ok: true` with this payload under `data`, and a refusal answers `ok: false`
+with its sentence at the top level and no `data`.
+
+```json
+{
+  "targeted": "id",
+  "frame": "use_entity",
+  "hand": "main_hand",
+  "shiftKeyDown": false,
+  "reach": 3,
+  "entity": {
+    "id": 27,
+    "type": "minecraft:sheep",
+    "uuid": "ad375567-b611-48d9-a54e-73d3d7875b05",
+    "name": "Sheep",
+    "pos": { "x": 1.27, "y": -60.0, "z": 19.22 },
+    "distance": 1.29,
+    "local": false,
+    "player": false,
+    "skin": null
+  },
+  "hit": { "x": 1.27, "y": -59.35, "z": 19.22 }
+}
+```
+
+`targeted` is what the caller named, `crosshair` or `id`. `frame` is the serverbound frame
+the call writes, under the name the proxy's records give it, so one answer and one front
+record read as the same event. `entity` is the row `entities` reports for that body and not
+a second shape for it. `hit` is the point the frame carries. `reach` is
+`Player.entityInteractionRange()`, the figure the gate below compared. The row's `distance`
+is the feet-to-body number `entities` reports, which is not the eye-to-box measurement that
+gate uses: the two are close and not the same number.
+
+A press that reached no body answers `ok: false`. One reason is a crosshair on nothing, or
+an id this client's level does not hold:
+
+```json
+{
+  "ok": false,
+  "error": "no entity under the crosshair (yaw -21.29334, pitch 0.0)",
+  "inLevel": 13,
+  "nearest": {
+    "id": 27,
+    "type": "minecraft:sheep",
+    "uuid": "ad375567-b611-48d9-a54e-73d3d7875b05",
+    "name": "Sheep",
+    "pos": { "x": 0.77, "y": -60.0, "z": 35.81 },
+    "distance": 12.74,
+    "local": false,
+    "player": false,
+    "skin": null
+  }
+}
+```
+
+`inLevel` is how many bodies the level held, the number `entities` reports before its radius
+filters, and `nearest` is the closest body other than the one this client drives. A refusal
+is a finding and not a press: the click that reached nothing is one of the cases this op
+exists to name.
+
+The other reason is a body this client cannot reach, and that refusal carries the body the
+caller named under `entity` rather than a `nearest`. `Minecraft.startUseItem` refuses an
+out-of-range entity before it calls `interact`, and the server discards an out-of-reach
+`use_entity` with no reply at all (`ServerGamePacketListenerImpl.handleInteract`), so the op
+refuses instead of writing a frame no world reads: relayed and unanswered is what a broken
+lane looks like, and an answer that produced one would make the owner's complaint unreadable
+in the other direction. The distance in that sentence is the eye-to-box one the gate
+compared, so it is smaller than the row's `distance` when the body stands lower or higher
+than the player.
+
+```json
+{
+  "ok": false,
+  "error": "the nearest point of entity 27 is 12.2 blocks from the client's eye and its reach is 3.0, so the client's own use button would not press it",
+  "inLevel": 13,
+  "entity": {
+    "id": 27,
+    "type": "minecraft:sheep",
+    "uuid": "ad375567-b611-48d9-a54e-73d3d7875b05",
+    "name": "Sheep",
+    "pos": { "x": 0.77, "y": -60.0, "z": 35.81 },
+    "distance": 12.74,
+    "local": false,
+    "player": false,
+    "skin": null
+  }
+}
+```
+
+Walk the client into reach (`move`), or press a nearer body.
+
+### Where the frame went
+
+The mod cannot answer this, and the two answers are different findings. `use_entity` is one
+of the names the core logs on the line it forwards, so it has a line either way, and the two
+lines are what separate the roles:
+
+| The client | The front's record | What it means |
+|---|---|---|
+| drives the body | `serverboundAction`, `name: "use_entity"`, `attached: true` | the frame was relayed to the backend |
+| spectates the body | `spectatorFrameDropped`, `name: "use_entity"` | the frame went nowhere by design (#269): a spectator drives nothing |
+
+Read them from the front of the lane the client joined:
+
+```bash
+kubectl -n monoplayer-dev logs deploy/monoplayer --since 5m \
+  | grep -E '"event":"(serverboundAction|spectatorFrameDropped)"' | grep use_entity
+```
+
+Silence is not a third answer. A frame the core refuses to forward reaches no
+`serverboundAction`: some get their own line (`serverboundDropped` while a backend is
+moving, `serverboundIgnored` when nothing is attached) and the rest are counted in the
+heartbeat's `serverboundDroppedByName` without one line each. So read `frame` as the half
+that says the client wrote it, and these two records as the half that says where it went. A
+driver's pressed body with a silent backend is a fourth finding and a different ticket: the
+frame was relayed and the server did nothing with it.
+
 ## Menus and screenshots
 
 The scenario can drive menus without touching the compositor: `screen` reads
@@ -277,18 +417,49 @@ client returned to play with `click Back to Game`. The driver-owned pause
 screenshot was taken in that run, and its entry is [testdata/runs.md](../../testdata/runs.md).
 See [docs/driver-validation.md](../../docs/driver-validation.md).
 
-`clickAt` was taken on `nath` against the dev lane on 2026-12-09 (#1198).
-`screen` reported the picker's row as a `Button$Plain` labelled
-`paper.monoplayer-dev.svc.cluster.local:25565 - down`, and `clickAt 479 73` answered
-`clicked: true` with that label. The front logged `pickerPick` for the row's slug and
-answered with the second level's dialog, whose rows read Claim, Spectate and Disconnect.
+`interact` was taken on `nath` against the dev lane on 2026-12-09 (#1210), with the jar
+`mise run driver:build` writes, installed into the instance
+`gate-b-player-262-fabric-1210` and launched against the dev lane's front with the command
+in [deploy/driver/README.md](../../deploy/driver/README.md).
 
-The same client took the other two presses. `click` by the row's label pressed the same
-row, so the walk alone reaches it. `clickAt` at the Spectate row's point answered
-`clicked: true` with `Spectate`, and the front logged `pickerVerb` and then
-`spectateRefused` with `no_body`, which is what an unclaimed body answers. A click
-inside the container and outside the row was refused, naming the container it landed on.
-The jar the read used is the one `mise run driver:build` writes.
+The same op was pressed in both roles on that one lane, and the front's own records are what
+separate them. The spectator came first, then a relaunch and the claim.
+
+**As the spectator.** `clickAt 479 73` pressed the picker row
+`paper.monoplayer-dev.svc.cluster.local:25565 - unclaimed` and `click Spectate` landed the
+client in play at t+4s. `interact 27` answered `targeted: "id"`, `frame: "use_entity"`,
+sheep 27 at 1.29 blocks. The front wrote, at 15:30:22, one record and no `serverboundAction`
+(the fields that matter, the rest elided):
+
+```json
+{"event":"spectatorFrameDropped","channel":"holder-5","username":"Bafbi","state":"play","name":"use_entity"}
+```
+
+**As the driver.** A relaunch, `clickAt 479 73` and `click Claim` landed the body at t+6s.
+`interact 27` answered the same shape for sheep 27 at 2.01 blocks, `hit` at
+(-6.14, -59.35, 16.80), and the front wrote, twice at 15:31:02:
+
+```json
+{"event":"serverboundAction","name":"use_entity","attached":true}
+```
+
+The second is the crosshair form: with the body in reach and the client aimed at it,
+`interact` with no id answered `targeted: "crosshair"` for the same sheep at 1.98 blocks.
+
+That is the pair the op exists for: the client wrote the frame in both roles, and the lane's
+own record says where it went. The heartbeat's `serverboundByName.use_entity` read 2 and
+`spectatorDroppedByName.use_entity` read 2 beside them.
+
+**The refusals.** `interact 27` while that sheep stood 12.74 blocks away answered
+`the nearest point of entity 27 is 12.2 blocks from the client's eye and its reach is 3.0, so
+the client's own use button would not press it`, with the body's row under `entity`. With no
+id and the crosshair aimed at it, the answer was `no entity under the crosshair (yaw
+-21.29334, pitch 0.0)` with `inLevel` 13 and that sheep under `nearest`. Neither wrote a
+frame.
+
+What this run does not say: what the backend did with the relayed frame. A sheep right-clicked
+with an empty hand answers nothing visible, and the ticket's own boundary is that a relayed
+frame and a silent backend is a different finding.
 
 ## Safety
 

@@ -27,10 +27,12 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.PlayerSkin;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.Vec3;
 
 import com.mojang.authlib.GameProfile;
@@ -193,6 +195,21 @@ public final class DriverServer {
             case "place": {
                 long ms = request.has("ms") ? request.get("ms").getAsLong() : 150L;
                 return ok(placeBlock(request, ms).get(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            }
+            // #1210: right-click the body under the crosshair, or the one `entities` names by
+            // id. This is the frame a click on a server's PNJ produces, so it is the op that
+            // makes "my click does nothing" answerable: the answer says which body was pressed
+            // and where, and the front's own records say whether the frame went anywhere.
+            case "interact": {
+                // An absent id is the crosshair. A present one that is not a number is refused
+                // here: Gson answers has() true for a JSON null, so a helper that forwarded a
+                // missing argument would reach getAsInt and throw instead of saying what it wants.
+                if (request.has("id") && !request.get("id").isJsonNull() && !isNumber(request, "id")) {
+                    return error("interact takes id as the whole number entities reports, or no id at all for the entity under the crosshair");
+                }
+                Integer id = isNumber(request, "id") ? request.get("id").getAsInt() : null;
+                JsonObject result = mc.submit(() -> interact(id)).get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+                return interactAnswer(result);
             }
             case "screenshot":
                 return ok(takeScreenshot());
@@ -428,6 +445,12 @@ public final class DriverServer {
         out.add("labels", result.get("labels"));
         out.add("rows", result.get("rows"));
         return out;
+    }
+
+    // A distance in a sentence: two decimals of a block is more than a refusal needs and reads
+    // as precision it does not have.
+    private static String oneDecimal(double value) {
+        return String.format(Locale.ROOT, "%.1f", value);
     }
 
     // A number a caller actually sent. Not `has`: Gson answers true for a JSON null, so
@@ -667,6 +690,133 @@ public final class DriverServer {
         return future;
     }
 
+    /**
+     * Right-click an entity through {@code MultiPlayerGameMode.interact}, the call the client's
+     * own use button reaches with a body under the crosshair.
+     *
+     * <p>It writes one {@code ServerboundInteractPacket}, then runs the client's local
+     * prediction and returns what that answered; this op drops the answer, because a client's
+     * prediction is not the server's and reporting it would claim a delivery no client can see.
+     * It builds no frame of its own, so the frame a run measures is the client's.
+     *
+     * <p>The target is the client's own pick when no id is given ({@code mc.hitResult}, the hit
+     * result the crosshair is drawn from), and the body that id names in the client's own level
+     * otherwise. Both forms answer with the row {@code entities} reports for that body and with
+     * the point the frame carries, so an answer can be read against the read that named the id.
+     *
+     * <p>It says which call it made and not where the frame went. A spectator's frames are
+     * dropped by the front by design (#269), and only the front's records can say so; an op that
+     * claimed delivery would turn that drop into a result it never had.
+     */
+    private JsonObject interact(Integer id) {
+        requireWorld();
+        if (mc.getConnection() == null) {
+            throw new IllegalStateException("not connected: there is no socket to write a frame to");
+        }
+        JsonObject out = new JsonObject();
+        Entity target;
+        EntityHitResult hit;
+        if (id == null) {
+            if (!(mc.hitResult instanceof EntityHitResult aimed)) {
+                return notAimed("no entity under the crosshair (yaw " + mc.player.getYRot()
+                    + ", pitch " + mc.player.getXRot() + ")");
+            }
+            target = aimed.getEntity();
+            hit = aimed;
+            out.addProperty("targeted", "crosshair");
+        } else {
+            target = mc.level.getEntity(id);
+            if (target == null) {
+                return notAimed("no entity with id " + id + " in this client's level");
+            }
+            // The point a named body is pressed at: the centre of its own box, which is the one
+            // place the vector the frame carries is certainly inside the box the server checks it
+            // against.
+            hit = new EntityHitResult(target, target.getBoundingBox().getCenter());
+            out.addProperty("targeted", "id");
+        }
+        // The client's own use button refuses an out-of-reach body before it presses
+        // (Minecraft.startUseItem), and the server discards an out-of-reach interact with no
+        // reply at all (ServerGamePacketListenerImpl.handleInteract). A frame written here
+        // would be one the world never reads, which reads afterwards as a silent backend: the
+        // false green this op exists to tell apart. The check is the client's own predicate, so
+        // the op and the use button agree about reach.
+        if (!mc.player.isWithinEntityInteractionRange(target, 0.0)) {
+            // The distance the gate itself compared: eye to the nearest point of the body's box.
+            // The row's `distance` is the feet-to-body number `entities` reports, and quoting
+            // that beside the reach would be a second measurement dressed as the same one.
+            double gap = Math.sqrt(target.getBoundingBox().distanceToSqr(mc.player.getEyePosition()));
+            JsonObject refused = new JsonObject();
+            refused.addProperty("reason", "the nearest point of entity " + target.getId() + " is "
+                + oneDecimal(gap) + " blocks from the client's eye and its reach is "
+                + oneDecimal(mc.player.entityInteractionRange())
+                + ", so the client's own use button would not press it");
+            refused.addProperty("inLevel", entitiesInLevel());
+            // The body the caller named, and no `nearest`: this refusal is about that one.
+            refused.add("entity", entityRow(target, mc.player.position()));
+            return refused;
+        }
+        mc.gameMode.interact(mc.player, target, hit, InteractionHand.MAIN_HAND);
+        // The name the proxy's records and journal give this frame (vendor 26.2 protocol data,
+        // `use_entity`), so one answer and one front record read as the same event.
+        out.addProperty("frame", "use_entity");
+        out.addProperty("hand", "main_hand");
+        out.addProperty("shiftKeyDown", mc.player.isShiftKeyDown());
+        // The distance the gate above used, reported so the answer carries the boundary it was
+        // pressed inside and the refusal's sentence has the number it quoted.
+        out.addProperty("reach", mc.player.entityInteractionRange());
+        out.add("entity", entityRow(target, mc.player.position()));
+        Vec3 point = hit.getLocation();
+        JsonObject where = new JsonObject();
+        where.addProperty("x", point.x);
+        where.addProperty("y", point.y);
+        where.addProperty("z", point.z);
+        out.add("hit", where);
+        return out;
+    }
+
+    /**
+     * What an interact answers when it reached no body: the sentence, how many bodies the client's
+     * level held, and the nearest one this client does not drive. A read that found nothing to
+     * press can still say whether the world held anything to aim at, so an empty level and a
+     * crosshair on the sky are two findings and not one.
+     */
+    private JsonObject notAimed(String reason) {
+        Vec3 center = mc.player.position();
+        // The nearest body this client does not drive: a refusal that named the caller's own
+        // body would point a run at the one row it cannot miss. Every body the level holds,
+        // because the square of Double.MAX_VALUE is still past any distance a level can span.
+        Entity nearest = entitiesNear(Double.MAX_VALUE, center).stream()
+            .filter(entity -> entity != mc.player)
+            .findFirst()
+            .orElse(null);
+        JsonObject out = new JsonObject();
+        out.addProperty("reason", reason);
+        out.addProperty("inLevel", entitiesInLevel());
+        out.add("nearest", nearest == null ? null : entityRow(nearest, center));
+        return out;
+    }
+
+    /**
+     * One answer shape for both interact refusals, so an id this level does not hold and a
+     * crosshair on nothing cannot describe the client's world differently. The press is the only
+     * path to a success envelope.
+     */
+    private static JsonObject interactAnswer(JsonObject result) {
+        if (!result.has("reason")) {
+            return ok(result);
+        }
+        JsonObject out = error(result.get("reason").getAsString());
+        // Whatever the refusal offered, in the one envelope. A field added to one refusal and
+        // forgotten here would answer a caller with the sentence and nothing to read it against.
+        for (String field : new String[] { "inLevel", "entity", "nearest" }) {
+            if (result.has(field)) {
+                out.add(field, result.get(field));
+            }
+        }
+        return out;
+    }
+
     private JsonObject takeScreenshot() throws Exception {
         CompletableFuture<String> future = new CompletableFuture<>();
         mc.execute(() -> {
@@ -773,18 +923,10 @@ public final class DriverServer {
     private JsonObject entityInfo(double radius) {
         requireWorld();
         Vec3 center = mc.player.position();
-        double limit = radius * radius;
-        int held = 0;
-        List<Entity> near = new ArrayList<>();
-        for (Entity entity : mc.level.entitiesForRendering()) {
-            held++;
-            if (entity.distanceToSqr(center) <= limit) {
-                near.add(entity);
-            }
-        }
-        // Nearest first, so a reader sees the bodies this client holds beside it
-        // before the ones across the chunk.
-        near.sort(Comparator.comparingDouble(entity -> entity.distanceToSqr(center)));
+        int held = entitiesInLevel();
+        // Nearest first, so a reader sees the bodies this client holds beside it before the ones
+        // across the chunk, and capped so one answer stays a payload a caller can read.
+        List<Entity> near = entitiesNear(radius, center);
         boolean truncated = near.size() > MAX_ENTITY_ROWS;
         if (truncated) {
             near = near.subList(0, MAX_ENTITY_ROWS);
@@ -813,6 +955,32 @@ public final class DriverServer {
         }
         out.add("entities", rows);
         return out;
+    }
+
+    // How many entities this client's level holds, before any radius filters them. The
+    // entities read reports it, so a caller can tell a filtered answer from an empty level,
+    // and the interact refusal reports the same number for the same reason.
+    private int entitiesInLevel() {
+        int held = 0;
+        for (Entity entity : mc.level.entitiesForRendering()) {
+            held++;
+        }
+        return held;
+    }
+
+    // The bodies within `radius` of `center`, nearest first. One walk, because the entities
+    // read and the interact refusal must agree about which body is nearest: two comparisons
+    // over one level is how they would come to name different bodies for one world.
+    private List<Entity> entitiesNear(double radius, Vec3 center) {
+        double limit = radius * radius;
+        List<Entity> near = new ArrayList<>();
+        for (Entity entity : mc.level.entitiesForRendering()) {
+            if (entity.distanceToSqr(center) <= limit) {
+                near.add(entity);
+            }
+        }
+        near.sort(Comparator.comparingDouble(entity -> entity.distanceToSqr(center)));
+        return near;
     }
 
     // The radius a caller asked for, refused rather than clamped: a radius the mod
