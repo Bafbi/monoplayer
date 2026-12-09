@@ -85,7 +85,7 @@ description = "Link the main working copy's .secrets into this worktree (symlink
 run = "scripts/link-secrets.sh"
 
 [tasks.test]
-description = "Run the unit/fake tests (loopback sockets only, no auth)."
+description = "Run the unit/fake tests (loopback sockets only, no auth). About 45 s of the run is one real picker client waiting out its read timeout (#1205)."
 depends = ["install"]
 run = '''
 #!/usr/bin/env bash

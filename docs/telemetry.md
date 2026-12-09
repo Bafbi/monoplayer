@@ -238,6 +238,7 @@ Every cumulative field counts from the start of the process except the top-level
 | `account.expiresAt` | gauge | Epoch milliseconds when the puppet's Minecraft (`mca`) token expires: the cache's `obtainedOn` plus `expires_in`, the same projection `node src/custody/cli.js status` prints. Read at each heartbeat, so a token refresh moves it. `null` when the custody cache does not say, which is not the same as "no expiry". |
 | `front.denied`, `front.allowed`, `front.attaches` | cumulative | Login-start denials, allows, and attaches. |
 | `front.pickers`, `front.pickerPicks` | cumulative | Joins a picker was served to because the lane had no backend session, and picks the picker recorded (#257). A picker join is not a denial, so `front.denied` does not count it and these two are its only counters. A join the lane then ends because it has no row to offer is counted here and under `front.pickerRefusalsByReason` as `empty_offer`: it was served, and then the picker had nothing to give it (#670). |
+| `front.pickerKeepAlives` | cumulative | Keep-alives the front leg wrote to a picker client, one per interval the connection waits in the list (#1205). A picker client holds no backend and no channel, and nothing else answers its read timeout; the leg owns the socket, so the leg writes the frame. The cadence is `PICKER_KEEPALIVE_INTERVAL_MS` (`src/legs/live-front.js`), a third of the timeout the client gives up on, and `test/legs/picker-keepalive.test.js` holds it against the timeout it reads from the installed library. Each write is journaled as this leg's own frame: `channel: null`, because a picker client holds none, and `path: synth`, because no backend sent it. One record per interval per waiting client makes this the most frequent frame a picker lane journals, and the smallest one this leg writes. |
 | `front.pickerServerDialogs` | cumulative | A server's own dialog written to a picker client: one per row the lane offered, and the dialog the Claim, Spectate and Disconnect verbs ride in (#266). A dialog the leg could not write is not here: it is a refusal, counted under `picker_unavailable` in the `front.pickerRefusals` row, and its `pickerServerDialogFailed` record carries what the write refused with. |
 | `front.pickerVerbs` | cumulative | Verb answers this lane could act on: one click each, on Claim, Spectate or Disconnect, naming a row the offer carries (#266). A click it could not read or act on is a refusal instead, so this number and `front.pickerRefusalsByReason` are every verb answer the leg read. What the verb then did is a count of its own: a claim's three are `front.claimLandings` and its pair below, and `monoplayer.picker_claims` carries the granted, repeated and refused outcome. |
 | `front.pickerClaims` | cumulative | Claims the picker granted, one per body taken (#267). The holder clicking again is one claim and not a second, so a repeat does not move this number: `monoplayer.picker_claims` carries that case as `outcome: repeated`. A release is not counted here; it is the `pickerClaimReleased` line below. |
@@ -453,7 +454,7 @@ questions that one record field answers, because the lane starts on the backend
 its config document names (#331). A 400-line log tail usually predates a pod's
 start, so a start record is absent from a tail more often than not.
 
-A picker join writes its own five records, and they are the whole story of one
+A picker join writes its own records, and they are the whole story of one
 client that never reached a backend (#257): `pickerServed` (the recording's frame
 count and the number of servers offered), `pickerDialog` (the server action ids the
 client was given, and `bytes`, the encoded dialog frame it was shown, absent when
@@ -473,6 +474,9 @@ reason the map is keyed by and the sentence the client was told: the call that c
 a refusal writes the record, and a site cannot count one without it (#670).
 `pickerEmpty`'s `reason` is `empty_offer`, and the offer's own cause, the parser
 code an operator repairs the list from, rides beside it as `offerReason` (#315, #372).
+`pickerKeepAliveFailed` is the codec's, not a refusal: it says the frame that keeps a
+waiting client connected could not be built, and the loop that wrote it retires (#1205).
+`front.pickerKeepAlives` is the counter beside it, and the frame itself is the journal's.
 
 A claim is the front leg's record of one click taking one body (#267).
 `pickerClaim` and `pickerClaimRefused` carry the

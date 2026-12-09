@@ -128,6 +128,28 @@ const WIRE_MODES = new Set(['throw', 'warn', 'off'])
 // reconfiguration cannot need more. The bound exists only so a client that
 // never acknowledges cannot grow the leg's memory without limit.
 const MAX_PENDING_RECONFIGURATION_FRAMES = 1024
+
+// #1205: how often this leg writes a picker client a keep-alive.
+//
+// A client ends the connection itself when nothing arrives for 30 s. That is its own read
+// timeout, and #1205 measured it: three picker sessions ended at 30.7 s, 30.2 s and 30.2 s
+// with `socketClosed`, and the client's screen read "Connection Lost / Timed out". The
+// installed library's client plugin arms the same 30 s
+// (`checkTimeoutInterval`, the installed package's client `keepalive.js`, found with
+// `node -p "require.resolve('minecraft-protocol')"`).
+//
+// A picker client has no backend and no channel, so neither writer reaches it: `keep_alive`
+// is per leg (`PLAY_PER_LEG`, src/core/clientbound-policy.js), and the library's
+// server-side plugin starts its loop on the `'play'` state alone (the installed package's
+// server `keepalive.js`). The leg that owns the socket is the only
+// writer left, which is `armPickerKeepAlive` below.
+//
+// A third of that timeout, so two frames may be late or lost and the client still never
+// reaches it. The interval is a fact a client depends on, so it is stated here and held
+// by a test: test/legs/picker-keepalive.test.js reads this constant against the 30 s, and
+// docs/telemetry.md names it where it documents the counter the writes move.
+export const PICKER_KEEPALIVE_INTERVAL_MS = 10_000
+
 // #722/#742: the sentences `minecraft-protocol` ends a connection with, before this
 // leg reviews the login. Its login handler refuses for reasons of its own, and its
 // handshake refuses a client of another protocol version. It refuses for reasons of its
@@ -909,6 +931,10 @@ function createFrontLeg ({
   onPickerVerb = null,
   // #201: the total connection cap on the pre-auth window.
   preAuth: preAuthOptions = {},
+  // #1205: the cadence a picker client's keep-alive is written at. The default is the
+  // fact (`PICKER_KEEPALIVE_INTERVAL_MS`); a rig may shorten it rather than wait one
+  // interval per frame, and the lifetime case runs at the default.
+  pickerKeepAliveMs = PICKER_KEEPALIVE_INTERVAL_MS,
   log,
   wireCheck,
   wireMode,
@@ -930,6 +956,9 @@ function createFrontLeg ({
   }
   if (wireMode !== 'off' && typeof wireCheck !== 'function') {
     throw new TypeError('wireCheck is required unless wireMode is off')
+  }
+  if (!Number.isInteger(pickerKeepAliveMs) || pickerKeepAliveMs < 1) {
+    throw new TypeError('pickerKeepAliveMs must be a positive integer of milliseconds, got ' + JSON.stringify(pickerKeepAliveMs))
   }
   if (journal !== null && typeof journal?.frame !== 'function') throw new TypeError('journal must be null or expose frame()')
   if (pickerServers !== null && typeof pickerServers !== 'function') {
@@ -1008,7 +1037,7 @@ function createFrontLeg ({
   // cannot disagree about how many refusals there were. #616: the disconnect's own
   // number is written by that same helper, so a refusing branch has one place to
   // count and not two numbers it must remember.
-  const metrics = { denied: 0, libraryLoginRefused: 0, libraryLoginRefusedByReason: {}, sessionVerificationRefused: 0, allowed: 0, attaches: 0, pickers: 0, pickerPicks: 0, pickerServerDialogs: 0, pickerVerbs: 0, pickerClaims: 0, pickerRefusals: 0, pickerRefusalsByReason: {}, pickerDisconnects: 0, pickerDisconnectsRefused: 0, claimLandings: 0, claimLanded: 0, claimRestored: 0, policyRefused: 0, stateRefused: 0, configFramesAfterFinish: 0, playFramesDuringRoundOpening: 0, clientboundSocketClosed: 0, clientboundMetaMissing: 0, reconfigurations: 0, reconfigured: 0, reconfigurationFramesFlushed: 0, reconfigurationFramesDropped: 0, preAuthRefused: 0, channelRefused: 0, spectateLandings: 0, spectatorJoins: 0, spectatorFramesUsed: 0, spectatorFramesDropped: 0, spectatorSettings: 0, spectatorModeWithheld: 0, spectatorScreenWithheld: 0, clientViewWithheld: 0, clientWithheldByName: {}, spectatorDroppedByName: {} }
+  const metrics = { denied: 0, libraryLoginRefused: 0, libraryLoginRefusedByReason: {}, sessionVerificationRefused: 0, allowed: 0, attaches: 0, pickers: 0, pickerPicks: 0, pickerServerDialogs: 0, pickerVerbs: 0, pickerClaims: 0, pickerRefusals: 0, pickerRefusalsByReason: {}, pickerDisconnects: 0, pickerDisconnectsRefused: 0, claimLandings: 0, claimLanded: 0, claimRestored: 0, policyRefused: 0, stateRefused: 0, configFramesAfterFinish: 0, playFramesDuringRoundOpening: 0, clientboundSocketClosed: 0, clientboundMetaMissing: 0, reconfigurations: 0, reconfigured: 0, reconfigurationFramesFlushed: 0, reconfigurationFramesDropped: 0, pickerKeepAlives: 0, preAuthRefused: 0, channelRefused: 0, spectateLandings: 0, spectatorJoins: 0, spectatorFramesUsed: 0, spectatorFramesDropped: 0, spectatorSettings: 0, spectatorModeWithheld: 0, spectatorScreenWithheld: 0, clientViewWithheld: 0, clientWithheldByName: {}, spectatorDroppedByName: {} }
   const clients = new Map() // Client -> { interceptor, channel, picker, loginAt, endRequested, ended }
   // #269: the channels this leg delivers through (src/core/channels.js). A channel
   // is one connection's delivery of one body: its role, what it has been sent, and
@@ -1106,6 +1135,13 @@ function createFrontLeg ({
   // a socket that never speaks ever meets. Every entry leaves the map either in
   // closePreAuthWindow or in the timer itself, so it cannot outgrow the window.
   const preAuthTimers = new Map()
+  // #1205: one keep-alive interval per connection the picker holds. The entries leave the map
+  // the same two ways a connection leaves the picker: the interval clears itself when the
+  // client is no longer one, and the connection's end and the leg's close clear the rest.
+  const pickerKeepAliveTimers = new Map()
+  // The id a keep-alive carries. It is the client's to answer, and nothing reads the answer
+  // (a picker client's frames are its clicks), so this is a counter and not state.
+  let pickerKeepAliveId = 0
 
   // Leave the window, at most once per connection. Two ways out: the whitelist
   // accepted it, or its socket ended. A denial is not a way out, because a denied
@@ -1966,6 +2002,10 @@ function createFrontLeg ({
     // dialog: the frames go out from the library's finish hook, and the dialog
     // goes out right after them.
     installConfigInterceptor(client, { picker: pickerFrames })
+    // #1205: the phase this connection is now held in can last as long as the player
+    // reads, and nothing else answers the client's read timeout. Armed here, on the
+    // connection the leg owns, and never on a client that has a body (see the function).
+    armPickerKeepAlive(client)
     metrics.pickers++
     log('pickerServed', {
       username: client.username ?? null,
@@ -1973,6 +2013,92 @@ function createFrontLeg ({
       frames: pickerFrames.length,
       servers: pickerOffer().rows.length
     })
+  }
+
+  // #1205: the picker's keep-alive, from the leg that owns the socket.
+  //
+  // A picker client is held in the configuration phase and holds no channel, so the two
+  // writers a client's clock is normally answered by both miss it: `keep_alive` is owned per
+  // leg, and the library's own server-side loop starts on the `'play'` state alone
+  // (`PICKER_KEEPALIVE_INTERVAL_MS` says the whole of it). This is the third writer. The leg
+  // owns the socket, so the leg writes it.
+  //
+  // Not `writePacketTo`: that path is play only (`PACKET_PATH_STATE`), and a configuration
+  // frame encoded in the play table is another packet's id with the rest of its bytes left
+  // over (#16, #600). The frame goes through the raw funnel like the dialogs this leg
+  // authors, so the policy gate, the state check, the socket check and the wire check see
+  // it, and the journal records it with the connection's own identity: a picker client
+  // holds no channel, so `channel` is null and the path says the proxy authored the frame
+  // (#1143).
+  function armPickerKeepAlive (client) {
+    clearPickerKeepAlive(client)
+    const timer = setInterval(() => writePickerKeepAlive(client), pickerKeepAliveMs)
+    // A pending keep-alive must never hold the process open, for the reason the pre-auth
+    // deadline's does not: a shutdown with a picker client waiting would wait for it.
+    timer.unref?.()
+    pickerKeepAliveTimers.set(client, timer)
+  }
+
+  function clearPickerKeepAlive (client) {
+    const timer = pickerKeepAliveTimers.get(client)
+    if (timer === undefined) return
+    pickerKeepAliveTimers.delete(client)
+    clearInterval(timer)
+  }
+
+  function writePickerKeepAlive (client) {
+    const ctx = clients.get(client)
+    // The loop is the picker's while the picker is what holds the client. A claim or a
+    // Spectate lands it in a body (`leavePicker`), and from the library's play transition
+    // its own loop writes the keep-alives; a connection on its way out has nothing to say.
+    if (ctx === undefined || ctx.picker !== true || ctx.ended === true || ctx.endRequested === true) {
+      clearPickerKeepAlive(client)
+      return false
+    }
+    // The frame is a configuration frame, so it goes out only while the client reads in that
+    // state. Reaching play is the one transition that retires this loop: a landing wrote the
+    // phase's finish, and from there the library's own loop writes the keep-alives. Anything
+    // before configuration (the login window the picker is armed in) is a phase that has not
+    // opened yet, and the next tick writes it.
+    if (client.state !== 'configuration') {
+      if (client.state === 'play') clearPickerKeepAlive(client)
+      return false
+    }
+    pickerKeepAliveId = (pickerKeepAliveId % 2147483647) + 1
+    // The field is an `i64`, and the library's writer takes a JS number for one by writing
+    // eight zero bytes (#973), so the id is a BigInt: a number would put the same zero on
+    // every frame and say a keep-alive with no id was written.
+    const encoded = encodeFrame({
+      serializer: client.serializer ?? null,
+      name: 'keep_alive',
+      params: { keepAliveId: BigInt(pickerKeepAliveId) }
+    })
+    if (!encoded.ok) {
+      // No serializer, or one that cannot build this frame in this state: one line with the
+      // codec's own words, and the loop retires. A second attempt would repeat a failure that
+      // has no new fact in it.
+      record(client, 'pickerKeepAliveFailed', { state: 'configuration', error: encoded.error })
+      clearPickerKeepAlive(client)
+      return false
+    }
+    // A timer callback has no frame-handling stack above it: a throw here is an uncaught
+    // exception and the lane goes with it. `writeRawTo` reaches the journal and the log sink,
+    // which is where a throw can come from. The dialogs this leg authors guard the same call
+    // for the caller they have. This one has to guard it for the caller it does not.
+    let written = false
+    try {
+      written = writeRawTo(client, encoded.buffer, { state: 'configuration', name: 'keep_alive' }, 'synth')
+    } catch (error) {
+      record(client, 'pickerKeepAliveFailed', { state: 'configuration', error: String(error?.message ?? error).slice(0, 200) })
+      clearPickerKeepAlive(client)
+      return false
+    }
+    if (written) metrics.pickerKeepAlives++
+    // A refused write is the funnel's to record and count (the socket, the state, the policy,
+    // the wire check), so this adds no line of its own. The loop keeps its cadence: a refusal
+    // that ends the connection clears this timer from the end, and one that does not is a
+    // frame the next tick may yet deliver.
+    return written
   }
 
   // #417 and #600: one configuration dialog, encoded once for the connection it goes to.
@@ -2493,6 +2619,9 @@ function createFrontLeg ({
   function leavePicker (client) {
     const ctx = clients.get(client)
     if (ctx) ctx.picker = false
+    // #1205: the client is a body's now, and the library writes its keep-alives from the
+    // play transition. One connection, one keep-alive loop.
+    clearPickerKeepAlive(client)
   }
 
   // #269: land a client this leg holds in a body as that body's spectator. The core
@@ -2986,6 +3115,8 @@ function createFrontLeg ({
     // clears the slot and notifies the core; a pre-attach client (denied or
     // failed during configuration) just clears its claim.
     client.on('end', reason => {
+      // #1205: the picker's keep-alive ends with the connection it was written to.
+      clearPickerKeepAlive(client)
       const ctx = clients.get(client)
       if (ctx) {
         ctx.pendingReconfiguration = null
@@ -3504,6 +3635,9 @@ function createFrontLeg ({
         const current = server
         for (const timer of preAuthTimers.values()) clearTimeout(timer)
         preAuthTimers.clear()
+        // #1205: and the picker's keep-alives, for the reason the deadline's timers go.
+        for (const timer of pickerKeepAliveTimers.values()) clearInterval(timer)
+        pickerKeepAliveTimers.clear()
         if (!current) { resolve(); return }
         for (const client of Object.values(current.clients ?? {})) {
           try { client.socket?.destroy() } catch { /* already gone */ }
@@ -3563,7 +3697,9 @@ export function createLiveFrontLeg (options = {}) {
     chat = 'read-only',
     // #1143: the packet journal a deployed lane passes, forwarded like every other option so
     // the offline rig proves the same code the lane runs.
-    journal = null
+    journal = null,
+    // #1205: the picker's keep-alive cadence, forwarded for the same reason.
+    pickerKeepAliveMs = PICKER_KEEPALIVE_INTERVAL_MS
   } = options
 
   if (options.offlineWhitelist !== undefined) {
@@ -3593,6 +3729,7 @@ export function createLiveFrontLeg (options = {}) {
     onPickerPick,
     onPickerVerb,
     preAuth,
+    pickerKeepAliveMs,
     log,
     wireCheck,
     wireMode,
@@ -3624,6 +3761,9 @@ export function createOfflineFrontLeg (options = {}) {
     onPickerVerb = null,
     // #201: the total connection cap on the pre-auth window.
     preAuth = {},
+    // #1205: the picker's keep-alive cadence, forwarded like every other option so the
+    // offline rig proves the same code the lane runs.
+    pickerKeepAliveMs = PICKER_KEEPALIVE_INTERVAL_MS,
     log = () => {},
     wireCheck = null,
     wireMode = 'throw',
@@ -3681,6 +3821,7 @@ export function createOfflineFrontLeg (options = {}) {
     onPickerPick,
     onPickerVerb,
     preAuth,
+    pickerKeepAliveMs,
     log,
     wireCheck,
     wireMode,
