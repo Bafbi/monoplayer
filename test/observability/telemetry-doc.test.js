@@ -18,7 +18,7 @@ import { pickerClaimOutcome, sampleHeartbeatGroups } from '../../src/service/sta
 import { S2C_FRAME_RESULT } from '../../src/service/monoplayer.js'
 import { CHANNEL_WRITE_PATHS } from '../../src/observability/journal.js'
 import { DECISION, PLAY_PER_LEG } from '../../src/core/clientbound-policy.js'
-import { blockAfter, countedSites, endSites, functionBody, topLevelNames } from '../support/source-scan.js'
+import { blockAfter, countedSites, endSites, functionBody, literalNames, topLevelNames } from '../support/source-scan.js'
 import { documentedFields } from '../support/doc-fields.js'
 import { counterFamily } from '../support/counter-family.js'
 
@@ -709,6 +709,88 @@ test('#1143 the page names every withhold counter the leg keeps, and the two map
     'the heartbeat publishes the front leg metrics object, so every counter in it is on the front group')
 })
 
+// #1182: the whole front group, in both directions. #1161's case below reads one prefix of the
+// leg's literal against the one row that names refusals, and its comment used to say why it
+// asked for no more: the counters the page was missing were documented nowhere, so a case that
+// asked for all of them would have been red for a reason that was not #1161's. This is the case
+// that asks, and the rows those counters needed landed with it. The two cases ask different
+// things and both stay. This one is about a counter being on the page at all. #1161's is about a
+// clientbound counter sitting in the row whose subject it belongs to.
+//
+// The readers are the shared ones (#1186). literalNames splits the leg's literal at its own
+// depth, which is the only way to read a metrics object written on one line. documentedFields
+// reads the page's Field column, so a name in the Meaning column is not a field and a sibling
+// spelled `.spectatorModeWithheld` belongs to the row above it.
+//
+// A map is spelled with a trailing `.*` on the page, because its keys are a set and not a field
+// this table can list: `front.pickerRefusalsByReason.*` is that one field's keys. The suffix
+// comes off before the comparison, so the field name is what the two sets share. A row that
+// wrote the suffix over a name the leg does not declare still fails below.
+//
+// A declared name is one this case does not hold the two sets to, and `side` is the set it is
+// in and the other is not: `page` for a name the page documents and the literal cannot carry,
+// `literal` for a counter kept off the page on purpose (#1182's third criterion). Each carries
+// the reason it is not a failure, the way #671's `NOT_A_REASON` states a set it takes off the
+// comparison, one page over.
+const NOT_A_FIELD = [
+  {
+    name: 'preAuthExpired',
+    side: 'page',
+    why: 'the leg\'s metrics getter adds it to a copy of the literal on every read, and ' +
+      'test/legs/offline-legs.test.js reads both names off a leg\'s metrics object'
+  },
+  {
+    name: 'preAuthInWindow',
+    side: 'page',
+    why: 'the same getter: the window is the policy\'s own count, read live, so the leg keeps no copy ' +
+      'of it in the literal'
+  }
+]
+
+test('#1182 the page names every counter in the front leg metrics object, and no name it cannot publish', () => {
+  const literal = literalNames(LIVE_FRONT, 'const metrics = {', 'the front leg metrics object in src/legs/live-front.js')
+  const pageFields = documentedFields(TELEMETRY, 'front.')
+  const excused = side => NOT_A_FIELD.filter(entry => entry.side === side).map(entry => entry.name)
+  const onThePage = [...new Set(pageFields.map(name => name.replace(/\.\*$/, '')))]
+  // Named once, so a message about one of something reads as a sentence and not as a list.
+  const one = (list, single, many) => (list.length === 1 ? single : many)
+
+  // A floor on each side, so a reader that stopped matching a file would fail here rather than
+  // compare two lists it read as empty.
+  assert.ok(literal.length > 0, 'src/legs/live-front.js declares its counters in the metrics literal')
+  assert.ok(onThePage.length > 0, 'docs/telemetry.md documents the heartbeat\'s front group as a table')
+
+  // Every field of the literal is a field of the page. The heartbeat publishes the literal whole
+  // (`front: front.metrics`, src/service/start-live.js), so a name here that a reader cannot look
+  // up is a number an operator will misread. This is the direction #1182 found broken.
+  const published = literal.filter(name => !excused('literal').includes(name))
+  const documented = onThePage.filter(name => !excused('page').includes(name))
+  const missing = published.filter(name => !documented.includes(name))
+  assert.deepEqual(missing, [],
+    'src/legs/live-front.js counts ' + missing.join(', ') + ', the heartbeat publishes ' +
+      one(missing, 'it', 'them') + ' as front.' + missing.join(', front.') + ', and docs/telemetry.md\'s ' +
+      'front group names none of ' + one(missing, 'it', 'them') + ': add ' +
+      one(missing, 'a row', 'a row each') + ' saying what it counts')
+
+  // And nothing the page calls a field is a name the leg cannot publish. A name here is a reader
+  // sent looking for a counter that no heartbeat carries.
+  const unknown = documented.filter(name => !literal.includes(name))
+  assert.deepEqual(unknown, [],
+    'docs/telemetry.md\'s front group names front.' + unknown.join(', front.') + ', and ' +
+      'src/legs/live-front.js publishes no such field: delete ' +
+      one(unknown, 'the name', 'the names') + ' from that row, or add the field the leg declares')
+
+  // A declared name is a claim about one set, and that set still has to hold it. An entry whose
+  // name left its set excuses nothing, and its reason would outlive the defect it was written
+  // for (test/tooling/declared-gap.test.js states the rule for declared lists).
+  const stale = NOT_A_FIELD.filter(entry => !(entry.side === 'page' ? onThePage : literal).includes(entry.name))
+  assert.deepEqual(stale.map(entry => entry.name + ' (' + entry.why + ')'), [],
+    'this case declares ' + stale.map(entry => entry.name).join(', ') + ' and the ' +
+      one(stale, 'set it names no longer holds it', 'sets they name no longer hold them') +
+      ': delete ' + one(stale, 'the declaration', 'the declarations') + ', or restore ' +
+      one(stale, 'the row', 'the rows') + ' it excused')
+})
+
 // #1161: the clientbound refusals have one row, and one of the counters in that row's subject
 // was on the heartbeat and on no page. `front.clientboundMetaMissing` (#1151) counts a raw write
 // that names no state or no frame: the leg refuses it before the funnel, so it is a clientbound
@@ -717,11 +799,11 @@ test('#1143 the page names every withhold counter the leg keeps, and the two map
 // written on one line, so a third `clientbound` counter fails until the row names it — and every
 // name the row does carry has to be a counter the leg declares.
 //
-// The row is not held to the whole metrics object: twelve counters in it are documented nowhere
-// (pickerServerDialogs, pickerVerbs, claimLandings, claimLanded, claimRestored, channelRefused,
-// spectateLandings, spectatorJoins, spectatorFramesUsed, spectatorFramesDropped, spectatorSettings,
-// and this one before #1161). One prefix at a time is the edit a reader can make, and a case that
-// asked for all twelve would be red for a reason that is not this ticket.
+// The row is not held to the whole metrics object, because #1182's case above asks that question:
+// whether a counter is on the page at all. This one asks the narrower thing that case cannot, which
+// is where a clientbound counter belongs. A `clientbound` counter documented on the picker's row
+// passes the whole-object case, because it is documented, and fails here, because the row that
+// names refusals is the one a reader greps for a refused frame.
 const CLIENTBOUND_ROW = '| `front.policyRefused`'
 
 // #1186: both this case and #1164's read a family through test/support/counter-family.js, so a
