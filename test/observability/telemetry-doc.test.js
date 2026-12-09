@@ -20,6 +20,7 @@ import { CHANNEL_WRITE_PATHS } from '../../src/observability/journal.js'
 import { DECISION, PLAY_PER_LEG } from '../../src/core/clientbound-policy.js'
 import { blockAfter, countedSites, endSites, functionBody, topLevelNames } from '../support/source-scan.js'
 import { documentedFields } from '../support/doc-fields.js'
+import { counterFamily } from '../support/counter-family.js'
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const DOC = path.join(ROOT, 'docs', 'telemetry.md')
@@ -723,23 +724,31 @@ test('#1143 the page names every withhold counter the leg keeps, and the two map
 // asked for all twelve would be red for a reason that is not this ticket.
 const CLIENTBOUND_ROW = '| `front.policyRefused`'
 
-function frontCounters (source) {
-  const literal = blockAfter(source, 'const metrics = {',
-    'the front leg metrics object in src/legs/live-front.js').body
-  return [...new Set([...literal.matchAll(/([A-Za-z][A-Za-z0-9_]*): /g)].map(match => match[1]))]
+// #1186: both this case and #1164's read a family through test/support/counter-family.js, so a
+// rewrite of the reader is one edit and the two cases cannot disagree about what a field name is.
+// The front leg's literal is written on one line, which is this case's own reason to have needed a
+// reader that splits a literal's body rather than reading it a line at a time.
+function clientboundFamily () {
+  return counterFamily({
+    source: LIVE_FRONT,
+    literal: 'const metrics = {',
+    doc: TELEMETRY,
+    row: CLIENTBOUND_ROW,
+    group: 'front.',
+    prefix: 'clientbound',
+    what: 'the front leg metrics object in src/legs/live-front.js'
+  })
 }
 
 test('#1161 the clientbound-refusal row names every clientbound counter the leg keeps', () => {
-  const row = TELEMETRY.split('\n').find(line => line.startsWith(CLIENTBOUND_ROW))
-  assert.ok(row, 'docs/telemetry.md documents the clientbound refusals on one row, headed by front.policyRefused')
+  // The family both sets, read once: the names the literal declares and the names the row states.
+  // The helper throws on a row the page no longer holds, so a renamed row fails here rather than
+  // comparing two empty sets.
+  const { declared, named } = clientboundFamily()
+  assert.ok(declared.length >= 2, 'the leg names its clientbound refusals with one prefix, and this reads ' +
+    declared.join(', '))
 
-  const declared = frontCounters(LIVE_FRONT)
-  const counted = declared.filter(name => name.startsWith('clientbound'))
-  assert.ok(counted.length >= 2, 'the leg names its clientbound refusals with one prefix, and this reads ' +
-    counted.join(', '))
-
-  const named = [...new Set([...row.matchAll(/`front\.([A-Za-z][A-Za-z0-9_]*)`/g)].map(match => match[1]))]
-  const missing = counted.filter(name => !named.includes(name))
+  const missing = declared.filter(name => !named.includes(name))
   assert.deepEqual(missing, [],
     'src/legs/live-front.js counts ' + missing.join(', ') + ', and docs/telemetry.md\'s clientbound-refusal ' +
       'row omits ' + (missing.length === 1 ? 'it' : 'them') + ': add ' +
@@ -805,26 +814,26 @@ test('#1143 the page names every one of the three write paths, and no other', ()
 // test/service/monoplayer.test.js's and test/service/transfer.test.js's.
 const PACK_ROW = '| `metrics.resourcePackAcks`'
 
-// The counters the service's metrics literal declares, at its own depth, narrowed to the
-// pack family. A field inside an object the literal carries is not one of these.
-function packCountersDeclared () {
-  const literal = blockAfter(SERVICE, 'const metrics = {',
-    'the metrics object in src/service/monoplayer.js').body
-  return topLevelNames(literal).filter(name => name.startsWith('resourcePack')).sort()
-}
-
-// The names the pack row states, read by the parser test/panel/groups.test.js reads the same
-// table with: the Field column only, so a name in the Meaning column is not a field, and a
-// sibling spelled `.resourcePacksHeld` is a field of the row it sits in.
-function packCountersNamed () {
-  return documentedFields(TELEMETRY, 'metrics.').filter(name => name.startsWith('resourcePack')).sort()
+// #1186: the same reader #1161's case above calls, with this family's prefix. The literal is read
+// at its own depth and the row by the parser test/panel/groups.test.js reads the same table with:
+// the Field column only, so a name in the Meaning column is not a field, and a sibling spelled
+// `.resourcePacksHeld` is a field of the row it sits in.
+function packFamily () {
+  return counterFamily({
+    source: SERVICE,
+    literal: 'const metrics = {',
+    doc: TELEMETRY,
+    row: PACK_ROW,
+    group: 'metrics.',
+    prefix: 'resourcePack',
+    what: 'the metrics object in src/service/monoplayer.js'
+  })
 }
 
 test('#1164 the pack row and the pack counters are one set, and the two writes that shared a name no longer do', () => {
-  assert.ok(TELEMETRY.includes(PACK_ROW),
-    'docs/telemetry.md documents the pack counters on one row, headed by metrics.resourcePackAcks')
-  const declared = packCountersDeclared()
-  const named = packCountersNamed()
+  // The row is the helper's to find and its absence is the helper's throw, the same read the case
+  // above makes, so neither case can pass on a row that moved.
+  const { declared, named } = packFamily()
   assert.ok(declared.length >= 10, 'the service declares the pack counter family, and this reads ' +
     declared.join(', '))
 

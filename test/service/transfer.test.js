@@ -828,15 +828,24 @@ test('#1095 a restore drops the pack the dead target pushed, and offers it to no
   assert.equal(rig.frontLeg.namesOf().includes('add_resource_pack'), false,
     'a client in its configuration round did not take the play-state frame')
 
+  // #1184: this line read `resourcePacksResent` while its message named an offer, and after #1164 an
+  // offer raises `resourcePacksOffered`, so it could not fail for what it said. The counter it reads
+  // is the one this path writes: `clientReconfigured` reaches `frontReconfigured`, whose
+  // `completeRestoreReplay` replays the snapshot through `replaySnapshot`, and that call's
+  // `resendPendingPacks('play')` is what writes a held pack to the restored client. So a survivor of
+  // the abort would raise this counter, which the line above is what rules out; the frame list below
+  // is the byte-level witness. The pair, where each counter can move alone, is
+  // test/service/pack-counters.test.js's.
   const resentBefore = rig.core.metrics.resourcePacksResent
   const mark = rig.frontLeg.frames().length
   rig.core.abortTransfer('target_unreachable')
 
   assert.equal(rig.core.pendingPacks.held, false, 'the target that pushed it is gone, so the copy dies with it')
-  // The client is restored onto the source server's snapshot, and that round offers it no
-  // pack: the source server never pushed this one.
+  // The client is restored onto the source server's snapshot, and that round writes it no pack:
+  // the source server never pushed this one, and the holder died with the target.
   rig.frontLeg.clientReconfigured({ name: 'Bafbi', uuid: PLAYER })
-  assert.equal(rig.core.metrics.resourcePacksResent, resentBefore, 'the restore counted no offer')
+  assert.equal(rig.core.metrics.resourcePacksResent, resentBefore,
+    'the restore counted no resend, which is the counter this path writes')
   assert.deepEqual(rig.frontLeg.frames().slice(mark).filter(frame => frame.name === 'add_resource_pack'), [],
     'and the restored client was written no pack frame')
 })
