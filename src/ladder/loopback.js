@@ -810,11 +810,16 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     )
 
     // #217, for O52: one `player_info`, which the fake has no sender for. The
-    // proxy's own skin frame is a `player_info` the front leg writes, and the
-    // journal never sees a front-leg write, so the backend-to-core direction is
-    // the one to prove. It is written through the fake's own server, as O50
-    // writes its orphan metadata: the frame is encoded and decoded like any
-    // other, and the core journals it on its way past.
+    // proxy's own skin frame is a `player_info` the front leg writes, and a lane
+    // that wires a journal records a front-leg write: since #1143 the leg writes
+    // one `f2c` record per frame it puts into a channel, and one per frame it
+    // withholds. This rig passes no `journal` to its front leg, so a front-leg
+    // write lands in no record here, and the backend-to-core direction is the one
+    // this check proves. The front leg's own records are proved a write path at a
+    // time in test/observability/journal-client-writes.test.js (#1169). It is
+    // written through the fake's own server, as O50 writes its orphan metadata:
+    // the frame is encoded and decoded like any other, and the core journals it
+    // on its way past.
     const journalFramesBefore = journal.stats().frames
     for (const client of Object.values(fake.server.clients)) {
       client.write('player_info', {
@@ -2832,8 +2837,11 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     // alone would prove the writer on a stream nobody diagnoses.
     //
     // The rig's own `player_info` was written above, while a client was attached:
-    // the fake has no sender for it, and the journal never sees the front leg's
-    // own skin frame.
+    // the fake has no sender for it. The front leg's own skin frame is a
+    // `player_info` this rig's journal does not hold, because the rig gives its
+    // front leg no `journal` option. The leg writes the record for such a frame
+    // on a lane that does wire one (#1143), and the cases for that path are
+    // test/observability/journal-client-writes.test.js's (#1169).
     //
     // The third kind, `events`: the service writes lifecycle events from
     // src/service/start-live.js, and this rung does not run start-live, so the

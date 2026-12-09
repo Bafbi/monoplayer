@@ -591,9 +591,13 @@ first dial and its target warms in five seconds.
   loaded from the puppet's connection while the lane is headless. The
   reattaching client receives the held `add_resource_pack` from the holder, not
   from the state cache, and the three statuses it sends reach the backend after
-  the puppet's two. It receives O46's pack as well, in send order, because a
-  pack stays installed on the puppet's connection until the server withdraws it:
-  `resourcePacksResent` 2, `resourcePackAcks` 1.
+  the puppet's two. It receives O46's pack as well, in send order, because the
+  server has not withdrawn it: `resourcePacksResent` 2, `resourcePackAcks` 1. A
+  held pack leaves by more than a withdrawal (#1123): the holder is bounded in
+  entries (`config.bounds.maxPacks`), and when it is full the oldest entry the
+  server is not owed a word about goes. `docs/product-core.md` states that rule,
+  and this run holds fewer packs than the default eight, so it neither evicts nor
+  refuses one.
 - `O43` a configuration gate the last client left is answered as the puppet
   (#73). A third fake backend runs with the code of conduct enabled and is the
   target of a second followed transfer on the kept connection, so the gate
@@ -683,8 +687,13 @@ first dial and its target warms in five seconds.
   writes the names a diagnosis reads: a join with terrain, two dialogs, three
   resource packs, two transfers, and traffic in both directions. One
   `player_info` is written through the fake's own server, because the fake has no
-  sender for it and the journal never sees the front leg's own skin frame, which
-  is a write the core does not relay. The check reads the directory back through
+  sender for it. The proxy's own skin frame is a `player_info` the front leg
+  writes, and a lane that wires a journal records a front-leg write: since #1143
+  the leg writes one `f2c` record per frame it puts into a channel, and one per
+  frame it withholds. This rig passes no `journal` to its front leg, so the
+  `player_info` this check proves is the backend's. The front leg's own records
+  are proved a write path at a time in
+  `test/observability/journal-client-writes.test.js` (#1169). The check reads the directory back through
   the reader the tools use. `login`, `position`, `map_chunk`, `player_info`,
   `show_dialog`, `add_resource_pack`, and `transfer` are all present, five of them
   with a body that decodes; a client frame carries its body too; `map_chunk`
