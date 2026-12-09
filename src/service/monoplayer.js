@@ -75,6 +75,7 @@ import {
 } from '../core/client-settings.js'
 import { createFrontIdentity } from '../core/identity.js'
 import { sameUuid } from '../custody/util.js'
+import { custodyRefusalOf } from '../custody/cache.js'
 import { synthAttach } from '../core/join-synth.js'
 import { replaySummary } from '../core/replay-summary.js'
 import { noticeFrames, noticeId, systemChatFrame } from '../core/notice.js'
@@ -3029,15 +3030,21 @@ export function createMonoplayer ({
       // and the SRV record rides beside it. So a player's "that server did not answer"
       // leads the operator to a DNS record to fix, not to a connect with no cause.
       const unresolved = srvRefusalOf(error)
+      // #1120: neither is a dial the custody writer lock refused. That is the lane's own
+      // account, not the server the player picked, so it has its own word and its own
+      // sentence — the outage's player was told a working server did not answer.
+      const custody = custodyRefusalOf(error)
+      const reason = unresolved !== null ? 'srv_unresolved' : (custody === null ? 'connect_failed' : 'custody_busy')
       log('claimDialFailed', {
         body,
         host: dial.host,
         port: dial.port,
-        reason: unresolved === null ? 'connect_failed' : 'srv_unresolved',
+        reason,
         ...(unresolved === null ? {} : { srvReason: unresolved.reason, srvRecord: unresolved.record }),
+        ...(custody === null ? {} : { custody }),
         error: String(error?.message ?? error).slice(0, 200)
       })
-      return { connected: false, reason: unresolved === null ? 'connect_failed' : 'srv_unresolved', body }
+      return { connected: false, reason, body }
     }
     return finishClaimLanding({ body, server, dial, bodyWarm: await awaitBodyWarm({ body }) })
   }

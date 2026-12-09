@@ -284,6 +284,25 @@ test('withAccountsLock holds and releases the structure lock', async () => {
   assert.equal(fs.existsSync(path.join(secretsDir, '.accounts.lock')), false)
 })
 
+
+test('withAccountsLock takes a structure lock whose writer is provably gone (#1120)', async () => {
+  const secretsDir = path.join(root('structure-stale'), '.secrets')
+  fs.mkdirSync(secretsDir, { recursive: true, mode: 0o700 })
+  // The shape the outage left: a pid this process has now, acquired before this process
+  // started. A container restart hands pid 1 to the new process, so a liveness check
+  // answers for the newcomer and the lock would refuse every rename for the pod's life.
+  // Relative, not a date: the rule compares against this process's own start, and a fixed
+  // instant would make the case depend on the clock of the machine that runs it.
+  fs.writeFileSync(path.join(secretsDir, '.accounts.lock'), JSON.stringify({
+    pid: process.pid,
+    id: 'stale-structure-lock',
+    acquiredAt: new Date(Date.now() - 60 * 60 * 1000).toISOString()
+  }), { mode: 0o600 })
+
+  assert.equal(await withAccountsLock({ secretsDir }, async () => 'ran'), 'ran')
+  assert.equal(fs.existsSync(path.join(secretsDir, '.accounts.lock')), false, 'the lock is released after the work')
+})
+
 test('DEFAULT_ACCOUNTS_DIR is the documented location', () => {
   assert.equal(DEFAULT_ACCOUNTS_DIR, '.secrets/accounts')
 })

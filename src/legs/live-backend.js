@@ -51,7 +51,7 @@ import { bumpBounded } from '../core/bounded-counter.js'
 import { buildCustomClickAction, chooseDialogAction, decideDialogAutoAnswer } from '../core/dialog-codec.js'
 import { stampIdentity } from '../core/channels.js'
 import { pickSlug } from '../core/picker.js'
-import { createTokenCustody } from '../custody/cache.js'
+import { createTokenCustody, CUSTODY_LOCK_HELD } from '../custody/cache.js'
 import { isLoopbackHost } from './offline-identity.js'
 import { resolveDialAddress, SRV_REFUSAL, srvRefusalFor, SRV_UNRESOLVED } from './srv.js'
 import { createCallInHandlers, sealCallIns } from './call-in-handler.js'
@@ -929,8 +929,25 @@ export function createLiveBackendLeg (options = {}) {
     }
     const acquired = custody.writerLock.acquire()
     if (!acquired.ok) {
+      // #1120: the word rides on the error, because the front leg decides the sentence a
+      // player reads from it (`custodyRefusalOf`). The message keeps the operator's
+      // custody wording and now names why the file was not taken over.
       const holder = acquired.holder?.pid
-      throw new Error(`puppet token custody writer lock held (refusing to touch tokens; holder pid ${holder ?? '?'})`)
+      const error = new Error(`puppet token custody writer lock held (refusing to touch tokens; holder pid ${holder ?? '?'}` +
+        (acquired.verdict ? `; ${acquired.verdict}` : '') + ')')
+      error.code = CUSTODY_LOCK_HELD
+      error.custody = { reason: acquired.reason ?? 'writer_lock_held', holder: acquired.holder ?? null }
+      throw error
+    }
+    if (acquired.tookOver) {
+      // #1120: a lock this process took from a writer that is provably gone is the record
+      // that the lane came back from a restart without an operator.
+      log('custodyWriterLockTakenOver', {
+        dir,
+        reason: acquired.tookOver.reason,
+        holderPid: acquired.tookOver.holder?.pid ?? null,
+        holderAcquiredAt: acquired.tookOver.holder?.acquiredAt ?? null
+      })
     }
     lockHeld = true
     const connection = {

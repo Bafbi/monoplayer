@@ -65,9 +65,10 @@ spec:
           volumeMounts:
             - name: custody
               mountPath: /data
-        # A crashed pod can leave writer.lock behind with a pid that now exists,
-        # so the lock would look held forever. One replica plus Recreate makes
-        # this pod the only writer of the dev account.
+        # The proxy decides staleness itself now (src/custody/cache.js, #1120); this is
+        # the second opinion, for a lock it cannot prove stale. Its `rm -f` asks nothing
+        # and takes any lock, which one replica plus Recreate keeps safe: this pod is the
+        # only writer of the dev account.
         - name: clear-stale-lock
           image: ghcr.io/bafbi/monoplayer:main
           imagePullPolicy: IfNotPresent

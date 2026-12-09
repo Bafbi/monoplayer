@@ -2224,7 +2224,7 @@ function createFrontLeg ({
   // address its row cannot give, a dial refused or never warmed, and a warm body
   // with nothing cached. One place answers all three, so the count, the log line
   // and the sentence cannot drift apart. The client reads the list again, titled with
-  // which of the four facts refused it (#1015), and its claim stands (#267) unless the
+  // which fact refused it (#1015, #1120), and its claim stands (#267) unless the
   // lane had no free body for it. A claim that dialled nothing holds nothing, so either
   // way the client may click Claim again.
   function restoreClaimedPicker (client, claim, reason, detail = null, on = null) {

@@ -1,5 +1,5 @@
-// #1015: every reason a refused claim landing can carry belongs to one of four facts,
-// and the sentence a player reads is that fact. The failure this guards is the incident's:
+// #1015: every reason a refused claim landing can carry belongs to a fact, and the
+// sentence a player reads is that fact. The failure this guards is the incident's:
 // a lane limit told as "did not answer" about a server that had answered in 200 ms, which
 // sends a player with a working server to debug the wrong machine.
 //
@@ -34,10 +34,16 @@ function reasonWords (body) {
   return [...body.matchAll(/reason: ([^\n]+)/g)].flatMap(match => wordsIn(match[1]))
 }
 
-// The reasons the dial answers with: that one function's `reason:` fields, because it is
-// the function the front reads its answer from.
+// The reasons the dial answers with: that one function's `reason:` fields and the one
+// word it binds to `reason`, because it is the function the front reads its answer from.
+// #1120 added a third fault to the dial's answer, and it is chosen once and logged, so the
+// binding is where the word is written.
 function dialReasons () {
-  return reasonWords(signatureSpan(SERVICE, '\n  async function connectClaimedBody (', 'connectClaimedBody').body)
+  const body = signatureSpan(SERVICE, '\n  async function connectClaimedBody (', 'connectClaimedBody').body
+  return [
+    ...reasonWords(body),
+    ...[...body.matchAll(/const reason = ([^\n]+)/g)].flatMap(match => wordsIn(match[1])),
+  ]
 }
 
 // The reasons the front hands the sentence: the third argument of every
@@ -55,8 +61,11 @@ test('#1015 every reason a refused landing carries has a sentence family', () =>
 
   // The scan read the two modules, and the reasons this ticket is about are in what it
   // read: a guard that passes on an empty list is the defect these walks exist to catch.
+  // `srv_unresolved` is written only on the `const reason` binding, so it is the row that
+  // proves the second extraction shape still reads its subject.
   const read = ['connect_failed', 'no_target', 'session_busy', 'target_refused',
-    'no_address', 'no_cached_configuration', 'body_unreachable', 'landing_threw']
+    'no_address', 'no_cached_configuration', 'body_unreachable', 'landing_threw',
+    'srv_unresolved', 'custody_busy']
   const missing = read.filter(reason => !written.has(reason))
   assert.deepEqual(missing, [], 'the scan no longer reads these reasons, so it proves nothing about them: ' + missing.join(', '))
 

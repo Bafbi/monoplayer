@@ -60,9 +60,13 @@ spec:
           volumeMounts:
             - name: custody
               mountPath: /data
-        # A crashed pod can leave writer.lock with pid 1. In a new container
-        # pid 1 always exists, so the pid lock would look held forever. One
-        # replica plus Recreate makes this pod the only writer, so clear it.
+        # Second opinion, and no longer the only one. The proxy proves staleness itself
+        # now, from its writer's start tick (src/custody/cache.js, #1120) — which covers
+        # the case this never could, a container restarted in place, where init containers
+        # do not run. This one deletes the lock outright, so it also takes what the rule
+        # refuses to prove stale: a lock from another boot, or a /proc nobody can read.
+        # It is deliberately more permissive than the rule, and one replica plus Recreate
+        # keeps that safe: this pod is the only writer.
         - name: clear-stale-lock
           image: ghcr.io/bafbi/monoplayer:main
           imagePullPolicy: IfNotPresent

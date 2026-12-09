@@ -19,7 +19,9 @@ import {
   WRITER_LOCK_FILE,
   CACHE_FILE_MODE,
   CACHE_DIR_MODE,
+  assessHolder,
   createWriterLock,
+  processIdentity,
   readProfile,
   writeProfile,
 } from './cache.js'
@@ -43,16 +45,6 @@ function resolveDirs ({ secretsDir, accountsDir, retiredDir }) {
 
 function isDirectory (dir) {
   try { return fs.lstatSync(dir).isDirectory() } catch { return false }
-}
-
-function isProcessAlive (pid) {
-  if (typeof pid !== 'number' || pid <= 0) return false
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return error.code === 'EPERM'
-  }
 }
 
 function readLegacyMeta (dir) {
@@ -91,12 +83,15 @@ function legacyCacheFiles (dir) {
 function readLegacyWriterLock (dir) {
   const file = path.join(dir, WRITER_LOCK_FILE)
   if (!fs.existsSync(file)) return { present: false, pid: null, alive: false, file }
-  let pid = null
+  let holder = null
   try {
     const raw = JSON.parse(fs.readFileSync(file, 'utf8'))
-    if (raw && typeof raw.pid === 'number') pid = raw.pid
+    if (raw && typeof raw.pid === 'number') holder = raw
   } catch { /* damaged lock: present but not alive */ }
-  return { present: true, pid, alive: isProcessAlive(pid), file }
+  // The one staleness rule (src/custody/cache.js), so a legacy directory cannot answer
+  // the pid-1 question differently from an account directory (#1120).
+  const alive = holder !== null && assessHolder(holder, { self: processIdentity() }).stale !== true
+  return { present: true, pid: holder?.pid ?? null, alive, file }
 }
 
 function nearestExistingDev (start) {
