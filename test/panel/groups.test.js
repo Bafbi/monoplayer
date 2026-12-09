@@ -41,6 +41,7 @@ import { fileURLToPath } from 'node:url'
 
 import { activity } from '../../src/panel/activity.js'
 import { renderLive } from '../../src/panel/views/live.js'
+import { documentedFields } from '../support/doc-fields.js'
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const DOC = fs.readFileSync(path.join(ROOT, 'docs', 'telemetry.md'), 'utf8')
@@ -81,32 +82,10 @@ function facts (heartbeat = {}) {
 // `marker` is the group's prefix in the Field column: `bodies[].` for a list of rows,
 // `front.` for a flat group whose row names the field as `front.<field>`. A name the
 // doc writes with a `.*` tail is a map's keys, which the doc states as one row.
-function documented (marker) {
-  const found = []
-  // A table row may name its first field in full and the rest as `.field`, which is how
-  // the metrics rows are written, and a reader that took only the fully prefixed name
-  // would hold one field of each row to the page and let the others drop (#833). The group is the first name's own prefix, so a sibling is read under
-  // the row it belongs to and the next table's rows start a group of their own.
-  let group = null
-  for (const line of DOC.split('\n')) {
-    const cells = line.split('|')
-    if (cells.length < 3) continue
-    // The Field column only, which is the second cell: the Meaning column names
-    // files and metrics in backticks too, and none of those is a field.
-    const names = [...(cells[1] ?? '').matchAll(/`([^`]+)`/g)].map(match => match[1])
-    if (names.length === 0) group = null
-    for (const name of names) {
-      if (name.startsWith('.')) {
-        if (group !== null && group.startsWith(marker)) found.push((group + name.slice(1)).slice(marker.length))
-        continue
-      }
-      const dot = name.indexOf('.')
-      group = dot > 0 ? name.slice(0, dot + 1) : null
-      if (name.startsWith(marker)) found.push(name.slice(marker.length))
-    }
-  }
-  return [...new Set(found)]
-}
+// The Field column of docs/telemetry.md, read by the one parser the guards share
+// (test/support/doc-fields.js) so this file and test/observability/telemetry-doc.test.js
+// cannot disagree about what a field name is.
+const documented = marker => documentedFields(DOC, marker)
 
 // A value of the shape the field's own name says, so a field the doc carries and the
 // projection drops shows up as a missing key and not as a missing value.
@@ -398,6 +377,36 @@ test('#419 an age reads in the unit a reader compares to the heartbeat interval'
   assert.match(rowFor('holder-2'), /<dt>open for<\/dt><dd>3 min<\/dd>/, 'two and a half minutes is a minute count')
   assert.match(rowFor('holder-3'), /<dt>open for<\/dt><dd>2 hours<\/dd>/, 'an age of hours is a count of hours, not milliseconds')
   assert.match(rowFor('holder-4'), /<dt>open for<\/dt><dd>2 days<\/dd>/, 'and an age of days is a count of days')
+})
+
+// #1127: the square of chunks a channel's client was told to keep. The record states each
+// part or its absence, and the panel is where an operator looks at a client stuck on
+// "Loading terrain": a square that is half told is the half it is, and a channel that was
+// told none says so, because that channel withholds no chunk at all (#1040's third
+// argument). A lane older than the field carries no part of it, which is not the same thing
+// as a client that was told none.
+test('#1127 the page draws the square a channel was told, and says when it was told none', () => {
+  const channel = (id, square) => ({
+    channel: id, body: 'sky', role: 'driver', ageMs: 1000, frames: 0, play: 0,
+    configuration: 0, bytes: 0, replays: 0, spectators: 1, ...square
+  })
+  const page = renderLive(facts({
+    channels: [
+      channel('holder-1', { viewX: 3, viewZ: -7, viewRadius: 4 }),
+      channel('holder-2', { viewX: null, viewZ: null, viewRadius: 4 }),
+      channel('holder-3', { viewX: null, viewZ: null, viewRadius: null }),
+      channel('holder-4', {})
+    ]
+  }))
+  const rowFor = id => page.slice(page.indexOf('<h4>Channel ' + id + '</h4>'), page.indexOf('</dl>', page.indexOf('<h4>Channel ' + id + '</h4>')))
+  assert.match(rowFor('holder-1'), /<dt>view square<\/dt><dd>centre 3, -7, radius 4<\/dd>/,
+    'the square the client was told, as the record holds it')
+  assert.match(rowFor('holder-2'), /<dt>view square<\/dt><dd>centre not declared, radius 4<\/dd>/,
+    'a square that is half told reads as the half it is, and not as a square with a guessed centre')
+  assert.match(rowFor('holder-3'), /<dt>view square<\/dt><dd>none declared/,
+    'a channel whose declaration was refused withholds nothing, and the page says so in words')
+  assert.match(rowFor('holder-4'), /<dt>view square<\/dt><dd>the record carries no square<\/dd>/,
+    'a lane older than the field is a record the page cannot explain, and it does not claim a square was refused')
 })
 
 test('#419 a duration that rounds over its unit crosses into the next one', () => {

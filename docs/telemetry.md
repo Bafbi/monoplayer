@@ -295,6 +295,7 @@ so the top-level `warm` and `attached` describe the served body only.
 | `channels[].channel` | label | The channel's id, which is the holder id the front leg gave that connection. |
 | `channels[].body` | label | The body this channel was delivered. **Absent** for a connection the lane admitted without a claim, which is the lane's own body, and a claim on that body is recorded against its slug, so the two rows never join on this field. |
 | `channels[].role` | label | `driver` or `spectator`. One body carries one driver (src/core/channels.js). |
+| `channels[].viewX`, `channels[].viewZ`, `channels[].viewRadius` | gauge | The square of chunks this channel's client was last told to keep: the centre's chunk coordinates and the radius, which is the view distance the client was told. One part arrives in each frame that states it, so each is `null` until that frame reached the socket: a client the lane told a radius and refused a centre reads `viewRadius: 4` with both coordinates `null`. **The nulls are a state and not a missing field.** A channel whose declaration the socket refused withholds no chunk, because a square missing a part cannot place a frame, and that silence is the third argument of #1040: these fields are what say whether a chunk the leg withheld fell outside a square the client held. The count itself is the leg's, `metrics.clientViewWithheld`, and it is one number for the whole lane, so the two are read together at one heartbeat rather than joined: a per-channel count is #1143's. The record holds it (`src/core/channels.js`, `noteView`) and the leg judges the next chunk by it (`src/legs/live-front.js`, `bodyFrameWithheld`), so the two cannot disagree about a square there is one of. |
 | `channels[].ageMs` | gauge | How long this channel has been open: now minus the moment the front opened it. A driver's channel opens at its landing, after the claim, so this is not the claim's age: `claimMs` is. Absent when the leg stamped no open. |
 | `channels[].frames` | cumulative | Frames written to this channel since it opened. |
 | `channels[].play`, `channels[].configuration` | cumulative | The same count split by the protocol state each frame was written in. Their sum is `frames`. |
@@ -312,6 +313,12 @@ A key is written where the thing it names exists, and left out where it does not
 `body`, `ageMs` and `claimMs` are the three that can be absent (#263 D2).
 `channel` and `role` are always written, because a row is always a channel with a
 role. The rest are counts, and a count of nothing is `0`.
+
+`viewX`, `viewZ` and `viewRadius` are written always, and each can be `null`. That is not D2 broken:
+the square a client keeps exists from the moment its channel opens, and what is absent
+is a part of it. A square with no centre is a fact about that client — it withholds
+nothing — and a key left out would make it the same question as a record from before
+squares were recorded.
 
 Two measurements #415 names are not carried here. Per-body reconnects with a reason
 needs `src/core/session.js`, which drops the reason before the caller that dials
