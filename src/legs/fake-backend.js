@@ -9,8 +9,10 @@
 // On playerJoin it sends a minimal but valid join sequence:
 //   login (entityId 42) -> game_state_change 13 -> position 0.5/1.62/0.5 ->
 //   chunk_batch_start -> map_chunk (0,0) -> chunk_batch_finished
+// A caller that states a square (`viewCentre`) also writes `update_view_position`
+// between the position and the first chunk.
 // It records serverbound position, block_dig, block_place, chat, dialog, and
-// code-of-conduct packets, and exposes sendBlockChange, sendPosition,
+// code-of-conduct packets, and exposes sendBlockChange, sendChunk, sendPosition,
 // sendWindowItems, sendSetSlot, sendEquipmentBundle, sendShowDialog, and a
 // `codeOfConduct` option for scenario mutations. With `codeOfConduct` on, the
 // gate goes out in the configuration phase and `finish_configuration` waits for
@@ -71,6 +73,24 @@ export function itemStack (itemId, itemCount = 1) {
 // default, so the spike and the other rungs keep the configuration sequence the
 // library writes.
 //
+// A real backend states the square of chunks a client keeps with an
+// `update_view_position` in its join sequence, and a client judges every later
+// chunk frame by the last square it was told: a chunk outside it is answered with
+// "Ignoring chunk since it's not in the view range" and stored nowhere (#1014,
+// #1040). The radius of that square is the play login's own view distance, which
+// this fake always states, so a centre is the whole of the declaration and a rung
+// that wants a narrower square than the login's cap narrows it with a frame of
+// its own.
+//
+// A replayed attach restates the centre to the chunk its own pose stands in
+// (`declareViewSquare` in src/core/join-synth.js, #1040), because a session
+// outlives the backend that stated a centre. So state the chunk the pose below is
+// in, and a rung that replays reads the same square the fake declared.
+//
+// Off by default, so the frozen spike keeps the join sequence it froze: the
+// declaration is one more frame in the join prefix, and every assertion that
+// reads the prefix moves with it.
+//
 // `chunks` has three modes. 'full' (the default, and what `true` means) sends
 // one flat chunk in a batch. 'empty' sends the batch's start and finish with no
 // chunk between them: a world with no terrain that still warms a cache, which is
@@ -83,6 +103,13 @@ export async function createFakeBackend ({
   port = 0,
   logStream = process.stdout,
   viewDistance = null,
+  // #1126: the square of chunks this body stands in, as its chunk centre, which
+  // must be the chunk the join pose is in. A rung that states one makes the leg's
+  // view_range rule observable, because a client judges every chunk frame by the
+  // last square it was told (#1014, #1040). A rung that states none states a body
+  // whose square no client can place, and the leg then decides nothing about its
+  // chunks. The radius is `viewDistance`, below.
+  viewCentre = null,
   codeOfConduct = false,
   // 'full' (the default, and what `true` means) sends one flat chunk in a batch.
   // 'empty' sends the batch's start and finish with no chunk in it: a world with
@@ -100,6 +127,13 @@ export async function createFakeBackend ({
 } = {}) {
   if (typeof version !== 'string' || version.length === 0) {
     throw new TypeError('version must be a protocol version string')
+  }
+  // #1126: a centre is two chunk coordinates, and a frame written from anything else
+  // is a frame no client can place. Refused here rather than served, which is the rule
+  // `chunks` and `version` follow.
+  if (viewCentre !== null &&
+    (!Number.isInteger(viewCentre?.chunkX) || !Number.isInteger(viewCentre?.chunkZ))) {
+    throw new TypeError('viewCentre must be null or { chunkX, chunkZ } as integers')
   }
   const mcData = minecraftData(version)
   // prismarine-chunk has no 26.2 implementation, so a 26.2 fake cannot build a
@@ -236,6 +270,12 @@ export async function createFakeBackend ({
     client.write('login', { ...mcData.loginPacket, entityId: 42, viewDistance: join.viewDistance })
     client.write('game_state_change', { reason: 'level_chunks_load_start', gameMode: 0 })
     client.write('position', { teleportId: ++teleportSeq, ...join.position, dx: 0, dy: 0, dz: 0, flags: 0 })
+    // #1126: the square, in front of the terrain a client judges by it. A caller
+    // that states no centre writes no frame, and the chunk below is then a chunk
+    // no client can place.
+    if (viewCentre !== null) {
+      client.write('update_view_position', { chunkX: viewCentre.chunkX, chunkZ: viewCentre.chunkZ })
+    }
     const chunkMode = chunkModeOf(chunks)
     if (chunkMode === 'full') {
       const chunk = makeFlatChunk()
@@ -336,6 +376,27 @@ export async function createFakeBackend ({
       client.write('block_change', { location: pos, type })
     }
     log('sendBlockChange', { pos, type })
+  }
+
+  // Send one empty chunk to every connected client. No terrain and no light, which
+  // is all a frame the leg judges by its coordinates needs (#1126).
+  function sendChunk ({ x, z }) {
+    for (const client of Object.values(server.clients)) {
+      client.write('map_chunk', {
+        x,
+        z,
+        heightmaps: [],
+        chunkData: Buffer.alloc(0),
+        blockEntities: [],
+        skyLightMask: [],
+        blockLightMask: [],
+        emptySkyLightMask: [],
+        emptyBlockLightMask: [],
+        skyLight: [],
+        blockLight: []
+      })
+    }
+    log('sendChunk', { x, z })
   }
 
   // Send a new synchronize-player-position to every connected client.
@@ -568,6 +629,7 @@ export async function createFakeBackend ({
     received,
     join,
     sendBlockChange,
+    sendChunk,
     sendPosition,
     sendSpawnEntity,
     sendRelEntityMove,

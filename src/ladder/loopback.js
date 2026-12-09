@@ -47,6 +47,7 @@ import { baselineRegistryIds, readConfigurationBaseline } from '../legs/configur
 import { chooseDialogAction } from '../core/dialog-codec.js'
 import { addressName, pickIdFor, pickSlug, pickTarget, verbIdFor } from '../core/picker.js'
 import { clientboundPolicy } from '../core/clientbound-policy.js'
+import { viewSquareHolds } from '../core/client-settings.js'
 import { createPickerServerReader } from '../service/start-live.js'
 import { FIRST_VIRTUAL_ENTITY_ID, MOVE_INTERVAL_MS } from '../core/virtual-players.js'
 import { POSE_FRAME_NAMES } from '../core/relay.js'
@@ -54,6 +55,12 @@ import minecraftData from 'minecraft-data'
 import mc from 'minecraft-protocol'
 
 const VERSION = '26.1'
+
+// #1126: the square the rung's main fake declares, as the chunk its join pose stands in.
+// One constant because the rig states it and O79 reads it, and a rig whose declaration
+// moved while the check kept the old value would judge the wrong square.
+const MAIN_VIEW_CENTRE = Object.freeze({ chunkX: 0, chunkZ: 0 })
+
 // #635: the wait O69 takes before it moves the body. A virtual player's move is coalesced
 // into one frame per MOVE_INTERVAL_MS on the core's own clock, which a rig binds to the wall
 // clock, so the assertion waits one window plus a margin rather than racing a bound it cannot
@@ -88,7 +95,12 @@ const O76_BYSTANDER_SKIN = { name: 'textures', value: 'YnlzdGFuZGVyLXNraW4tYnk='
 // the list and not the source (#593).
 export const LOOPBACK_ASSERTION_IDS = Object.freeze([
   'R0', 'O1', 'O2', 'O3', 'O4', 'O5', 'O6', 'O7', 'O8', 'O9',
-  'O36', 'O46', 'O27', 'O28', 'O10', 'O11', 'O29', 'O45', 'O12', 'O11b',
+  'O36', 'O46', 'O27', 'O28',
+  // #1126: O79 writes its two chunks on the first attach's client, and O27 and O28
+  // wait on the frames that client decoded, so it runs after them and before the
+  // churn that moves the pose. It is the last check on that client's join.
+  'O79',
+  'O10', 'O11', 'O29', 'O45', 'O12', 'O11b',
   'O13', 'O14', 'O67', 'O37', 'O30', 'O31', 'O47', 'O32', 'O15', 'O16',
   'O17', 'O18', 'O19', 'O20', 'O21', 'O22', 'O23', 'O24', 'O24b', 'O25',
   'O26', 'O38', 'O41', 'O41b', 'O39', 'O40', 'O33', 'O34', 'O42', 'O35',
@@ -119,7 +131,7 @@ export const LOOPBACK_ASSERTION_IDS = Object.freeze([
 // test/ladder/loopback-contract.test.js keeps the record of every id ever declared and
 // reads both rules against it; docs/testing-ladder.md says which edit each failure asks
 // for.
-export const LOOPBACK_ASSERTION_HIGH_WATER = 78
+export const LOOPBACK_ASSERTION_HIGH_WATER = 79
 
 // #623: the list is the run order, and this is the rule that holds the run to it. The
 // run asks once, with the ids it recorded in the order it recorded them, so the
@@ -481,7 +493,12 @@ export async function runLoopback (argv = process.argv.slice(2)) {
       // code of conduct on, so the puppet's first configuration phase carries a
       // gate that the protocol library answers itself, with nothing attached yet:
       // the no-client fallback (O32).
-      fake: { viewDistance: 6, codeOfConduct: true },
+      // #1126: and the square this body stands in. Without a centre no channel
+      // on any rung has a square, so `chunkOutsideSquare` answers false for every
+      // frame and a leg that withheld nothing, or withheld the wrong chunk, passed
+      // every assertion. The centre is the chunk the join pose is in, so the
+      // declared square is the one the terrain below is actually in.
+      fake: { viewDistance: 6, codeOfConduct: true, viewCentre: MAIN_VIEW_CENTRE },
       config: ({ base }) => loadConfig({
         version: VERSION,
         attachWhitelist: offlineWhitelist,
@@ -671,7 +688,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     evidence.attaches = core.metrics.attaches
     evidence.denials = front.metrics.denied
     evidence.bot = {
-      playPrefix: playNames.slice(0, 6),
+      playPrefix: playNames.slice(0, 7),
       leftovers: b1.leftovers.length,
       errors: b1.errors.length
     }
@@ -703,16 +720,23 @@ export async function runLoopback (argv = process.argv.slice(2)) {
       { lastConfigMode: front.lastConfigMode }
     )
 
-    const expectedPrefix = ['login', 'game_state_change', 'position', 'chunk_batch_start', 'map_chunk', 'chunk_batch_finished']
+    // #1126: the join sequence is the login, the loading-screen release, the square the
+    // body stands in, the position, and the batch that carries the terrain. The fake
+    // states the square for this reason: without it no channel holds one, and the rule
+    // that withholds a chunk outside it (O79) decides nothing on any rung.
+    const expectedPrefix = ['login', 'game_state_change', 'update_view_position', 'position', 'chunk_batch_start', 'map_chunk', 'chunk_batch_finished']
     const prefixOk = expectedPrefix.every((name, i) => playNames[i] === name)
     const gameStateIndexes = playNames.map((name, i) => name === 'game_state_change' ? i : -1).filter(i => i >= 0)
     const firstMapIndex = playNames.indexOf('map_chunk')
     const extraGameStatesOk = gameStateIndexes.slice(1).every(i => i > firstMapIndex)
+    // #1126: one declaration and no second one, so the square O79 judges by is the one
+    // the join stated rather than one a later frame moved.
+    const squareDeclarations = playNames.filter(name => name === 'update_view_position').length
     check(
       'O5',
-      'first six play frames are the join sequence',
-      prefixOk && extraGameStatesOk,
-      { firstSix: playNames.slice(0, 6) }
+      'first seven play frames are the join sequence, with the square in front of the terrain',
+      prefixOk && extraGameStatesOk && squareDeclarations === 1,
+      { firstSeven: playNames.slice(0, 7), squareDeclarations }
     )
     check(
       'O6',
@@ -919,6 +943,64 @@ export async function runLoopback (argv = process.argv.slice(2)) {
         sectionOrderX: ENTITY_TRACK.corrected + ENTITY_TRACK.moves,
         parity: attachEvidence.ok === true
       }
+    )
+
+    // --- O79: a chunk inside the square the fake declared arrives, and one outside
+    // it is withheld and counted (#1126) ---
+    // #1014 and #1040: a client keeps one square of chunks, the centre and the radius
+    // it was last told, and it answers every chunk frame outside that square with
+    // "Ignoring chunk since it's not in the view range" and stores nothing. The leg
+    // decides that before the frame reaches a socket (`bodyFrameWithheld` in
+    // src/legs/live-front.js), so its count is the only place the rule shows. The
+    // reasoning is docs/testing-ladder.md's to carry; this is the mechanism.
+    //
+    // Two chunks, one on each side of the square the play login's own view distance
+    // states, so the check names the chunk as well as the count: the inside one
+    // carries its own coordinates to the client, and the outside one never reaches it.
+    const INSIDE_CHUNK = { x: 1, z: -2 }
+    const OUTSIDE_CHUNK = { x: 20, z: 20 }
+    const chunksBefore = b1.mapChunks.length
+    const viewWithheldBefore = front.metrics.clientViewWithheld
+    const withheldByNameBefore = front.metrics.clientWithheldByName.map_chunk ?? 0
+    fake.sendChunk(INSIDE_CHUNK)
+    fake.sendChunk(OUTSIDE_CHUNK)
+    await settleUntil(
+      () => b1.mapChunks.length > chunksBefore && front.metrics.clientViewWithheld > viewWithheldBefore,
+      5_000
+    )
+    const squareChunks = b1.mapChunks.slice(chunksBefore).map(packet => ({ x: packet.x, z: packet.z }))
+    const withheldChunks = front.metrics.clientViewWithheld - viewWithheldBefore
+    const withheldByName = (front.metrics.clientWithheldByName.map_chunk ?? 0) - withheldByNameBefore
+    // The square the client holds is the centre the fake declared and the radius its
+    // play login stated: the fake states no `update_view_distance`, so the login is the
+    // only statement of a radius. `viewSquareHolds` is the rule the leg decides by, so
+    // the check asks the leg's own question about both chunks instead of naming a
+    // radius. A square the two chunks do not straddle fails here and not at the count.
+    const square = {
+      x: MAIN_VIEW_CENTRE.chunkX,
+      z: MAIN_VIEW_CENTRE.chunkZ,
+      radius: b1.login?.viewDistance ?? null
+    }
+    const insideHolds = viewSquareHolds(square, INSIDE_CHUNK.x, INSIDE_CHUNK.z)
+    const outsideHolds = viewSquareHolds(square, OUTSIDE_CHUNK.x, OUTSIDE_CHUNK.z)
+    evidence.square = {
+      square,
+      inside: INSIDE_CHUNK,
+      outside: OUTSIDE_CHUNK,
+      insideHolds,
+      outsideHolds,
+      delivered: squareChunks,
+      withheld: withheldChunks,
+      withheldByName
+    }
+    check(
+      'O79',
+      'one chunk inside the declared square reaches the client, and the one outside it is withheld',
+      insideHolds && !outsideHolds &&
+        squareChunks.length === 1 &&
+        squareChunks[0].x === INSIDE_CHUNK.x && squareChunks[0].z === INSIDE_CHUNK.z &&
+        withheldChunks === 1 && withheldByName === 1,
+      evidence.square
     )
 
     // Position churn lands after O6 has read the synthesized join pose: the
@@ -1471,7 +1553,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
         b3.mapChunks.length > 0 && b3.leftovers.length === 0 && b3.errors.length === 0,
       {
         attaches: core.metrics.attaches,
-        prefix: play3.slice(0, 6),
+        prefix: play3.slice(0, 7),
         entityId: b3.login?.entityId ?? null,
         chunks: b3.mapChunks.length,
         ...leftoverPayload(b3),
