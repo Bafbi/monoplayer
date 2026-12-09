@@ -12,7 +12,8 @@
 //
 // Six decisions:
 //   state       cache it and relay/replay it (ordinary game state)
-//   cache_only  keep it for an attach replay, never relay it live (`login`)
+//   cache_only  keep it for an attach replay, never relay it live (`login`,
+//               `chunk_batch_start`)
 //   live_only   relay it while attached, never cache or replay it (chat,
 //               per-request responses such as ping/nbt query answers)
 //   control     relay it to the human that answers it, never cache or replay
@@ -179,7 +180,32 @@ export const PLAY_PER_LEG = new Set([
 ])
 
 // Cached and replayed to a later attach, never relayed live.
-export const PLAY_CACHE_ONLY = new Set(['login'])
+//
+// `login` is one: a move that completes on that frame builds its replay from the cache, so
+// the replay must carry it, and a client already in play reads a second login as a new
+// session.
+//
+// #1135: `chunk_batch_start` is the other, for the rule #1096 wrote for the replay. A batch
+// start is relayed only beside the `chunk_batch_finished` that closes it: the start is the
+// client's "Loading terrain" screen, and only the finish leaves it.
+//
+// A replay holds the whole snapshot, so it can keep that rule, and
+// `withholdUnclosedBatchStarts` (src/core/join-synth.js) is where it does. The live relay
+// cannot. It writes each frame as it arrives, so a start is written before any finish could
+// exist. The deployed backend never sends that finish at all (the note on the cache's
+// `forceWarm`). A client that never enters the screen never waits. So the live stream states
+// no start, and the terrain that follows loads as ordinary state.
+//
+// A finish that follows a withheld start is an orphan, and #1096's note already rules one
+// harmless: a client with no screen open has nothing to close.
+//
+// What the client loses is batch pacing, which this backend does not use: the lane never
+// closes a batch of its own (src/service/monoplayer.js, the warm-marker branch).
+//
+// The frame stays cached, so a batch the backend closed still replays with its start (#1096),
+// and the cache's own warm fallback is untouched: this row says what a client is told, not
+// when the cache stops waiting for a batch.
+export const PLAY_CACHE_ONLY = new Set(['login', 'chunk_batch_start'])
 
 // Everything else is ordinary state: cached and relayed. Kept explicit so the
 // coverage test can prove the table is complete.
@@ -187,7 +213,7 @@ export const PLAY_ORDINARY = new Set([
   'abilities', 'acknowledge_player_digging', 'action_bar',
   'advancements', 'animation', 'attach_entity', 'block_action',
   'block_break_animation', 'block_change', 'camera',
-  'chat_suggestions', 'chunk_batch_finished', 'chunk_batch_start',
+  'chat_suggestions', 'chunk_batch_finished',
   'chunk_biomes', 'clear_titles', 'close_window', 'collect',
   'craft_progress_bar', 'craft_recipe_response', 'custom_payload',
   'custom_report_details', 'damage_event', 'death_combat_event',

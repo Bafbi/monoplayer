@@ -232,7 +232,7 @@ clientbound frame in play and configuration.
 | Decision | Cache | Relay live | Replay | Use |
 |---|---|---|---|---|
 | `state` | yes | yes | yes | ordinary game state |
-| `cache_only` | yes | no | yes | `login` |
+| `cache_only` | yes | no | yes | `login`, `chunk_batch_start` (#1135) |
 | `live_only` | no | yes | no | chat, `ping_response`, `nbt_query_response` |
 | `per_leg` | no | no | no | keep-alive, position, ping, bundle delimiter |
 | `block` | no | no | no | connection control |
