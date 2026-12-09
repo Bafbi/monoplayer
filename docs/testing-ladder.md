@@ -1177,6 +1177,23 @@ first dial and its target warms in five seconds.
   this rig's signatures are the fixtures' own, so the signature half is
   [skin-verdict.md](../testdata/skin-verdict.md)'s and a real client's.
 
+- `O80` a spectator's landing is offered the pack the body holds, on the channel it opened,
+  and `resourcePacksResent` does not move for it (#1189). That pair is #1164's, and
+  `docs/telemetry.md`'s pack row says what each of the two counts. What this row adds is the
+  landing that raises the offer one, over a real socket;
+  `test/service/pack-counters.test.js` holds them apart where the write is faked.
+
+  `O76` leaves the body driven and unwatched, which is the state the landing wants. A driver
+  holds the body, so the pack the fake sends is relayed to it, and no spectator is there to be
+  offered the pack first. The holder keeps it as it arrives, before the relay decides where the
+  frame goes. A fresh client then lands through `frontLeg.spectate`, and the row reads four
+  witnesses. The offer counter moves by one. The landing's own `spectateView` record reports
+  `packsOffered: 1` on the channel it opened. One `resourcePackOffered` line names that channel
+  and the pack's uuid. And the frame reaches the client. `resourcePacksResent` stays where it
+  was, so the offer half is a partition and not a count that only goes up.
+
+  `O66` and `O77` read the lane's empty list after this row, and `O78` builds a lane of its
+  own, so none of them lands on this body.
 - `O66` a lane with no list refuses a join in a sentence about the lane, and its offer
   says why the list is empty (#315). O61 proved the offer falls back to the seed when
   the live file cannot be parsed. This is the case with nothing behind it: both files
