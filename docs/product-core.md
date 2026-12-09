@@ -52,7 +52,7 @@ invocation is refused: with no `MONOPLAYER_BACKEND_HOST` and no `--config`,
 | `src/core/preauth-window.js` | The count of sockets inside the pre-auth window, and the total cap on it (#201) | pure |
 | `src/core/identity.js` | Front-leg identity gate: the Login Start whitelist review, denying **before Login Success** by construction. The attach check's session step is the front leg's, so this module keeps no second pass (#721) | pure |
 | `src/core/relay.js` | Serverbound drop rules (per-leg mechanics + the chat frames whose text is spoken as the puppet), pose capture (backend teleport authoritative over client movement) | pure |
-| `src/core/clientbound-policy.js` | One decision table for every clientbound frame: state, cache-only, live-only, per-leg, or blocked. Drives the router, cache, join-synth, and the front's replay filter | pure |
+| `src/core/clientbound-policy.js` | One decision table for every clientbound frame: whether it caches, relays live, replays, or never crosses. Drives the router, cache, join-synth, and the front's replay filter | pure |
 | `src/core/session.js` | `boot → warm → attached ⇄ detached`, `transferring` for a client that follows a move, `reconnecting` with **exactly one** scheduled reconnect, `down` for a body nobody claims or one a player ended, `failed` fallback; `backendLogins` counts only real backend logins | pure, injected clock |
 | `src/core/transfer.js` | The pre-transfer snapshot and the move's commit/rollback, on top of the session's `transferring` state and the cache's `restore` | pure |
 | `src/observability/redact.js` | Log redaction with fixed sentinel `[REDACTED]`; every core log line passes through it | pure |
@@ -244,26 +244,25 @@ client would follow it as Bafbi, outside the puppet and its custody. The
 replayed onto the next attach.
 
 `src/core/clientbound-policy.js` is the one decision table for every
-clientbound frame in play and configuration.
+clientbound frame in play and configuration. The rows below say what a decision
+means and name the sets that hold it. Which frames a set holds is that module's
+answer, and no cell here repeats it.
 
 | Decision | Cache | Relay live | Replay | Use |
 |---|---|---|---|---|
-| `state` | yes | yes | yes | ordinary game state |
-| `cache_only` | yes | no | yes | `login`, `chunk_batch_start` (#1135) |
-| `live_only` | no | yes | no | chat, `ping_response`, `nbt_query_response` |
-| `per_leg` | no | no | no | keep-alive, position, ping, bundle delimiter |
-| `block` | no | no | no | connection control |
+| `state` | yes | yes | yes | ordinary game state, `PLAY_ORDINARY` and `CONFIG_ORDINARY` |
+| `cache_only` | yes | no | yes | kept for an attach replay, never relayed live, `PLAY_CACHE_ONLY` |
+| `live_only` | no | yes | no | relayed while a client is attached, never replayed, `PLAY_LIVE_ONLY` |
+| `per_leg` | no | no | no | owned by each connection, `PLAY_PER_LEG` and `CONFIG_PER_LEG` |
+| `block` | no | no | no | never crosses, cached or replayed: `PLAY_BLOCK`, plus `CONFIG_BLOCK` in configuration |
+| `control` | no | yes | no | answered by the human, `CONTROL_FRAMES` with `RESOURCE_PACK_FRAMES` |
 
-Blocked frames: `transfer`, `start_configuration`, `kick_disconnect`,
-`cookie_request`, `store_cookie`, `player_chat`, `hide_message`, plus the
-configuration-state `transfer`, `disconnect`, and cookies. Unknown names and
-unknown states fail closed (`block`, `unknown: true`) and log once.
+Unknown names and unknown states fail closed (`block`, `unknown: true`) and
+log once.
 
-`control` is the sixth decision (#16): `show_dialog` and `clear_dialog` in
-both states, `code_of_conduct` in configuration, and `add_resource_pack` and
-`remove_resource_pack` in both (#98). A control frame relays to the player who
-answers it, and never caches or replays, because a pending holder keeps the one
-copy.
+`control` is the sixth decision (#16, #98): control dialogs, and the resource
+pack the client answers. A control frame relays to the player who answers it,
+and never caches or replays, because a pending holder keeps the one copy.
 
 The router, `state-cache` (`classifyPlay`/`classifyConfig`), `join-synth`
 (`LEG_OWNED`), and the front leg's configuration replay read the same policy.
