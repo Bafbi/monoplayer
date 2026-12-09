@@ -313,7 +313,31 @@ export function portRefusal (port, floor = 1) {
 // than as the NaN it became. One function, because the same typo can arrive as a document
 // key and as a variable, and the two messages are what an operator compares.
 export function addressSentence (label, reason, value) {
-  return label + ' ' + reason + ', got ' + (typeof value === 'string' ? JSON.stringify(value) : String(value))
+  return label + ' ' + reason + ', got ' + spellValue(value)
+}
+
+// The value as the operator wrote it: a string keeps its quotes, and an object or an array is
+// spelled the way the document spells it, so a bound handed `[]` does not read as the sentence
+// `got ` with nothing after it. A caller that builds a cycle by hand gets the object's own
+// spelling rather than a throw from the error path; a document parsed from JSON cannot hold one.
+function spellValue (value) {
+  if (typeof value === 'string' || (typeof value === 'object' && value !== null)) {
+    try {
+      return JSON.stringify(value)
+    } catch {
+      return String(value)
+    }
+  }
+  return String(value)
+}
+
+// The count rule, in one place: a bound, a limit, or a cap that is not a positive integer
+// bounds nothing, so the lane refuses to start rather than defaulting the value away — the rule
+// config.preAuth.maxConnections states. `reason` is the caller's, because a byte budget names its
+// unit and a count of entries does not.
+export function refuseCount (label, value, reason = 'must be a positive integer') {
+  if (Number.isInteger(value) && value >= 1) return
+  throw new TypeError(addressSentence(label, reason, value))
 }
 
 export function loadConfig (doc = {}) {
@@ -369,9 +393,7 @@ export function loadConfig (doc = {}) {
   if (typeof merged.transfer.follow !== 'boolean') {
     throw new TypeError('config.transfer.follow must be a boolean')
   }
-  if (!Number.isInteger(merged.transfer.chainLimit) || merged.transfer.chainLimit < 1) {
-    throw new TypeError('config.transfer.chainLimit must be a positive integer')
-  }
+  refuseCount('config.transfer.chainLimit', merged.transfer.chainLimit)
   if (!Number.isFinite(merged.transfer.chainResetMs) || merged.transfer.chainResetMs < 0) {
     throw new TypeError('config.transfer.chainResetMs must be a non-negative number')
   }
@@ -381,9 +403,7 @@ export function loadConfig (doc = {}) {
   if (!Number.isFinite(merged.transfer.reconfigureTimeoutMs) || merged.transfer.reconfigureTimeoutMs < 0) {
     throw new TypeError('config.transfer.reconfigureTimeoutMs must be a non-negative number')
   }
-  if (!Number.isInteger(merged.preAuth.maxConnections) || merged.preAuth.maxConnections < 1) {
-    throw new TypeError('config.preAuth.maxConnections must be a positive integer')
-  }
+  refuseCount('config.preAuth.maxConnections', merged.preAuth.maxConnections)
   // A deadline above MAX_DEADLINE_MS makes Node fire the timer at 1 ms, which
   // destroys every admitted connection at once. A document that sets one refuses
   // to start rather than taking the front down that way.
@@ -391,14 +411,20 @@ export function loadConfig (doc = {}) {
       merged.preAuth.deadlineMs > MAX_DEADLINE_MS) {
     throw new TypeError('config.preAuth.deadlineMs must be an integer between 1 and ' + MAX_DEADLINE_MS)
   }
-  // #1123: the pack holder's bound. A count smaller than one holds nothing, and a value that is
-  // not a count is a typo, so both are refused at boot rather than defaulted away, the rule
-  // config.preAuth.maxConnections states. This is the first key in `bounds` checked here: the
-  // cache's own domains read whatever they are handed, and a bound that is not a number leaves
-  // their `while (size > max)` false on every frame, so the domain grows instead of the lane
-  // refusing to start.
-  if (!Number.isInteger(merged.bounds.maxPacks) || merged.bounds.maxPacks < 1) {
-    throw new TypeError('config.bounds.maxPacks must be a positive integer')
+  // #1167: every key in `bounds` is a count of entries one holder may keep, so a value that is
+  // not a positive integer is refused at boot rather than defaulted away — the rule
+  // config.preAuth.maxConnections states. `createStateCache` copies this section into its own
+  // options and trims each domain by comparing its size against one of them, so a value that is
+  // not a number leaves every one of those comparisons false: the domain grows without limit and
+  // the lane never says so. A numeric string is the same loss with a quieter face — it coerces
+  // and bounds at a number the operator never wrote.
+  //
+  // One loop over the section this function merged, not a guard per key: the keys share one rule,
+  // and a key that joins the section is checked without a second edit. `DEFAULT_CONFIG.bounds`
+  // names them, and every key there is a count, so nothing is declared beside the loop. #1123's
+  // maxPacks check is this loop's first row, not a neighbour of it.
+  for (const [key, value] of Object.entries(merged.bounds)) {
+    refuseCount('config.bounds.' + key, value)
   }
   if (typeof merged.skin.showPuppetSkin !== 'boolean') {
     throw new TypeError('config.skin.showPuppetSkin must be a boolean')
@@ -410,9 +436,7 @@ export function loadConfig (doc = {}) {
     throw new TypeError('config.journal.dir must be a directory path or null')
   }
   for (const key of ['maxBytes', 'maxTotalBytes']) {
-    if (!Number.isInteger(merged.journal[key]) || merged.journal[key] < 1) {
-      throw new TypeError('config.journal.' + key + ' must be a positive integer of bytes')
-    }
+    refuseCount('config.journal.' + key, merged.journal[key], 'must be a positive integer of bytes')
   }
   if (!Number.isInteger(merged.journal.maxAgeMs) || merged.journal.maxAgeMs < 0) {
     throw new TypeError('config.journal.maxAgeMs must be a non-negative integer of milliseconds')
