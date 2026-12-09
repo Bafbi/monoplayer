@@ -34,7 +34,7 @@ that leaves the deployment serving.
 
 | The test needs | Run |
 |---|---|
-| the gate, offline, seconds | `mise run check` |
+| the gate, offline, about a minute, and 45 s of it is one real picker client waiting out its read timeout (#1205) | `mise run check` |
 | a real Paper and a real proxy, for one branch | `mise run dev:up`, then `mise run dev:image sha-<commit7>`, then `mise run dev:join`. The tag must come from the branch workflow's GHCR build: `mise run image:build` publishes to Zot, whose host the dev namespace cannot resolve. |
 | the online rung, with the deployment still serving | `mise run gate:up`, then `mise run online:cluster`. The rung names this worktree's lane in its lease and dials that lane's Paper (#301) |
 | a clientbound comparison, direct against proxied | `mise run parity:run` |
