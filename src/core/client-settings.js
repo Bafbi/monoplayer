@@ -125,6 +125,21 @@ export function chunkBoundFor (viewDistance) {
   return (2 * viewDistance + 3) ** 2
 }
 
+// #1132: the square a ring of that many frames was sized for, which is the radius a replay
+// states. The inverse of `chunkBoundFor` above, and it lives beside it because the two are
+// one number in two units: a frame count is what the cache holds, and a radius is what a
+// client is told.
+//
+// A bound between two squares answers the smaller one, and a bound too small for a square
+// plus its ring answers null rather than 0: a ring that cannot hold a square has no square
+// to state, and a replay that stated one would promise terrain the cache drops. The bound's
+// domain is `chunkBoundFor`'s, so the answer is always a view distance the wire can carry.
+export function viewDistanceForBound (bound) {
+  if (!isIntBetween(bound, 1, chunkBoundFor(127))) return null
+  const radius = Math.floor((Math.sqrt(bound) - 3) / 2)
+  return radius >= 0 ? radius : null
+}
+
 // #1040: the square a client keeps, as arithmetic.
 //
 // A client is told one centre and one radius, and it answers every chunk frame outside

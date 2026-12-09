@@ -160,9 +160,10 @@ body elsewhere releases the claim nobody is left in.
 3. **one** synthesized position at the current pose, injected just before the
    first chunk-bearing frame (`chunk_batch_start`/`map_chunk`), else at the
    tail — with a fresh, proxy-owned teleportId (IDs are consumed only when a
-   position is actually sent); and in that same slot the **newest**
-   `update_view_distance` the cache holds beside one `update_view_position`,
-   restated to the chunk the pose is in (#1040)
+   position is actually sent); and in that same slot one `update_view_position`
+   beside the **newest** `update_view_distance` the cache holds, the centre
+   restated to the chunk the pose is in (#1040) and, with it, the radius restated
+   to the square the cache's chunk bound was sized for (#1132)
 4. warm domains in snapshot order (chunks → blocks → entities → inventories →
    latest → generic), except that a generic frame carrying a body's state
    replays with `entities` in capture order (`ENTITY_GENERIC_FRAMES`). The
@@ -204,15 +205,31 @@ one, so a body that moved leaves trailing rows behind. One declaration replays
 now, the newest, in front of the first chunk; `state-parity.snapshotFrames`
 calls the same reader, so the expectation moves with it.
 
-Two numbers meet there, and #1040 settled which one wins. The square the replay was
-built around is the cache's ring; the square the client keeps is the centre and
-radius this replay states. The client keeps the **pose's** chunk as its centre,
-because the terrain it needs arrives from the live backend around the body's pose,
-while a cached centre can describe a world the body has left: a session outlives
-the backend that stated its square (#1015), and a claim lands a client on the
-session the lane already has. The radius stays the cache's, because the radius is
-the backend's own view distance, which is the number the ring was sized from.
-`join-synth.restateViewCentre` holds the rule and its reason.
+Two numbers meet there, and #1040 and #1132 settled which one wins for each. The
+square the replay was built around is the cache's chunk bound; the square the client
+keeps is the centre and radius this replay states. Both are statements a backend
+made, so each is reconciled with the thing that measures the chunks this replay
+carries: the pose for the centre, and for the radius the wider of the cache's bound
+and the statement.
+
+The centre is the **pose's** chunk, because the terrain the client needs arrives
+from the live backend around the body's pose, while a cached centre can describe a
+world the body has left. The radius is the **larger of two numbers**, each a
+statement this session's own backend made: the cached `update_view_distance`, and
+the square the cache's chunk bound was sized for by a play login. The larger one
+wins, so each direction has its answer. A radius smaller than the terrain would make
+a client discard rows the cache still holds and the replay still hands over, which is
+a hole no later frame fills. A radius larger than the chunks would promise terrain no
+frame of the replay fills. Neither number is the configured bound: that one is
+memory, and reading it as a square would lower every statement a server makes below
+it. `join-synth.restateViewCentre` and `join-synth.restateViewRadius` hold the two
+rules and their reasons.
+
+A session outlives the backend that stated its square (#1015), and a claim lands a
+client on the session the lane already has, so the square a client holds can be one
+a backend it left made. That is the fact both rules reconcile with. A reset clears
+the cache's bound with the chunks it measured, so after a move the square is the
+serving backend's own again, and a replay then states it.
 
 Replayed keep-alives, positions, chat frames, pings, and blocked
 connection-control frames are structurally impossible; the synth double-checks
@@ -409,13 +426,16 @@ that channel was told. A reason with no row in that table is a reason nothing
 counts, and the lookup throws rather than falling through to a counter.
 
 **The numbers the client keeps** are the centre and the radius this leg wrote to
-it: the play login's own view distance, and an `update_view_distance` after it,
-plus the centre from `update_view_position`. Its own `client_information`
-view distance is *not* one of them: the lane sends the backend's cap and never the
-client's render distance (#18), and a spectator's settings reach no server at all
-(the leg records them on the channel, counts them as `spectatorSettings`, and
-writes them nowhere). So the replay is bounded by the body's numbers, which are
-the ones the client was told.
+it: the play login's own view distance, an `update_view_distance` after it, and
+the centre from `update_view_position`. The centre is restated before the first
+chunk, and so is the radius where the cache holds a statement to restate. A lane
+whose backend stated its square only in the play login keeps that login's radius, and
+loses nothing by it: a cache is reset before a new backend's login, so the login a
+replay carries belongs to the backend serving this client, and the square it states
+is the one the live stream fills. Its own `client_information` view distance is
+*not* one of them: the lane sends the backend's cap and never the client's render
+distance (#18), and a spectator's settings reach no server at all (the leg records
+them on the channel, counts them as `spectatorSettings`, and writes them nowhere).
 
 The leg reads those two numbers from the frames it writes, not from a second
 opinion about the body, and `src/core/client-settings.js` holds the arithmetic

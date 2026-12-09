@@ -52,8 +52,12 @@ test('#1014 an update_light\'s signed VarInt coordinates are read as signed', ()
 test('#1014 the two frames that declare the square are read', () => {
   assert.deepEqual(frameHeader('update_view_position', encode('update_view_position', { chunkX: -7, chunkZ: 19 })),
     { kind: 'view_centre', x: -7, z: 19 })
-  assert.deepEqual(frameHeader('update_view_distance', encode('update_view_distance', { viewDistance: 12 })),
-    { kind: 'view_radius', radius: 12 })
+  // `bytes` is the width of the field: the reader states it so a writer that restates the radius can
+  // refuse a frame it would truncate (#1132).
+  const radius = encode('update_view_distance', { viewDistance: 12 })
+  assert.deepEqual(frameHeader('update_view_distance', radius), {
+    kind: 'view_radius', radius: 12, bytes: radius.length - 1
+  })
 })
 
 test('#1014 the play login\'s own view distance is read past its world names', () => {

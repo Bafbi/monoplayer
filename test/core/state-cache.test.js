@@ -401,7 +401,9 @@ test('snapshot exposes every domain and metrics count cached vs dropped', () => 
   const snapBefore = cache.snapshot()
   assert.deepEqual(
     Object.keys(snapBefore).sort(),
-    ['blocks', 'chunkFrames', 'chunks', 'config', 'entities', 'entityDropped', 'frameSeq', 'generic', 'inventories', 'latest', 'prefix', 'warm'].sort()
+    // `viewRadius` is the ring's own square as a radius (#1132): the one number a replay
+    // reconciles the client's square with, so it travels with the cut.
+    ['blocks', 'chunkFrames', 'chunks', 'config', 'entities', 'entityDropped', 'frameSeq', 'generic', 'inventories', 'latest', 'prefix', 'viewRadius', 'warm'].sort()
   )
   cache.push('play', 'login', buf('login'))
   cache.push('play', 'keep_alive', buf('ka'))

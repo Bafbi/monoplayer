@@ -71,9 +71,13 @@ const REPLAY_SECTIONS = Object.freeze([
 // given, which is the only pairing either of them can be right about.
 //
 // #1040: and the centre it states is the pose's chunk, because a session outlives the
-// backend that stated the square. The rule and its reason are `restateViewCentre`. The
-// radius stays the cache's: it is the backend's view distance, which the ring was sized
-// from and which the client's square is measured with.
+// backend that stated the square. The rule and its reason are `restateViewCentre`.
+//
+// #1132: and the radius it states is the ring's, by the same rule read the other way. Both
+// numbers a client keeps are statements a backend made, and both can outlive the backend
+// that made them; both are reconciled with the thing that measures the chunks this replay
+// is actually built around, which is the pose for the centre and the ring for the radius.
+// The rule and its reason are `restateViewRadius`.
 export const VIEW_CENTRE_FRAME = 'update_view_position'
 export const VIEW_RADIUS_FRAME = 'update_view_distance'
 
@@ -232,7 +236,10 @@ function spawnKey (frame) {
 // #1040: and the centre it states is the pose's, because a client judges the frames it
 // was sent by the last square it was told. The rule and its reason are
 // `restateViewCentre`.
-function declareViewSquare (frames, pose = null) {
+//
+// #1132: and the radius it states is the ring's, for the same reason from the other side.
+// The rule and its reason are `restateViewRadius`.
+function declareViewSquare (frames, pose = null, radius = null) {
   const declarations = []
   const rest = []
   for (const frame of frames) {
@@ -248,7 +255,7 @@ function declareViewSquare (frames, pose = null) {
   const newest = name => declarations.filter(frame => frame.name === name).at(-1) ?? null
   const ordered = [
     restateViewCentre(newest(VIEW_CENTRE_FRAME), pose),
-    newest(VIEW_RADIUS_FRAME)
+    restateViewRadius(newest(VIEW_RADIUS_FRAME), radius)
   ].filter(frame => frame !== null)
   return [...rest.slice(0, at), ...ordered, ...rest.slice(at)]
 }
@@ -263,10 +270,9 @@ function declareViewSquare (frames, pose = null) {
 // warmed and from the live stream after it — with "Ignoring chunk since it's not in the
 // view range" and stores none of it, and it never leaves "Loading terrain".
 //
-// So the pose wins over the cached centre, and the radius stays the cache's: the radius
-// is the backend's own view distance, which is the number the ring was sized from and
-// the number the client's square is measured with, while the centre is only ever a
-// statement about where the body stood when it was captured.
+// So the pose wins over the cached centre, because the centre is only ever a statement
+// about where the body stood when it was captured, while the pose is where the client is
+// put and where the live stream after the replay delivers terrain.
 //
 // The frame is restated rather than dropped. A client that was told a radius and no
 // centre has no square to judge a chunk by, and the leg's withhold then decides nothing
@@ -309,6 +315,73 @@ function restateViewCentre (frame, pose) {
       encodeVarInt(chunkX >>> 0),
       encodeVarInt(chunkZ >>> 0)
     ])
+  }
+}
+
+// #1132: the radius the replay states is the square the cache's chunk bound was sized for.
+//
+// The rule is `restateViewCentre`'s, read the other way. A client keeps one square, a
+// centre and a radius, and both are statements a backend made. A session outlives the
+// backend that stated its square, so both can describe a world the session has left: a
+// body moves between servers (#1015), and a lane hands a claim to a client that lands on
+// the session it already has. The newest `update_view_distance` the cache kept is an
+// ordinary cached frame, so it replays, and it was one backend's statement, frozen at
+// capture.
+//
+// The number that measures the chunks this replay carries is the larger of two: the statement
+// the cache replays, and the square the cache's chunk bound was sized for. The replay declares
+// the larger of them, and each half of that rule answers a failure in one direction.
+//
+// A statement smaller than the bound is a backend that advertised less and left — after a
+// transfer, or before a reset — and a client that kept it answers terrain the cache still holds,
+// and the replay still hands over, with "Ignoring chunk since it's not in the view range": rows it
+// needs are dropped, which is a hole no later frame fills. So the bound answers that direction.
+//
+// A statement larger than the bound is a backend that states a square its own play login never
+// named, which `update_view_distance` is free to do: it is not what sizes the bound. Its chunks
+// are inside that square, so lowering the statement to the bound would put terrain the replay is
+// holding outside the square it declares, which is the same hole from the other side. So the
+// statement answers that direction. It is never lowered.
+//
+// Both are the cache's own numbers, and neither is a ceiling: the configured bound is memory, and
+// reading it as a square would lower every statement a backend makes below it.
+//
+// Both numbers travel on the snapshot: `snapshot().viewRadius` is the cache's bound read as a
+// radius, because the bound is the cache's and the replay is built from it. A snapshot that states
+// neither (no login named a bound, and the cache holds no `update_view_distance`) leaves the login
+// exactly as the backend wrote it, and the square a client keeps is then the login's own.
+//
+// Restated and never synthesized, on the rule `restateViewCentre` follows: the replay states the
+// radius where the cache holds a frame that states one, and adds none to a lane whose backend
+// named its square only in the play login. Nothing is lost there, because the login the replay
+// carries decides it: a cache is reset before a new backend's login, so that login belongs to the
+// backend serving this client, and the square it states is the one the live stream fills. The
+// bound can be the larger of the two after such a reset — it is sticky, like the memory it
+// describes — but where the cache holds no statement to place beside it, the replay has nothing to
+// restate, and the login's own square is the answer. The bytes are the frame's own head, so the
+// packet id is the version's, and `frameHeader` is the reader that agrees with this writer on
+// where the radius sits. A frame this module cannot read is left alone.
+function restateViewRadius (frame, radius) {
+  if (frame === null || !Number.isInteger(radius) || radius < 0) return frame
+  if (!Buffer.isBuffer(frame.buffer)) return frame
+  const held = frameHeader(VIEW_RADIUS_FRAME, frame.buffer)
+  if (held === null || held.kind !== 'view_radius') return frame
+  // The statement the cache replayed wins where it is the larger one: it is the square the chunks
+  // this replay hands over were captured in, so it is never lowered.
+  if (held.radius >= radius) return frame
+  const id = decodeVarInt(frame.buffer, 0)
+  // The frame must be nothing but the id and the radius this writer rebuilds, or the rebuild would
+  // drop whatever follows the field. `frameHeader` states where the radius ends for that reason.
+  if (id === null || frame.buffer.length !== id.bytes + held.bytes) return frame
+  // A radius is a non-negative VarInt, so it is written as it is read. The copy carries the
+  // decoded field with the bytes for the reason `restateViewCentre` records: a parity
+  // expectation built from `entry.data` must describe the frame the client is sent.
+  return {
+    ...frame,
+    ...(frame.data !== null && typeof frame.data === 'object'
+      ? { data: { ...frame.data, viewDistance: radius } }
+      : {}),
+    buffer: Buffer.concat([frame.buffer.subarray(0, id.bytes), encodeVarInt(radius)])
   }
 }
 
@@ -399,7 +472,7 @@ export function replayFrames (snapshot, { includeConfig = true, pose = undefined
     frames.push(...(snapshot[section] ?? []))
   }
   return placePlayerEntries(
-    declareViewSquare(withholdUnclosedBatchStarts(frames), squarePose),
+    declareViewSquare(withholdUnclosedBatchStarts(frames), squarePose, snapshot.viewRadius ?? null),
     snapshot[PLAYER_ENTRY_SECTION] ?? []
   )
 }
