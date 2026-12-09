@@ -134,7 +134,7 @@ test('#1201 the crafted replay the issue asks for fails all three, one line each
 })
 
 test('#1201 an audit over an empty frame list is a finding, not a green', () => {
-  const audit = auditClientFrames([])
+  const audit = auditClientFrames([], { version: VERSION })
   assert.equal(audit.ok, false, 'a channel that received nothing has proved nothing')
   assert.equal(audit.empty, true)
   assert.equal(audit.frames, 0)
@@ -142,9 +142,13 @@ test('#1201 an audit over an empty frame list is a finding, not a green', () => 
   assert.match(audit.message, /not a green/)
 })
 
-test('#1201 the audit takes the frames one channel received, and says so when it is not given them', () => {
-  assert.throws(() => auditClientFrames(null), TypeError)
-  assert.throws(() => auditClientFrames({ frames: [] }), TypeError)
+test('#1201 the audit takes the frames one channel received and the version that decoded them', () => {
+  assert.throws(() => auditClientFrames(null, { version: VERSION }), TypeError)
+  assert.throws(() => auditClientFrames({ frames: [] }, { version: VERSION }), TypeError)
+  // No default: the player-typed spawn rule reads one version's entity table, and a stream
+  // audited against another's would be a rule reading the wrong number.
+  assert.throws(() => auditClientFrames([login(6)]), TypeError)
+  assert.throws(() => auditClientFrames([login(6)], {}), TypeError)
 })
 
 // One rule per warning, in the table's own order. A rule with no case here is a rule the run
@@ -167,7 +171,7 @@ test('#1201 operation-without-record: a score, a reset and a team action name th
     assert.ok(audit.findings[0].message.includes(warning), audit.findings[0].message)
   }
   // A reset that names no objective clears every score, which names no record.
-  assert.equal(auditClientFrames([login(6), frame('reset_score', { entity_name: 'fake-player', objective_name: null })]).ok, true)
+  assert.equal(auditClientFrames([login(6), frame('reset_score', { entity_name: 'fake-player', objective_name: null })], { version: VERSION }).ok, true)
 })
 
 test('#1201 operation-without-record: a creation satisfies the frames after it and not itself', () => {

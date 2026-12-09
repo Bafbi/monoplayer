@@ -1544,13 +1544,10 @@ first dial and its target warms in five seconds.
 
 - `O81` every frame the first client received passes the client's own rules, and the audit
   is not over an empty stream (#1201). The table and the walk are
-  `test/support/client-frame-audit.js`, and they are one table of rules over one pass of the
-  frames a channel decoded: a scoreboard or team operation whose record the stream never
-  created, a chunk outside the square the channel was told, a `chunk_batch_start` nothing
-  closes, a `player_info` entry with no body or a body with no entry, and an unload or entity
-  frame for something the stream never created. Each rule names the warning line it answers,
-  and those lines are an observation of a vanilla client, dated and versioned in the module
-  beside the table.
+  `test/support/client-frame-audit.js`, which is the list of rules, and the header there states
+  what each one answers rather than this page restating them. Each rule names the warning line
+  it comes from, and those lines are an observation of a vanilla client, dated and versioned in
+  the module beside the table.
 
   Every bug in the stuck-screen family was a frame a vanilla client receives and cannot use,
   and the client writes a line about each one: *Ignoring chunk since it's not in the view

@@ -678,17 +678,14 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     // replay happens at attach time, so a listener installed after would miss
     // the stream O28 compares.
     const parityFrames = []
-    bot1.client.on('packet', (data, meta) => {
-      if (meta?.state !== 'play' || !PARITY_FRAME_NAMES.has(meta.name)) return
-      parityFrames.push({ name: meta.name, data })
-    })
-    // #1201: and every play frame this channel received, decoded, for O81's audit. A second
-    // listener rather than a wider first one, because the parity expectation is a list of
-    // frames that list is named for and a wider one would make it a different list.
+    // #1201: and every play frame this channel received, for O81's audit. One listener fills
+    // both, because the parity list is this list filtered by name: a second listener could only
+    // disagree with it.
     const channelFrames = []
     bot1.client.on('packet', (data, meta) => {
       if (meta?.state !== 'play') return
       channelFrames.push({ name: meta.name, data })
+      if (PARITY_FRAME_NAMES.has(meta.name)) parityFrames.push({ name: meta.name, data })
     })
     await bot1.ready()
     const b1 = bot1.received
@@ -1067,18 +1064,22 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     // lane at all — the fake backend sends no scoreboard or team frame — so those are the
     // cases' to prove, and docs/testing-ladder.md says which.
     const clientAudit = auditClientFrames(channelFrames, { version: VERSION })
+    const clientFindings = clientAudit.findings.map(entry => entry.message)
     evidence.clientAudit = {
       frames: clientAudit.frames,
       rules: clientAudit.rules.length,
       empty: clientAudit.empty,
-      findings: clientAudit.findings.map(entry => entry.message),
+      findings: clientFindings,
       names: [...new Set(channelFrames.map(frame => frame.name))]
     }
+    // `empty` is asked as well as `ok`, even though the audit already answers false for an empty
+    // list: this is the rung's own statement of the ticket's rule, and a module that changed its
+    // mind about it would fail here rather than quietly pass.
     check(
       'O81',
       "every frame the first client received passes the client's own rules, and the audit is not over an empty stream",
-      clientAudit.ok === true && clientAudit.empty === false && clientAudit.frames > 0,
-      { frames: clientAudit.frames, findings: clientAudit.findings.map(entry => entry.message) }
+      clientAudit.ok === true && clientAudit.empty === false,
+      { frames: clientAudit.frames, findings: clientFindings }
     )
 
     // Position churn lands after O6 has read the synthesized join pose: the
