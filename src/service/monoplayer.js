@@ -2365,11 +2365,29 @@ export function createMonoplayer ({
   // (#269): a position is a library packet the leg writes, everything else is the
   // cached bytes. The attach replay and the spectator's take the same shape, so the
   // two cannot disagree about which frames are packets.
+  //
+  // #1138: `replay: true` is what tells the front leg's last-write gate that this write is
+  // a replay, because a `cache_only` frame may not cross to a client any other way. This
+  // function is the only writer of a replayed play frame, so this line covers every replay
+  // origin at once:
+  //
+  //   - the warm attach, the spectator landing, and the restore the front reports
+  //     (`completeRestoreReplay`), which the leg starts from its own call-ins.
+  //   - `replayPendingEarly`, `maybeCompleteReconfiguration` and `failTransfer`'s own
+  //     replay, which a backend frame, a backend login or the reconfiguration timer
+  //     starts, so the leg never sees them.
+  //
+  // A new origin writes through here, and a writer that bypassed it would be a second
+  // funnel write, which test/legs/raw-funnel.test.js refuses (#602).
   function writeSynthFrame (frame, { channel = null } = {}) {
     if (frame.synth === 'position') {
       return frontLeg.write(frame.name, frame.packet, { synth: true, channel }) !== false
     }
-    return frontLeg.writeRaw(frame.buffer, { state: 'play', name: frame.name }, { channel }) !== false
+    return frontLeg.writeRaw(
+      frame.buffer,
+      { state: 'play', name: frame.name, replay: true },
+      { channel }
+    ) !== false
   }
 
   // --- #635: the puppet as a player entity, on every channel but its own ---
