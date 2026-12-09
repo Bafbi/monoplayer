@@ -200,6 +200,21 @@ test('login is cache-only and per-leg frames never cross', () => {
   assert.equal(clientboundPolicy('configuration', 'ping').decision, DECISION.PER_LEG)
 })
 
+// #1135: the live half of #1096. The start is the client's loading screen, and only
+// the finish leaves it. A replay holds the whole stream, so it can keep a start beside
+// the finish it has; the live relay holds one frame at a time, so it never states one.
+test('#1135 chunk_batch_start is cached for the replay and never relayed live', () => {
+  const policy = clientboundPolicy('play', 'chunk_batch_start')
+  assert.equal(policy.decision, DECISION.CACHE_ONLY)
+  assert.equal(policy.cache, true, 'the cache keeps it, so #1096 decides the replay')
+  assert.equal(policy.replay, true)
+  assert.equal(policy.relay, false, 'a client already in play is never handed the screen')
+  assert.equal(NOT_REPLAYABLE.has('chunk_batch_start'), false,
+    '#1096 withholds an unclosed start in the replay, so the frame is not refused outright')
+  assert.equal(clientboundPolicy('play', 'chunk_batch_finished').relay, true,
+    'the finish that closes a batch still crosses live')
+})
+
 test('ordinary state frames cache and relay', () => {
   for (const name of ['map_chunk', 'block_change', 'update_health', 'window_items', 'sound_effect']) {
     const policy = clientboundPolicy('play', name)

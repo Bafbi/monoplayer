@@ -537,6 +537,62 @@ test('P1#2: every backend chunk_batch_finished is acked with chunk_batch_receive
   assert.equal(acks().length, 3, '2+ batch cycles => 2+ acks')
 })
 
+// #1135: the live half of #1096. A client already in play is handed the terrain and
+// never the start, because the relay writes each frame as it arrives and cannot hold
+// the finish that would close the screen. The cache keeps the frame, so #1096's rule
+// still decides the replay.
+test('#1135 a batch start the backend sends after an attach never reaches the client', () => {
+  const rig = makeCore()
+  warmBackend(rig)
+  attach(rig)
+
+  const before = rig.frontLeg.frames().length
+  rig.backendLeg.deliver({ state: 'play', name: 'chunk_batch_start', data: {} })
+  rig.backendLeg.deliver({ state: 'play', name: 'map_chunk', data: { x: 5, z: 5 } })
+
+  assert.deepEqual(
+    rig.frontLeg.frames().slice(before).map(f => f.name),
+    ['map_chunk'],
+    'the terrain arrives and the loading screen never opens'
+  )
+  assert.equal(
+    rig.core.cache.snapshot().generic.some(f => f.name === 'chunk_batch_start'),
+    true,
+    'the frame stays cached: the replay is where #1096 decides it'
+  )
+})
+
+// #1135 withholds the start from the live stream and leaves #1096's rule in charge of
+// the replay: a start the snapshot can close replays with its finish, and one it cannot
+// is still withheld.
+test('#1135 the live withhold leaves the replay to #1096', () => {
+  const rig = makeCore()
+  warmBackend(rig)
+
+  // A whole batch, sent while nobody is attached.
+  rig.backendLeg.deliver({ state: 'play', name: 'chunk_batch_start', data: {} })
+  rig.backendLeg.deliver({ state: 'play', name: 'map_chunk', data: { x: 6, z: 6 } })
+  rig.backendLeg.deliver({ state: 'play', name: 'chunk_batch_finished', data: { batchSize: 1 } })
+
+  const paired = attach(rig).frames.map(f => f.name)
+  assert.equal(paired.includes('chunk_batch_start'), true, 'a batch the backend closed replays with its start')
+  assert.equal(paired.indexOf('chunk_batch_start') < paired.indexOf('chunk_batch_finished'), true,
+    'and the start precedes the finish that closes it')
+
+  // A start with no finish after it, captured while nobody is attached.
+  rig.frontLeg.clientDisconnect({ reason: 'unclosed_batch' })
+  rig.backendLeg.deliver({ state: 'play', name: 'chunk_batch_start', data: {} })
+  rig.backendLeg.deliver({ state: 'play', name: 'map_chunk', data: { x: 7, z: 7 } })
+
+  const unclosed = attach(rig).frames.map(f => f.name)
+  assert.equal(unclosed.filter(name => name === 'chunk_batch_start').length,
+    paired.filter(name => name === 'chunk_batch_start').length,
+    'the closed batches keep their starts and the one nothing closes is withheld')
+  assert.equal(unclosed.filter(name => name === 'map_chunk').length,
+    paired.filter(name => name === 'map_chunk').length + 1,
+    'the terrain is replayed either way')
+})
+
 test('redaction sentinel: secret-shaped log content never survives', () => {
   const rig = makeCore()
   warmBackend(rig)
