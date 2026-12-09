@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { createTelemetry } from '../../src/observability/telemetry.js'
 import { createMonoplayer, DEFAULT_CONFIG, S2C_FRAME_RESULT } from '../../src/service/monoplayer.js'
 import { createFakeBackendLeg, createFakeFrontLeg } from '../../src/legs/fake-legs.js'
-import { DECISION, PLAY_CACHE_ONLY } from '../../src/core/clientbound-policy.js'
+import { DECISION, PLAY_CACHE_ONLY, PLAY_PER_LEG } from '../../src/core/clientbound-policy.js'
 
 const PLAYER = '0d8ea4d6-0b44-472b-b0d3-bb3db38c2a44'
 const OTHER = '3f7f2c60-5fd1-4b3c-94b7-000000000042'
@@ -351,6 +351,12 @@ test('the core forwards lifecycle logs, journals both directions, and emits fram
   deliver('play', 'login', Buffer.from('backend:login'))
   deliver('play', 'game_state_change')
   deliver('play', 'position')
+  // #1149: the other three `per_leg` frames, so the four the policy set holds are the four this
+  // test reads a result for. None of them is relayed as the backend sent it: two are answered on
+  // the backend leg, one is counted and dropped, and the position is rewritten by the front leg.
+  deliver('play', 'keep_alive')
+  deliver('play', 'ping')
+  deliver('play', 'bundle_delimiter')
   // #1137: the second `cache_only` frame, so the test holds both to the one word the
   // metric names for a frame the router kept for a replay instead of relaying it.
   deliver('play', 'chunk_batch_start')
@@ -366,7 +372,11 @@ test('the core forwards lifecycle logs, journals both directions, and emits fram
   frontLeg.serverbound({ name: 'chat_message' })
 
   const s2c = journal.frames.filter(frame => frame.dir === 's2c').map(frame => frame.name)
-  assert.deepEqual(s2c, ['registry_data', 'login', 'game_state_change', 'position', 'chunk_batch_start', 'chunk_batch_finished'])
+  assert.deepEqual(s2c, [
+    'registry_data', 'login', 'game_state_change', 'position',
+    'keep_alive', 'ping', 'bundle_delimiter',
+    'chunk_batch_start', 'chunk_batch_finished'
+  ])
   const c2s = journal.frames.filter(frame => frame.dir === 'c2s')
   assert.deepEqual(c2s.map(frame => [frame.name, frame.state]), [['position', 'play'], ['chat_message', 'play']])
 
@@ -383,6 +393,19 @@ test('the core forwards lifecycle logs, journals both directions, and emits fram
     assert.ok(frameMetrics.some(([, value, attrs]) =>
       value === 1 && attrs.direction === 's2c' && attrs.name === name && attrs.result === 'cached'),
     `${name} was cached, so its result says cached, not forwarded`)
+  }
+  // #1149: and the four `per_leg` frames, all under the one word the table gives that decision.
+  // The set is the policy's, so a frame leaving it fails here rather than unpinning the word.
+  const perLegFrames = ['keep_alive', 'ping', 'position', 'bundle_delimiter']
+  assert.deepEqual([...PLAY_PER_LEG].sort(), [...perLegFrames].sort(),
+    'the policy set still holds the four frames this test delivers')
+  assert.notEqual(S2C_FRAME_RESULT[DECISION.PER_LEG], 'forwarded',
+    'a per_leg frame is not counted as forwarded: the router relays none of them')
+  for (const name of perLegFrames) {
+    assert.ok(frameMetrics.some(([, value, attrs]) =>
+      value === 1 && attrs.direction === 's2c' && attrs.name === name &&
+        attrs.result === S2C_FRAME_RESULT[DECISION.PER_LEG]),
+    `${name} is a per_leg frame, so its result is ${S2C_FRAME_RESULT[DECISION.PER_LEG]}, and not forwarded`)
   }
   assert.ok(frameMetrics.some(([, value, attrs]) =>
     value === 1 && attrs.direction === 's2c' && attrs.name === 'game_state_change' && attrs.result === 'forwarded'))
