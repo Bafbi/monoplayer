@@ -122,7 +122,9 @@ export const LOOPBACK_ASSERTION_IDS = Object.freeze([
   // #1075: O78 builds its own picker lane, and the picker's machinery (the version, the
   // committed baseline, the list writer) is what O55-O62 build, so it runs after them and
   // after O77 leaves the empty list it does not read.
-  'O63', 'O69', 'O64', 'O65', 'O73', 'O76', 'O66', 'O77', 'O78'
+  // #1189: a landing is offered the pack the body holds, read after O76 leaves the body
+  // driven and unwatched, and before O66 empties the lane's list.
+  'O63', 'O69', 'O64', 'O65', 'O73', 'O76', 'O80', 'O66', 'O77', 'O78'
 ])
 
 // #681: the highest number an assertion id has ever used. A new assertion takes the
@@ -132,7 +134,7 @@ export const LOOPBACK_ASSERTION_IDS = Object.freeze([
 // test/ladder/loopback-contract.test.js keeps the record of every id ever declared and
 // reads both rules against it; docs/testing-ladder.md says which edit each failure asks
 // for.
-export const LOOPBACK_ASSERTION_HIGH_WATER = 79
+export const LOOPBACK_ASSERTION_HIGH_WATER = 80
 
 // #623: the list is the run order, and this is the rule that holds the run to it. The
 // run asks once, with the ids it recorded in the order it recorded them, so the
@@ -378,6 +380,8 @@ export async function runLoopback (argv = process.argv.slice(2)) {
   // #710: a second client on #315's empty lane, whose join is the one O77 reads the count
   // from.
   let pickerBot26 = null
+  // #1189: the client a landing is offered the body's held pack on.
+  let pickerBot27 = null
   // #1075: the lane O78 builds, the fakes beside it, and the control directory the row
   // writes. The lane is its own entry in `lanes`, so it owns its core, its legs and its
   // two clients; the fakes, the proxy and the directory are the row's, and the teardown
@@ -3143,7 +3147,9 @@ export async function runLoopback (argv = process.argv.slice(2)) {
       offlineUuid('OwnSkin'),
       // #685: the two accounts that land together, so one socket is told about two
       // spectators and each entry can be read for its own skin.
-      offlineUuid('Sighted'), offlineUuid('Bystander')
+      offlineUuid('Sighted'), offlineUuid('Bystander'),
+      // #1189: the client a landing is offered the body's held pack on.
+      offlineUuid('Offered')
     ]
     // #265: the list the lane offers comes from the allowed-server key (#262). So
     // the rig writes the two files the lane reads: the live list the panel edits,
@@ -6170,6 +6176,98 @@ export async function runLoopback (argv = process.argv.slice(2)) {
       15_000
     )
 
+    // --- O80: a spectator's landing is offered the pack the body holds (#1189) ---
+    // The mechanism. The body's fake sends one pack, and the holder keeps it as it arrives,
+    // before the relay decides where the frame goes (`handleResourcePack`, the core's), so it
+    // is relayed to the driver that is attached and held besides. A fresh client then lands,
+    // and the landing is offered it on the spectator's own channel. What the row proves, and
+    // why the resend counter is read beside the offer one, is docs/testing-ladder.md's to
+    // carry.
+    const OFFER_PACK = '44444444-4444-4444-8444-444444444444'
+    pickerBodyFake.sendResourcePack({
+      uuid: OFFER_PACK,
+      url: 'https://example.invalid/loopback-offer.zip',
+      hash: '',
+      forced: false
+    })
+    await waitFor(
+      () => pickerCore.pendingPacks.size >= 1,
+      'the held pack the next landing is offered',
+      10_000
+    )
+    const offeredBeforeOffer = pickerCore.metrics.resourcePacksOffered
+    const resentBeforeOffer = pickerCore.metrics.resourcePacksResent
+    pickerBot27 = createBot({ port: picker.port, username: 'Offered', version: pickerVersion })
+    await pickerBot27.waitFor(
+      () => pickerBot27.received.dialogs.length === 1,
+      'the picker at the client that lands on the held pack',
+      15_000
+    )
+    const offerLanding = pickerFront.spectate({
+      username: 'Offered',
+      body: pickSlug(pickerBodyName),
+      server: pickerBodyName
+    })
+    await pickerBot27.waitFor(
+      () => pickerBot27.received.login !== null && pickerBot27.received.resourcePacks.length >= 1,
+      'the held pack at the client that landed',
+      30_000
+    )
+    // The landing's own line, which is the answer the core gave the call. The number this row
+    // reads has to be the number the landing reported, or the count is one nothing said out
+    // loud. The client's name is the reader rather than a mark in the log, because the line is
+    // this row's own and no other landing is named `Offered`.
+    const viewRecords = pickerCore.logs()
+      .filter(line => line.includes('"event":"spectateView"'))
+      .map(line => JSON.parse(line))
+    const offerView = viewRecords.filter(record => record.name === 'Offered').at(-1) ?? null
+    const offerRecords = pickerCore.logs()
+      .filter(line => line.includes('"event":"resourcePackOffered"'))
+      .map(line => JSON.parse(line))
+      .filter(record => record.uuid === OFFER_PACK)
+    await pickerBot27.close()
+    await waitFor(
+      () => pickerCore.laneState().bodies[0].spectators === 0,
+      'the landing that read the offer gone, so the lane is the one O66 reads',
+      15_000
+    )
+    evidence.packOffer = {
+      pack: OFFER_PACK,
+      landing: {
+        watching: offerLanding.watching,
+        reason: offerLanding.reason,
+        channel: offerLanding.channel ?? null
+      },
+      view: offerView === null
+        ? null
+        : { name: offerView.name, channel: offerView.channel, packsOffered: offerView.packsOffered },
+      offered: pickerCore.metrics.resourcePacksOffered - offeredBeforeOffer,
+      resent: pickerCore.metrics.resourcePacksResent - resentBeforeOffer,
+      offers: offerRecords.map(record => ({
+        channel: record.channel,
+        uuid: record.uuid,
+        state: record.state,
+        reencoded: record.reencoded
+      })),
+      onClient: pickerBot27.received.resourcePacks.map(pack => pack.uuid)
+    }
+    check(
+      'O80',
+      "a spectator's landing is offered the pack the body holds, on the channel it opened, and the offer is not a resend",
+      offerLanding.watching === true &&
+        offerView !== null &&
+        offerView.packsOffered === 1 &&
+        offerView.channel === offerLanding.channel &&
+        pickerCore.metrics.resourcePacksOffered === offeredBeforeOffer + 1 &&
+        // #1164's split, read the way the fake rig reads it: a count that only goes up is not
+        // a partition, so the resend counter is beside the offer one and it does not move.
+        pickerCore.metrics.resourcePacksResent === resentBeforeOffer &&
+        offerRecords.length === 1 &&
+        offerRecords[0].channel === offerLanding.channel &&
+        pickerBot27.received.resourcePacks.some(pack => pack.uuid === OFFER_PACK),
+      evidence.packOffer
+    )
+
     // --- O66: a lane with no list refuses the join in a sentence about the lane (#315) ---
     // Every join from O55 read a list, and O61 proved the read falls back when the live
     // file cannot be parsed. This is the other answer: both files the lane names are
@@ -6528,7 +6626,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     for (const lane of lanes) {
       try { await lane.close() } catch { /* best effort */ }
     }
-    for (const bot of [attachBot2, attachBot1, rivalBot, bot9, bot8, bot7, bot6, bot5, bot4, bot3, bot2, bot1, stranger, capBot, capRefusedBot, deadlineBot, deadlineStranger, controlBot2, controlBot1, pickerBot, pickerBot2, pickerBot3, pickerBot4, pickerBot5, pickerBot6, pickerBot7, pickerBot8, pickerBot9, pickerBot10, pickerBot11, pickerBot12, pickerBot13, pickerBot15, pickerBot16, pickerBot17, pickerBot18, pickerBot19, pickerBot20, pickerBot21, pickerBot22, pickerBot26, funnelBot]) {
+    for (const bot of [attachBot2, attachBot1, rivalBot, bot9, bot8, bot7, bot6, bot5, bot4, bot3, bot2, bot1, stranger, capBot, capRefusedBot, deadlineBot, deadlineStranger, controlBot2, controlBot1, pickerBot, pickerBot2, pickerBot3, pickerBot4, pickerBot5, pickerBot6, pickerBot7, pickerBot8, pickerBot9, pickerBot10, pickerBot11, pickerBot12, pickerBot13, pickerBot15, pickerBot16, pickerBot17, pickerBot18, pickerBot19, pickerBot20, pickerBot21, pickerBot22, pickerBot26, pickerBot27, funnelBot]) {
       try { await bot?.close?.() } catch { /* best effort */ }
     }
     try { capSocket?.destroy?.() } catch { /* best effort */ }
