@@ -7,6 +7,8 @@ import assert from 'node:assert/strict'
 import { SENTINEL, redact } from '../../src/observability/redact.js'
 import { pickSlug } from '../../src/core/picker.js'
 import { makeCore, theCompositionRootPointsTheLeg, warmACore } from '../support/harness.js'
+import { loadConfig } from '../../src/service/monoplayer.js'
+import { DEFAULT_MAX_PACKS } from '../../src/core/pending-resource-pack.js'
 
 const PLAYER = '0d8ea4d6-0b44-472b-b0d3-bb3db38c2a44'
 const OTHER = '3f7f2c60-5fd1-4b3c-94b7-000000000042'
@@ -205,6 +207,103 @@ test('a pack a client never answered becomes the puppet answer on detach', () =>
   assert.deepEqual(acks.map(p => p.packet.result), [3, 0], 'the server hears an answer for its required pack')
   assert.equal(rig.core.metrics.resourcePacksAnsweredOnDetach, 1)
   assert.equal(rig.core.pendingPacks.held, true, 'the held copy stays for the next client')
+})
+
+// #1123: the bound is config with a compiled default, and a lane past it drops the pack it
+// held longest rather than growing without limit. The drop is one record per pack, and the
+// client that lands afterwards is offered what is still held and nothing else.
+test('#1123 a lane past its pack bound drops the pack it held longest, names it, and offers only what is held', () => {
+  const lines = []
+  const rig = makeCore({ config: { bounds: { maxPacks: 1 } }, logLines: lines })
+  warmBackend(rig)
+
+  rig.backendLeg.deliver(PACK(PLAYER))
+  rig.backendLeg.deliver(PACK(OTHER))
+  assert.equal(rig.core.pendingPacks.size, 1, 'one past the bound is not two entries')
+  assert.deepEqual(rig.core.pendingPacks.peek().map(entry => entry.uuid), [OTHER],
+    'the pack the backend pushed last is the one held')
+
+  const dropped = lines.filter(line => line.event === 'resourcePackDropped')
+  assert.equal(dropped.length, 1, 'the drop is one record, not a count nobody can read')
+  assert.deepEqual(
+    { uuid: dropped[0].uuid, state: dropped[0].state, answered: dropped[0].answered, reason: dropped[0].reason },
+    // answered, because the puppet accepted and loaded it while nobody was attached: the drop
+    // names that, so a pack the server is still owed an answer for is visible as the other case.
+    { uuid: PLAYER, state: 'play', answered: true, reason: 'bound' }
+  )
+  assert.equal(dropped[0].held, 1, 'the record says what the holder carried after the drop')
+  assert.equal(dropped[0].maxPacks, 1, 'and the bound it was dropped by')
+  assert.equal(rig.core.metrics.resourcePacksDropped, 1, 'the drop is counted, not only named')
+
+  // The held pack is not the evicted one: a client that lands now is offered the pack the
+  // server stood behind, and the one the holder dropped is not offered at all.
+  attach(rig)
+  const offered = rig.frontLeg.frames().filter(f => f.name === 'add_resource_pack')
+  assert.equal(offered.length, 1)
+  assert.equal(rig.core.pendingPacks.peek()[0].uuid, OTHER)
+})
+
+test('#1123 the bound is a config key with a compiled default, and loadConfig refuses one that bounds nothing', () => {
+  assert.equal(loadConfig().bounds.maxPacks, DEFAULT_MAX_PACKS)
+  assert.equal(loadConfig({ bounds: { maxPacks: 4 } }).bounds.maxPacks, 4)
+  for (const maxPacks of [0, -1, 2.5, '8']) {
+    assert.throws(() => loadConfig({ bounds: { maxPacks } }), /bounds\.maxPacks/, String(maxPacks))
+  }
+})
+
+// #1123: when every pack the holder keeps is still owed an answer to the server, the bound
+// refuses the new frame instead of dropping one. The client that is attached takes it from the
+// live relay; what is lost is the copy a later client would have been offered, and the record
+// says so in a word an operator can tell apart from an eviction.
+test('#1123 a pack the bound refuses is named, counted, and still relayed to the client that is attached', () => {
+  const lines = []
+  const rig = makeCore({ config: { bounds: { maxPacks: 1 } }, logLines: lines })
+  warmBackend(rig)
+  attach(rig)
+
+  rig.backendLeg.deliver(PACK(PLAYER))
+  rig.backendLeg.deliver(PACK(OTHER))
+  assert.equal(rig.core.pendingPacks.size, 1, 'the bound holds')
+  assert.deepEqual(rig.core.pendingPacks.peek().map(entry => entry.uuid), [PLAYER],
+    'the pack still owed an answer is the one kept')
+
+  const refused = lines.filter(line => line.event === 'resourcePackDropped')
+  assert.equal(refused.length, 1)
+  assert.deepEqual(
+    { uuid: refused[0].uuid, reason: refused[0].reason, answered: refused[0].answered },
+    { uuid: OTHER, reason: 'bound_unanswered', answered: false }
+  )
+  assert.equal(rig.core.metrics.resourcePacksDropped, 1)
+  assert.equal(rig.core.metrics.resourcePacksHeld, 1, 'a refused frame is not a hold event')
+
+  // Both frames reached the client that was attached: the bound costs the copy a later client
+  // would have had, and never the client in front of it.
+  assert.equal(rig.frontLeg.frames().filter(frame => frame.name === 'add_resource_pack').length, 2)
+})
+
+// #1123: the pack records, held to their fields. The ticket's live evidence was a record read
+// for a number it does not carry: `resourcePackRemoved` printed the withdrawal's own count under
+// `held`, and `resourcePacksResent` printed a count with no pack named.
+test('#1123 a withdrawal names what it removed and what is still held, and a resend names the packs it wrote', () => {
+  const lines = []
+  const rig = makeCore({ logLines: lines })
+  warmBackend(rig)
+  rig.backendLeg.deliver(PACK(PLAYER))
+  rig.backendLeg.deliver(PACK(OTHER))
+  attach(rig)
+
+  const resent = lines.filter(line => line.event === 'resourcePacksResent').at(-1)
+  assert.equal(resent.count, 2)
+  assert.equal(resent.uuids, PLAYER + ',' + OTHER, 'the packs it wrote, named in send order')
+
+  rig.frontLeg.serverbound({ state: 'play', name: 'resource_pack_receive', data: { uuid: PLAYER, result: 0 } })
+  const answered = lines.filter(line => line.event === 'resourcePackAnswered').at(-1)
+  assert.equal(answered.held, 2, 'a count of what is held, not a yes-or-no')
+
+  rig.backendLeg.deliver({ state: 'play', name: 'remove_resource_pack', data: { uuid: PLAYER } })
+  const removed = lines.filter(line => line.event === 'resourcePackRemoved').at(-1)
+  assert.equal(removed.removed, 1, 'what the withdrawal took')
+  assert.equal(removed.held, 1, 'and what the holder still carries')
 })
 
 test('an attach before the backend is ready is denied before configuration', () => {

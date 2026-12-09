@@ -9,6 +9,19 @@
 //
 // This module is that copy. One entry per pack UUID, in send order, holding
 // the frame verbatim and whether the server has been told an answer for it.
+//
+// Bounded, in entries (#1123). "One entry per UUID" bounds nothing by itself: the UUID is the
+// server's to choose, so a backend that pushes its pack again under a new one appends, and a
+// frame held for the life of a session is a cost this lane took on by trusting the server to be
+// polite. `maxPacks` is the bound, counted in entries, and it is the shape
+// `pending-player-info` already uses: one count, oldest first. What it does not cap is bytes.
+// A frame is held verbatim and nothing upstream bounds its size on this lane, so the byte
+// ceiling is `maxPacks` frames of whatever the backend sends.
+//
+// Every evicted or refused entry is named in `add`'s answer, not only counted, because a
+// dropped pack and a pack the server never sent look the same to a client that was offered
+// neither.
+//
 // Nothing here writes a frame: the router relays, resends, and answers, so the
 // counters and the writes stay in one place.
 //
@@ -29,13 +42,26 @@ const STATES = new Set(['play', 'configuration'])
 export const TERMINAL_RESULTS = new Set([0, 1, 2, 5, 6, 7])
 
 // The pack a frame speaks about. A leg that decodes neither field leaves the
-// entry unkeyed, so it is never replaced and only `clear` drops it.
+// entry unkeyed, so it is never replaced: only a withdrawal with no uuid, `clear`,
+// or the bound drops it.
 function packId (data) {
   const id = data?.uuid ?? data?.id ?? null
   return id === null || id === undefined ? null : String(id)
 }
 
-export function createPendingResourcePacks () {
+// The packs one session may hold. A backend pushes one, or a small handful, so this is set for
+// the frame rather than for a realistic count: `mise run heap -- pack` measures a held pack at
+// one copy of its bytes, and eight of the largest frame this repo has measured is about 54 MB,
+// which this service's 1 GiB limit survives beside the cache. A bound that bites a working
+// lane is a bound set too low, and a lane holding eight packs has a server repeating itself.
+export const DEFAULT_MAX_PACKS = 8
+
+export function createPendingResourcePacks ({ maxPacks = DEFAULT_MAX_PACKS } = {}) {
+  // A bound of zero holds nothing, and a bound that is not a count is a typo: both are refused
+  // where they are read, as `preauth-window` refuses a cap of zero.
+  if (!Number.isInteger(maxPacks) || maxPacks < 1) {
+    throw new TypeError('pending resource packs maxPacks must be a positive integer, got ' + JSON.stringify(maxPacks))
+  }
   let held = [] // [{ state, name, buffer, data, uuid, answered }]
 
   function add ({ state, name = 'add_resource_pack', buffer, data = {} } = {}) {
@@ -52,11 +78,29 @@ export function createPendingResourcePacks () {
     const entry = { state, name, buffer, data, uuid, answered: false, lastResult: null }
     const at = uuid === null ? -1 : held.findIndex(item => item.uuid === uuid)
     if (at >= 0) {
-      held = held.map((item, index) => index === at ? entry : item)
-      return { replaced: true, uuid }
+      // A re-sent pack takes the newest place, which is `pending-player-info`'s rule for the
+      // same case: the newest statement is the one the backend stands behind, so under a bound
+      // it is the last entry dropped rather than the first.
+      held = [...held.filter((item, index) => index !== at), entry]
+      return { replaced: true, uuid, evicted: [], kept: true }
     }
-    held = [...held, entry]
-    return { replaced: false, uuid }
+    // The bound, in the order this ticket settles: the pack the server is not owed an answer
+    // for, held longest, is the one that goes. An entry still owed an answer is what a detach
+    // answers for, so dropping one would leave a pack the server hears nothing about, which can
+    // end a session. When every held pack is still owed one, this frame is not held at all:
+    // the client that is attached takes it live, and the copy for a later client is what the
+    // bound costs.
+    const evicted = []
+    let next = held
+    while (next.length >= maxPacks) {
+      const answeredAt = next.findIndex(item => item.answered === true)
+      if (answeredAt < 0) return { replaced: false, uuid, evicted, kept: false }
+      const gone = next[answeredAt]
+      next = [...next.slice(0, answeredAt), ...next.slice(answeredAt + 1)]
+      evicted.push({ uuid: gone.uuid, state: gone.state, answered: gone.answered })
+    }
+    held = [...next, entry]
+    return { replaced: false, uuid, evicted, kept: true }
   }
 
   // The server withdrew a pack. The field is optional on the wire, and an

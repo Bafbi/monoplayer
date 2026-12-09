@@ -223,7 +223,7 @@ A control frame the server pushes once per connection with `add_resource_pack` a
 _Avoid_: texture pack, pack request, pack push
 
 **Pending resource pack**:
-A pack the backend sent that a client can still be shown. Monoplayer holds one copy per pack UUID outside the state cache, because the server sends a pack once and a later player would otherwise get nothing. `remove_resource_pack` drops it, a backend teardown or a failed transfer drops it, and a driver's answer never does.
+A pack the backend sent that a client can still be shown. Monoplayer holds one copy per pack UUID outside the state cache, because the server sends a pack once and a later player would otherwise get nothing. `remove_resource_pack` drops it, a backend teardown or a failed transfer drops it, the bound drops the one held longest, and a driver's answer never does.
 _Avoid_: pack cache, pack queue
 
 **Pending dialog**:
