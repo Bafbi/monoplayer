@@ -1,0 +1,428 @@
+// #1201: the client's own warnings, written down once and walked over the frames one
+// channel actually received.
+//
+// A vanilla client logs a line for every frame it receives and cannot use:
+//
+//   Ignoring chunk since it's not in the view range: -10, -122
+//   Received packet for unknown scoreboard objective: TAB-BelowName
+//   Received packet for unknown team funpets_nocol: team action: REMOVE
+//   Ignoring player info update for unknown player … ([UPDATE_LATENCY])
+//   Server attempted to add player prior to sending player info (Player id 95241f57-…)
+//
+// Every one of those lines is a rule about a frame, and every bug in the stuck-screen
+// family was a frame that provoked one (#1040, #1096, #1130, #1135). The gate could not
+// read them, so its oracle was this repo's belief about the client. This module is that
+// belief written down once (FRAME_RULES), walked once (auditClientFrames) and answered
+// once: one finding per broken rule, naming the frame and the rule.
+//
+// WHERE THE TABLE COMES FROM. CLIENT_OBSERVATION is the record: the client, the version
+// whose log named these lines, and the date the owner collected them (#1201). The table is
+// an observation and not a derivation, so the version is part of it and a client update
+// that renames a frame or changes a rule is what makes it wrong. That is why every rule
+// names the line it answers (CLIENT_WARNINGS), and why test/ladder/client-frame-audit.test.js
+// holds the two together: a rule with no line, or a line no rule cites, fails there. Nothing
+// here derives a rule from minecraft-data: the data knows a frame's fields, and the client
+// knows which of them it refuses.
+//
+// WHICH FRAME A LINE IS THE LINE OF. The objective line names the objective, so a frame that
+// names one answers it: a score, a reset, and the objective's own change and remove. The team
+// line carries the action, so a `teams` frame answers it. A line and a rule are held together
+// by the cases, and a frame family with no line in the observation has no rule here: that is
+// why the sound-event line above has none.
+//
+// WHAT A FAILURE SAYS. The rule's id, the index and name of the frame, the record or the
+// coordinate the frame names, and the client's own evidence. Not "audit failed". The answer
+// carries the reason rather than a boolean, the way `bodyFrameWithheld` does
+// (src/legs/live-front.js): a count says a frame was refused, and only the reason says why.
+//
+// A STREAM WITH NO FRAMES IS NOT A GREEN. A channel that received nothing is a fact about
+// the run, and an audit over nothing proves nothing, so an empty list answers a finding
+// instead of an empty pass.
+//
+// THE INPUT IS THE WHOLE STREAM, from the channel's first play frame. Three rules are about
+// a record and the frame that names it, so a list that starts after the creation reports
+// the creation as missing. The caller passes what the client received, in the order it
+// received it: `{ name, data }`, where `data` is the decoded packet's params.
+//
+// WHAT THIS CANNOT SEE: what a client draws. A skin, a puppet's render, whether a person
+// sees another player at all. Those stay the two-client witness (#634). It cannot see a
+// rule the client keeps to itself either: an unknown sound event is resolved against the
+// client's own registry and not against any record this stream created, so the
+// "Unable to play unknown soundEvent" line in the observation has no rule here. And one rule
+// below is half an observation: the table holds no line for a chunk unload the client cannot
+// place, so that frame is reported on the stream contradicting itself, and the entry that says
+// so is in CLIENT_WARNINGS beside the lines a client does print.
+//
+// IT SHARES THE ARITHMETIC AND NOT THE DECISION. Whether a leg should withhold a frame is
+// `bodyFrameWithheld`'s question (src/legs/live-front.js), answered before a socket; this is
+// the client's side of the same fact, asked of the frames that did reach one. The two share
+// `viewSquareHolds` and the square's own statements (src/core/frame-header.js), so they cannot
+// disagree about where a chunk is, and neither repeats the other's judgement.
+//
+// Not a test file: `mise run test` runs `test/*/*.test.js`, so nothing here runs on its
+// own. test/ladder/client-frame-audit.test.js cases each rule and
+// test/legs/spectator-frames.test.js runs the audit over a landed channel's real frames.
+import { viewSquareHolds } from '../../src/core/client-settings.js'
+import { SPAWN_FRAMES, VIEW_CENTRE_FRAME, VIEW_RADIUS_FRAME, playerUuids } from '../../src/core/join-synth.js'
+import { playerEntityTypeFor } from '../../src/core/virtual-players.js'
+
+// The client this table is an observation of, with the date it was read. A page cannot
+// drift from this because the page names it and the cases read it.
+export const CLIENT_OBSERVATION = Object.freeze({
+  client: 'vanilla',
+  version: '26.2',
+  date: '2026-12-09',
+  source: "the owner's own log, collected for #1201"
+})
+
+// The client's own words, one entry per rule. `log` is a line a client writes; `screen` is a
+// state it will not leave and writes nothing about; `unstated` is a rule the observation holds
+// no line for at all, and saying so is the point of the entry.
+export const CLIENT_WARNINGS = Object.freeze({
+  viewRange: { kind: 'log', line: "Ignoring chunk since it's not in the view range" },
+  objective: { kind: 'log', line: 'Received packet for unknown scoreboard objective' },
+  team: { kind: 'log', line: 'Received packet for unknown team' },
+  playerEntry: { kind: 'log', line: 'Ignoring player info update for unknown player' },
+  playerBody: { kind: 'log', line: 'Server attempted to add player prior to sending player info' },
+  skippingEntity: { kind: 'log', line: 'Skipping Entity with id' },
+  loadingTerrain: { kind: 'screen', line: 'Loading terrain' },
+  // The one rule half the observation holds no line for: a chunk unload the client cannot place
+  // provoked nothing in the log this table was read from, and nothing here claims what the client
+  // does with it. What makes it a rule is the stream contradicting itself.
+  unstated: { kind: 'unstated', line: 'an unload for a chunk the stream never sent' }
+})
+
+// The frames that name an entity and create none. Read from the frame table rather than
+// from this repo's own sets, because the sets it keeps answer other questions:
+// `ENTITY_GENERIC_FRAMES` (join-synth) is a replay-order list, and `SPAWN_FRAMES` is the
+// creation. A frame added to the family lands here by hand, and its case is the one that
+// says so.
+const ENTITY_REFERENCE_FRAMES = Object.freeze([
+  'animation', 'attach_entity', 'entity_destroy', 'entity_head_rotation', 'entity_look',
+  'entity_metadata', 'entity_move_look', 'entity_teleport', 'entity_velocity', 'rel_entity_move',
+  'set_passengers'
+])
+
+// The two fields of `scoreboard_score`, in the order the wire writes them: the holder, then
+// the objective. `node tools/protocol.mjs frame 26.1 play toClient scoreboard_score` prints
+// them, and `reset_score` writes the same pair as `entity_name` then `objective_name`, so the
+// second field is the objective in both frames. A data version that renamed either one fails
+// the cases below rather than reading a frame silently wrongly.
+const SCORE_OBJECTIVE_FIELD = 'scoreName'
+
+// What a frame says it does, in one vocabulary. The objective's `action` is a raw i8 today and
+// the team's `mode` is the same decision as a mapped string, so one reader takes both spellings
+// and the table below compares against one set of words.
+const OBJECTIVE_MODES = Object.freeze({ 0: 'add', 1: 'remove', 2: 'change' })
+const modeOf = value => (typeof value === 'string' ? value : OBJECTIVE_MODES[value] ?? null)
+
+const chunkKey = (x, z) => x + ',' + z
+
+// The chunk a frame names, from the field spelling that frame uses: `map_chunk` writes `x` and
+// `z`, and `update_light` and `unload_chunk` write `chunkX` and `chunkZ`. Null when the frame
+// carries no readable pair, so a caller that cannot place a frame decides nothing about it.
+function chunkOf (data = {}) {
+  const x = Number.isInteger(data.x) ? data.x : data.chunkX
+  const z = Number.isInteger(data.z) ? data.z : data.chunkZ
+  return Number.isInteger(x) && Number.isInteger(z) ? { x, z } : null
+}
+
+// One player uuid, through the normalizer the replay and the holder already share: a player
+// spelled with hyphens and without, in either case, is one player (#1030).
+const playerKey = value => playerUuids({ data: [{ uuid: value }] })[0] ?? null
+
+// One rule per thing a client refuses. Each row says which warning it answers, which frames
+// it is about, what those frames create for it (`record`), what it requires of them
+// (`check`) and what is only answerable once the stream has ended (`atEnd`).
+//
+// A frame is checked against the stream as it was before the frame, so a creation does not
+// satisfy its own requirement and a removal is looked for before the record goes. That is
+// why the walk runs every `check` and then every `record`, and why the create arms of
+// `check` answer null.
+//
+// The rows are disjoint where they must be: the score half of "no unload, score or entity
+// frame for something the stream never created" is `operation-without-record`'s, because a
+// score names an objective and not an entity, and two rules must not both fire on one frame.
+export const FRAME_RULES = Object.freeze([
+  {
+    id: 'operation-without-record',
+    what: 'a scoreboard or team operation whose record the stream never created',
+    warns: ['objective', 'team'],
+    frames: ['scoreboard_objective', 'scoreboard_score', 'reset_score', 'teams'],
+    check (stream, frame) {
+      const data = frame.data ?? {}
+      if (frame.name === 'scoreboard_objective') {
+        const operation = modeOf(data.action)
+        if (operation === 'add') return null
+        if (stream.objectives.has(data.name)) return null
+        return { problem: 'objective ' + JSON.stringify(data.name) + ' was never created, and the frame is ' + String(operation), warning: 'objective' }
+      }
+      if (frame.name === 'teams') {
+        const operation = modeOf(data.mode)
+        if (operation === 'add') return null
+        if (stream.teams.has(data.team)) return null
+        return { problem: 'team ' + JSON.stringify(data.team) + ' was never created, and the frame is ' + String(operation), warning: 'team' }
+      }
+      if (frame.name === 'scoreboard_score') {
+        const objective = data[SCORE_OBJECTIVE_FIELD]
+        if (stream.objectives.has(objective)) return null
+        return { problem: 'score for objective ' + JSON.stringify(objective) + ' was never created', warning: 'objective' }
+      }
+      if (frame.name === 'reset_score') {
+        // A reset with no objective name clears every score, which names no record.
+        const objective = data.objective_name
+        if (objective === null || objective === undefined) return null
+        if (stream.objectives.has(objective)) return null
+        return { problem: 'reset for objective ' + JSON.stringify(objective) + ' was never created', warning: 'objective' }
+      }
+      return null
+    },
+    record (stream, frame) {
+      const data = frame.data ?? {}
+      if (frame.name === 'scoreboard_objective') {
+        const operation = modeOf(data.action)
+        if (operation === 'add') stream.objectives.add(data.name)
+        else if (operation === 'remove') stream.objectives.delete(data.name)
+        return
+      }
+      if (frame.name === 'teams') {
+        const operation = modeOf(data.mode)
+        if (operation === 'add') stream.teams.add(data.team)
+        else if (operation === 'remove') stream.teams.delete(data.team)
+      }
+    }
+  },
+  {
+    id: 'chunk-outside-square',
+    what: 'a chunk frame outside the square the channel was told to keep',
+    warns: ['viewRange'],
+    // The frames that state the square are the ones src/core/frame-header.js reads: the play
+    // login's view distance, the radius frame and the centre frame. A client keeps one square
+    // and a part it was never told is not a square, so a chunk that arrives before any
+    // statement is judged by nothing.
+    frames: ['login', VIEW_CENTRE_FRAME, VIEW_RADIUS_FRAME, 'map_chunk', 'update_light'],
+    check (stream, frame) {
+      if (frame.name !== 'map_chunk' && frame.name !== 'update_light') return null
+      const square = stream.square
+      if (square.x === null || square.z === null || square.radius === null) return null
+      const chunk = chunkOf(frame.data)
+      if (chunk === null) return null
+      if (viewSquareHolds(square, chunk.x, chunk.z)) return null
+      return {
+        problem: 'chunk ' + chunkKey(chunk.x, chunk.z) + ' is outside the square the stream told (centre ' +
+          chunkKey(square.x, square.z) + ', radius ' + square.radius + ')',
+        warning: 'viewRange'
+      }
+    },
+    record (stream, frame) {
+      const data = frame.data ?? {}
+      if (frame.name === 'login' || frame.name === VIEW_RADIUS_FRAME) {
+        if (Number.isInteger(data.viewDistance)) stream.square.radius = data.viewDistance
+        return
+      }
+      if (frame.name === VIEW_CENTRE_FRAME) {
+        if (Number.isInteger(data.chunkX)) stream.square.x = data.chunkX
+        if (Number.isInteger(data.chunkZ)) stream.square.z = data.chunkZ
+      }
+    }
+  },
+  {
+    id: 'batch-without-close',
+    what: 'a chunk batch the stream opened and never closed',
+    warns: ['loadingTerrain'],
+    // A client shows "Loading terrain" from chunk_batch_start until chunk_batch_finished, and
+    // the backend this proxy serves never sends the finish (#1096, #1135). The replay
+    // withholds a start no later finish closes and the live relay withholds it too, so this
+    // rule is what says either decision stopped holding.
+    frames: ['chunk_batch_start', 'chunk_batch_finished'],
+    record (stream, frame, index) {
+      // A finish closes every start before it: the screen is one, however many batches opened
+      // behind it.
+      if (frame.name === 'chunk_batch_start') stream.openBatches.push(index)
+      else if (frame.name === 'chunk_batch_finished') stream.openBatches.length = 0
+    },
+    atEnd (stream) {
+      return stream.openBatches.map(index => ({
+        index,
+        problem: 'no chunk_batch_finished closes this start, and the client waits on the screen it opens',
+        warning: 'loadingTerrain'
+      }))
+    }
+  },
+  {
+    id: 'player-info-pairing',
+    what: 'a tab-list entry with no player body, or a player body with no tab-list entry',
+    warns: ['playerEntry', 'playerBody'],
+    frames: ['player_info', 'player_remove', ...SPAWN_FRAMES],
+    check (stream, frame, { version }) {
+      const data = frame.data ?? {}
+      if (frame.name === 'player_info') {
+        // The action is per frame, so every entry in it either adds, removes or updates. A
+        // frame that updates a player the tab list does not hold is the line this rule is
+        // about; an add or a removal states a list rather than requiring one.
+        const action = data.action ?? {}
+        if (action.add_player === true || action.remove_player === true) return null
+        const unknown = playerUuids(data).filter(uuid => !stream.players.has(uuid))
+        if (unknown.length === 0) return null
+        return { problem: 'update for ' + unknown.join(', ') + ' with no add_player entry before it', warning: 'playerEntry' }
+      }
+      if (SPAWN_FRAMES.has(frame.name) && data.type === playerEntityTypeFor(version)) {
+        const uuid = playerKey(data.objectUUID)
+        if (uuid === null || stream.players.has(uuid)) return null
+        return { problem: 'a player body ' + uuid + ' with no player_info entry before it', warning: 'playerBody' }
+      }
+      return null
+    },
+    record (stream, frame) {
+      const data = frame.data ?? {}
+      if (frame.name === 'player_info') {
+        const action = data.action ?? {}
+        const keys = playerUuids(data)
+        if (action.add_player === true) for (const key of keys) stream.players.add(key)
+        else if (action.remove_player === true) for (const key of keys) stream.players.delete(key)
+        return
+      }
+      if (frame.name === 'player_remove') {
+        const keys = playerUuids({ data: (Array.isArray(data.players) ? data.players : []).map(uuid => ({ uuid })) })
+        for (const key of keys) stream.players.delete(key)
+      }
+    }
+  },
+  {
+    id: 'reference-before-creation',
+    what: 'an unload or an entity frame for something the stream never created',
+    warns: ['skippingEntity', 'unstated'],
+    frames: ['login', 'map_chunk', 'unload_chunk', ...SPAWN_FRAMES, ...ENTITY_REFERENCE_FRAMES],
+    check (stream, frame) {
+      const data = frame.data ?? {}
+      // A creation names no record to look for: the login is the client's own entity and a
+      // spawn is the body the frames after it name.
+      if (frame.name === 'login' || SPAWN_FRAMES.has(frame.name)) return null
+      if (frame.name === 'unload_chunk') {
+        const chunk = chunkOf(data)
+        if (chunk === null) return null
+        if (stream.chunks.has(chunkKey(chunk.x, chunk.z))) return null
+        return { problem: 'unload of chunk ' + chunkKey(chunk.x, chunk.z) + ' which the stream never sent', warning: 'unstated' }
+      }
+      const ids = frame.name === 'entity_destroy'
+        ? (Array.isArray(data.entityIds) ? data.entityIds : [])
+        : frame.name === 'set_passengers'
+          ? [data.entityId, ...(Array.isArray(data.passengers) ? data.passengers : [])]
+          : [data.entityId]
+      const unknown = ids.map(id => (id === null || id === undefined ? null : String(id)))
+        .filter(id => id !== null && !stream.entities.has(id))
+      if (unknown.length === 0) return null
+      return { problem: 'entity ' + unknown.join(', ') + ' was never created by the stream', warning: 'skippingEntity' }
+    },
+    record (stream, frame) {
+      const data = frame.data ?? {}
+      if (frame.name === 'login' || SPAWN_FRAMES.has(frame.name)) {
+        if (data.entityId !== null && data.entityId !== undefined) stream.entities.add(String(data.entityId))
+        return
+      }
+      if (frame.name === 'map_chunk') {
+        const chunk = chunkOf(data)
+        if (chunk !== null) stream.chunks.add(chunkKey(chunk.x, chunk.z))
+      }
+    }
+  }
+])
+
+// The records one channel's stream creates, before any rule reads them.
+function newStream () {
+  return {
+    square: { x: null, z: null, radius: null },
+    objectives: new Set(),
+    teams: new Set(),
+    chunks: new Set(),
+    entities: new Set(),
+    players: new Set(),
+    openBatches: []
+  }
+}
+
+// The client's own evidence, as a clause a failure can end with. A rule the observation holds no
+// line for says that, rather than borrowing another rule's line.
+function evidence (id) {
+  const { kind, line } = CLIENT_WARNINGS[id]
+  if (kind === 'log') return 'the client logs "' + line + '"'
+  if (kind === 'screen') return 'the client will not leave the "' + line + '" screen'
+  return 'the observation holds no client line for this one (' + line + '), and nothing here claims what the client does with it'
+}
+
+function finding (rule, found, index, name) {
+  return {
+    rule: rule.id,
+    warns: found.warning,
+    index,
+    name,
+    problem: found.problem,
+    message: rule.id + ' at frame ' + index + ' (' + name + '): ' + found.problem + ' — ' + evidence(found.warning)
+  }
+}
+
+// The one answer: every frame walked once, every rule asked once, and one finding per broken
+// rule that names both.
+//
+// `version` is the protocol version whose table decoded the stream, and it is not defaulted: the
+// player-typed spawn rule reads that version's entity type, and a stream audited against
+// another version's table would be a rule reading the wrong number. CLIENT_OBSERVATION's
+// version is the client the warnings were collected from, which is a different question.
+export function auditClientFrames (frames, { version } = {}) {
+  if (!Array.isArray(frames)) {
+    throw new TypeError('auditClientFrames takes the frames one channel received, as an array of { name, data }')
+  }
+  if (typeof version !== 'string' || version === '') {
+    throw new TypeError('auditClientFrames takes the protocol version that decoded the stream, as { version }')
+  }
+  const rules = FRAME_RULES.map(rule => rule.id)
+  if (frames.length === 0) {
+    // Not a pass. A channel that received nothing is a fact, and an audit over nothing is not
+    // a green: the run that hands this an empty list has no stream to report.
+    return {
+      ok: false,
+      empty: true,
+      frames: 0,
+      rules,
+      findings: [],
+      message: 'audit over an empty frame list: a channel that received nothing is a fact, and an audit over nothing is not a green'
+    }
+  }
+  const stream = newStream()
+  const findings = []
+  for (let index = 0; index < frames.length; index++) {
+    const frame = frames[index] ?? {}
+    const name = frame.name ?? null
+    // Every check first, against the stream as it was before this frame, and then every record
+    // this frame makes. A creation therefore never satisfies its own requirement.
+    for (const rule of FRAME_RULES) {
+      if (!rule.frames.includes(name)) continue
+      const found = rule.check?.(stream, frame, { index, version }) ?? null
+      if (found !== null) findings.push(finding(rule, found, index, name))
+    }
+    for (const rule of FRAME_RULES) {
+      if (!rule.frames.includes(name)) continue
+      rule.record?.(stream, frame, index)
+    }
+  }
+  for (const rule of FRAME_RULES) {
+    for (const found of rule.atEnd?.(stream, frames) ?? []) {
+      findings.push(finding(rule, found, found.index, frames[found.index]?.name ?? null))
+    }
+  }
+  // The findings are in the stream's order, so a reader follows the frames. A rule answered at
+  // the end of the walk (a batch nothing closed) lands at the frame that opened it, which is
+  // the frame to look at.
+  findings.sort((left, right) => left.index - right.index)
+  return {
+    ok: findings.length === 0,
+    empty: false,
+    frames: frames.length,
+    rules,
+    findings,
+    message: findings.length === 0
+      ? frames.length + ' frames, and no rule broken'
+      : frames.length + ' frames, ' + findings.length + ' finding' + (findings.length === 1 ? '' : 's') +
+        ': ' + findings.map(entry => entry.message).join('; ')
+  }
+}

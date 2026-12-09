@@ -1542,6 +1542,42 @@ first dial and its target warms in five seconds.
   role split: the lane's first client is the body's driver, and a spectator is
   `test/legs/spectator-frames.test.js`'s question.
 
+- `O81` every frame the first client received passes the client's own rules, and the audit
+  is not over an empty stream (#1201). The table and the walk are
+  `test/support/client-frame-audit.js`, which is the list of rules, and the header there states
+  what each one answers rather than this page restating them. Each rule names the warning line
+  it comes from, and those lines are an observation of a vanilla client, dated and versioned in
+  the module beside the table.
+
+  Every bug in the stuck-screen family was a frame a vanilla client receives and cannot use,
+  and the client writes a line about each one: *Ignoring chunk since it's not in the view
+  range*, *Received packet for unknown scoreboard objective*, *Ignoring player info update for
+  unknown player*. The gate read none of them, so its oracle was this repo's belief about the
+  client instead of the client. The point of the table is that the next bug of the family
+  fails here without anybody remembering to write a check for it: `O79` asks one question
+  about one square and two chunks, and this asks every rule about every frame.
+
+  The stream is the first client's join, from the replay it was handed and the frames that
+  arrived live, recorded as `{ name, data }` from the client's own packet events. A frame the
+  leg withheld is absent from it, which is the right input: the rules are about what a client
+  read. A finding names the rule, the frame's position and name, and the record or coordinate
+  it is about; a run that reads "audit failed" would have to re-run to find out what failed.
+
+  An empty list is a finding and not a pass. A channel that received nothing is a fact about
+  the run, and an audit over nothing proves nothing, so the check fails on that answer too.
+
+  What it caught on the way in: `O52`'s own fixture wrote `action: 'add_player'`, which the
+  protocol data encodes as a mask of zero, so the frame the rung wrote was a tab-list update
+  for a player nobody had announced. The audit named the rule and the frame, and the fixture
+  now writes `ADD_PLAYER_ONLY`, the shape the proxy's own skin frame writes.
+
+  What it cannot prove. What a client **draws**: a skin, a puppet's render, whether a person
+  sees another player. That stays the two-client witness (#634). And the scoreboard and team
+  rules have no frame on this lane at all — the fake backend sends none — so they are held by
+  `test/ladder/client-frame-audit.test.js`, which cases each rule against the frame its
+  warning is about, and by the real landing in `test/legs/spectator-frames.test.js`, which
+  audits a landed spectator's real frames and then breaks that stream on purpose.
+
 ## The client parity rung
 
 `mise run parity:run` answers one question: what does a client that joined a
