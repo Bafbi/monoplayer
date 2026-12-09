@@ -1175,6 +1175,13 @@ frontLeg = {                      // a body's channels: its driver and its spect
 }
 ```
 
+A raw write says what it writes. `writeRaw` takes the frame's bytes and the `meta` that
+names them, and the meta is required (#1151). A write that names no state, or no frame, is
+refused there and counted as `front.clientboundMetaMissing`, never written. Every per-frame
+check on that path reads the meta, so a write without one has no answer there. The refusal
+writes one `clientboundMetaMissing` record, carrying whichever of the two fields the write
+gave and null for the one it did not.
+
 A write without `channel` goes to every channel on the body: its driver, and the
 spectators watching it. A write with one goes to that connection alone, which is
 how a spectator is handed its body's replay without the driver receiving it twice. A

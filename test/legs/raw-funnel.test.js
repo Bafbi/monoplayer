@@ -12,15 +12,30 @@
 //
 // The idiom is the repo's own: read the file, count the literal, assert the count
 // (test/ladder/rig.test.js, test/service/wire-leg-to-core.test.js).
+//
+// #1151 adds one behaviour, because a refusal can be counted by a source read and never run:
+// one offline lane with one real protocol client, in play, where two writes of the same bytes
+// are made — one that names nothing, and one that names the frame.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import mc from 'minecraft-protocol'
+
+import { createOfflineFrontLeg } from '../../src/legs/live-front.js'
+import { offlineUuid } from '../../src/legs/offline-identity.js'
+import { readConfigurationBaseline } from '../../src/legs/configuration-baseline.js'
+import { settleUntil } from '../support/settle.js'
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const LEG = path.join(ROOT, 'src', 'legs', 'live-front.js')
 const count = (source, literal) => source.split(literal).length - 1
+
+const VERSION = '26.2'
+const NAME = 'Probe'
+const BODY = 'sky:25565'
+const KEEP_ALIVE_ID = 42n
 
 test('#602 the leg has one raw funnel, and no second writer beside it', () => {
   const source = fs.readFileSync(LEG, 'utf8')
@@ -169,4 +184,164 @@ test('#820 the closed-socket refusal is one predicate, one count and one line on
   assert.equal(count(packetPath, 'refuseClosedSocket(client'), 1,
     'and the packet path asks it before the library writes the packet object')
 })
+
+// #1151: a raw write says what it wrote. The per-frame checks this funnel asks all read the
+// meta, and every one of them skips a write that named nothing: the policy backstop asks only
+// a play or configuration frame, the state rule answers false for a null state, and the
+// reconfiguration hold reads `meta?.state`. So the funnel asks for the meta first, beside the
+// four refusals above and in the same shape: one predicate, one count, one line.
+test('#1151 the missing-meta refusal is one predicate, one count and one line, asked first', () => {
+  const source = fs.readFileSync(LEG, 'utf8')
+
+  assert.equal(count(source, 'function refuseMissingMeta ('), 1,
+    'the rule that a raw write names what it wrote is one predicate')
+  assert.equal(count(source, 'metrics.clientboundMetaMissing++'), 1,
+    'the count is bumped in one function, so the count and the line cannot disagree')
+  assert.equal(count(source, "record(client, 'clientboundMetaMissing'"), 1,
+    'and the line is written there too')
+
+  const funnel = source.slice(
+    source.indexOf('function writeRawTo ('),
+    source.indexOf('const sent = emitCheckedRaw')
+  )
+  assert.ok(funnel.length > 0, 'the seam this guard reads is still the leg\'s own')
+  assert.equal(count(funnel, 'refuseMissingMeta(client'), 1,
+    'the funnel asks it once, so a nameless write is refused on the one path every raw frame takes')
+
+  // And it is asked before the three checks that read the meta. A refusal placed after them
+  // would leave a nameless write to whichever of them happened to tolerate a null, which is
+  // the hole this ticket found.
+  const refusedAt = funnel.indexOf('refuseMissingMeta(client')
+  for (const check of ['mayCrossToFront(', 'refuseStateMismatch(client', 'pendingReconfiguration']) {
+    const at = funnel.indexOf(check)
+    assert.notEqual(at, -1, 'the funnel still asks ' + check + ', which is one of the checks the meta feeds')
+    assert.ok(refusedAt < at,
+      'the meta is asked before ' + check + ': a nameless write must be refused before a check that ' +
+        'cannot read it is asked')
+  }
+})
+
+// The behaviour: no client holds the body, so nothing is refused at all; the refusal is per
+// socket, like the other five, and that grain is the funnel's. So the case drives one real
+// channel, in play, and pairs two writes of the same bytes: one that names nothing, refused,
+// and one that names the frame, delivered. A test that never lands a client would pass with a
+// refusal that never runs.
+test('#1151 a raw write that names nothing is refused and counted, and the same bytes named reach the client', async () => {
+  await withLane(async ({ leg, keepAlives, lines, clientErrors }) => {
+    const buffer = keepAliveFrame()
+    const refusedBefore = leg.metrics.clientboundMetaMissing
+    const policyBefore = leg.metrics.policyRefused
+    const stateBefore = leg.metrics.stateRefused
+    const deliveredBefore = leg.channels[0].delivered.frames
+    const mark = lines.length
+
+    assert.equal(leg.writeRaw(buffer), false,
+      'a write that names no state and no frame never reaches the wire')
+    assert.equal(leg.metrics.clientboundMetaMissing, refusedBefore + 1, 'and the leg counts the refusal')
+    assert.equal(leg.metrics.policyRefused, policyBefore,
+      'the policy is not asked: a frame that named a state it could not pass is a different cause')
+    assert.equal(leg.metrics.stateRefused, stateBefore, 'nor is the state rule')
+    assert.equal(leg.channels[0].delivered.frames, deliveredBefore,
+      'the channel is told about no frame it did not receive')
+
+    const recorded = lines.slice(mark).filter(line => line.event === 'clientboundMetaMissing').map(line => line.fields)
+    assert.equal(recorded.length, 1, 'and the leg says so, once, on its own record')
+    assert.deepEqual(
+      { path: recorded[0].path, state: recorded[0].state, name: recorded[0].name },
+      { path: 'raw', state: null, name: null },
+      'the line names the absence rather than a frame: the two fields a frame would fill are null'
+    )
+
+    // Half a meta is the same absence and not the same evidence. A write that knew the phase
+    // and forgot the frame is refused too, and its line keeps the half it was told, so an
+    // operator reading the record can tell the two callers apart.
+    const halfMark = lines.length
+    assert.equal(leg.writeRaw(buffer, { state: 'play' }), false,
+      'a write that names the state and no frame is refused')
+    assert.equal(leg.metrics.clientboundMetaMissing, refusedBefore + 2, 'and counted')
+    const half = lines.slice(halfMark).filter(line => line.event === 'clientboundMetaMissing').map(line => line.fields)
+    assert.equal(half.length, 1, 'once')
+    assert.deepEqual(
+      { path: half[0].path, state: half[0].state, name: half[0].name },
+      { path: 'raw', state: 'play', name: null },
+      'and the line keeps the state the write gave, with the name it did not'
+    )
+
+    // The control, on the same socket and the same bytes: a write that says what it wrote
+    // passes, so the refusal above is the absence and not the frame.
+    assert.equal(leg.writeRaw(buffer, { state: 'play', name: 'keep_alive' }), true,
+      'the same bytes named reach the client')
+    await settleUntil(() => keepAlives.length === 1, 'the frame at the client', 15_000)
+    assert.equal(leg.channels[0].delivered.frames, deliveredBefore + 1,
+      'and the channel counts the frame its socket took')
+    assert.equal(leg.metrics.clientboundMetaMissing, refusedBefore + 2, 'the named write is not a third refusal')
+    assert.deepEqual(clientErrors, [], 'and the client read the frame')
+  })
+})
+
+// One offline lane, one real client landed as a spectator of one body, so there is a channel
+// to write to and a play state to write in. The rig is test/legs/closing-socket.test.js's.
+async function withLane (run) {
+  const baseline = readConfigurationBaseline()
+  assert.notEqual(baseline, null, 'src/legs/configuration-baseline/26.2.json is committed')
+  const lines = []
+  const dialogs = []
+  const keepAlives = []
+  const clientErrors = []
+  const leg = createOfflineFrontLeg({
+    host: '127.0.0.1',
+    port: 0,
+    version: VERSION,
+    offlineWhitelist: [offlineUuid(NAME)],
+    configurationBaseline: baseline,
+    pickerServers: () => ({ source: 'allowed', reason: null, rows: [{ name: BODY }] }),
+    getSnapshotConfig: () => baseline.replayFrames,
+    wireMode: 'off',
+    log: (event, fields) => lines.push({ event, fields })
+  })
+  let bot = null
+  try {
+    const { port } = await leg.listen()
+    leg.setLoginStartHandler(() => ({ allowed: true, picker: true }))
+    leg.setSpectateBody(({ body }) => ({ watching: true, body }))
+    leg.setSpectatorAttach(() => ({ watching: true }))
+    leg.setConnectClaimedBody(() => ({ connected: true, warm: true }))
+    leg.setCoreAttach(() => ({ attached: true, replayed: 0 }))
+    bot = mc.createClient({
+      host: '127.0.0.1', port, username: NAME, version: VERSION, auth: 'offline', keepAlive: false
+    })
+    bot.on('error', error => clientErrors.push(String(error?.message ?? error)))
+    bot.on('show_dialog', () => dialogs.push(true))
+    bot.on('keep_alive', packet => keepAlives.push(packet))
+    await settleUntil(
+      () => leg.metrics.allowed === 1 && dialogs.length === 1,
+      'the picker dialog at the client',
+      15_000
+    )
+
+    const landing = leg.spectate({ username: NAME, body: BODY, server: BODY })
+    assert.equal(landing.watching, true, 'the body lands the client it named: ' + JSON.stringify(landing))
+    // The order the landing's own phase ends in: the client answers its finish, and the
+    // spectator attach call-in follows it. Waiting for the call-in is what makes the socket
+    // a play-state socket, which is the state both writes above need.
+    await settleUntil(
+      () => leg.channels.length === 1 && leg.metrics.spectatorJoins === 1,
+      'the channel the landing opened, in play',
+      15_000
+    )
+    assert.deepEqual(clientErrors, [], 'the landing wrote no frame the client could not read')
+
+    return await run({ leg, keepAlives, clientErrors, lines })
+  } finally {
+    try { bot?.socket?.destroy() } catch { /* the client was already gone */ }
+    await leg.close()
+  }
+}
+
+// The frame both writes carry: one play-state frame as the wire carries it, built by the
+// library's own serializer so the client decodes what this file wrote.
+function keepAliveFrame () {
+  return mc.createSerializer({ state: 'play', isServer: true, version: VERSION })
+    .createPacketBuffer({ name: 'keep_alive', params: { keepAliveId: KEEP_ALIVE_ID } })
+}
 

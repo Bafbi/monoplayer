@@ -442,6 +442,31 @@ for (const { table, leg, rows } of INTERFACES) {
   })
 }
 
+// #1151: a raw write says what it wrote, and the section says so. The claim cannot live in
+// either fenced block above, which hold bare call-in names: a shape written there fails the
+// case that refuses one. So it is prose beside the rule about the channel a write reaches, and
+// this case reads the two names it has to carry — the member, and the counter the leg bumps for
+// a write that named nothing.
+test('#1151 the interface section says a raw write must say what it wrote', () => {
+  const section = interfaceSection()
+  const paragraphs = section.split(/\n\s*\n/).map(block => block.trim())
+    .filter(block => block.includes('`writeRaw`') && block.includes('`meta`'))
+  assert.equal(paragraphs.length, 1,
+    'the interface section has one paragraph naming `writeRaw` and `meta`, which is where a reader ' +
+      'learns what a raw write has to carry. Found ' + paragraphs.length + '.')
+  assert.match(paragraphs[0], /\brequired\b/,
+    'that paragraph says the meta is required. A write that names nothing skips the policy backstop, the ' +
+      'state rule and the reconfiguration hold, which is the hole #1151 closed.')
+  // The counter, as `front.<field>`, compared to the field the leg declares. The page names a
+  // series an operator charts, so the name is read off the page and held to the leg's own object
+  // rather than to a second spelling here.
+  const counter = /`front\.([A-Za-z][A-Za-z0-9]*)`/.exec(paragraphs[0])
+  assert.notEqual(counter, null, 'the paragraph names the counter a refused write is counted in, as `front.<field>`')
+  assert.ok(read('src/legs/live-front.js').includes(counter[1] + ': 0'),
+    'src/legs/live-front.js declares ' + counter[1] + ', the counter the page names. A page naming `front.' +
+      counter[1] + '` for a field the leg does not have is a reader charting nothing.')
+})
+
 // The members no table names, held to the two things that own them (#690, #712).
 //
 // #606 held the two call-in tables: the section names the rows and states no shape. The
