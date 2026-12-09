@@ -250,10 +250,10 @@ answer, and no cell here repeats it.
 
 | Decision | Cache | Relay live | Replay | Use |
 |---|---|---|---|---|
-| `state` | yes | yes | yes | ordinary game state, `PLAY_ORDINARY` |
+| `state` | yes | yes | yes | ordinary game state, `PLAY_ORDINARY` and `CONFIG_ORDINARY` |
 | `cache_only` | yes | no | yes | kept for an attach replay, never relayed live, `PLAY_CACHE_ONLY` |
 | `live_only` | no | yes | no | relayed while a client is attached, never replayed, `PLAY_LIVE_ONLY` |
-| `per_leg` | no | no | no | owned by each connection, `PLAY_PER_LEG` |
+| `per_leg` | no | no | no | owned by each connection, `PLAY_PER_LEG` and `CONFIG_PER_LEG` |
 | `block` | no | no | no | connection control, `PLAY_BLOCK`, plus `CONFIG_BLOCK` in configuration |
 | `control` | no | yes | no | answered by the human, `CONTROL_FRAMES` with `RESOURCE_PACK_FRAMES` |
 
