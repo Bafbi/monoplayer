@@ -13,7 +13,31 @@
 // to it, and test/observability/telemetry-doc.test.js compares a record's row to it. The two
 // disagreeing about what a field name is would be a guard quiet on one side of a rename.
 //
+// documentedRow is that reader's other half (#1186): the lines one row's group spans. A guard that
+// asks what a row states needs the row and the lines it continues, and neither the whole page (which
+// answers a different question) nor one line (which loses a row continued below it).
+//
 // Not a test file: `mise run test` runs `test/*/*.test.js`, so nothing here runs on its own.
+
+// The first cell's backticked names, which is the Field column and nothing else.
+const fieldNames = line => [...((line.split('|')[1]) ?? '').matchAll(/`([^`]+)`/g)].map(match => match[1])
+
+// The lines one row's group spans: the row, and each line below it that opens with a `.field`
+// sibling. The first line that spells its own first field in full opens another group, and a line
+// with no Field cell ends the table, so the span stops at whichever comes first. Answers null for a
+// row the page does not hold, so a caller decides what a missing row means.
+export function documentedRow (doc, row) {
+  const lines = doc.split('\n')
+  const at = lines.findIndex(line => line.startsWith(row))
+  if (at === -1) return null
+  let last = at
+  while (last + 1 < lines.length) {
+    const names = fieldNames(lines[last + 1])
+    if (names.length === 0 || !names[0].startsWith('.')) break
+    last += 1
+  }
+  return lines.slice(at, last + 1).join('\n')
+}
 
 export function documentedFields (doc, marker) {
   const found = []
@@ -21,7 +45,7 @@ export function documentedFields (doc, marker) {
   for (const line of doc.split('\n')) {
     const cells = line.split('|')
     if (cells.length < 3) continue
-    const names = [...(cells[1] ?? '').matchAll(/`([^`]+)`/g)].map(match => match[1])
+    const names = fieldNames(line)
     if (names.length === 0) group = null
     for (const name of names) {
       if (name.startsWith('.')) {

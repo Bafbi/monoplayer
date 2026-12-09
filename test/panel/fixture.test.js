@@ -17,6 +17,7 @@ import { parseFixture } from '../../src/panel/fixture.js'
 import { startPanel } from '../../src/panel/start.js'
 import { activity } from '../../src/panel/activity.js'
 import { createPanelHandler } from '../../src/panel/server.js'
+import { literalNames } from '../support/source-scan.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const FIXTURE = path.join(HERE, 'fixtures', 'panel.json')
@@ -233,6 +234,41 @@ test('the committed fixture holds the states a reviewer has to see', () => {
   assert.ok(withEntries !== undefined)
   for (const player of whitelists.get(withEntries.name).document.players) {
     assert.match(player.addedAt, /^\d{4}-\d{2}-\d{2}T/, 'every entry carries the time it was added')
+  }
+})
+
+// #1185: the recording's metrics block is the object a lane publishes, and nothing held the two
+// together. #1123 and #1164 each added a counter, and the fixture kept the pack family a counter
+// short each time: a recording nobody compares is a page beside it that disagrees. The heartbeat
+// publishes `metrics: { ...core.metrics }` (src/service/start-live.js), so a recorded heartbeat
+// carries every name the literal src/service/monoplayer.js declares and none it does not.
+//
+// Both directions, because a count of the names stays green with the wrong ones (#727). What it
+// does not read: the values. A recording's numbers are a moment, and this asks only which counters
+// that moment has.
+const SERVICE = fs.readFileSync(path.join(HERE, '..', '..', 'src', 'service', 'monoplayer.js'), 'utf8')
+
+test('#1185 the recorded heartbeat carries every counter the service declares, and no other', () => {
+  const { facts } = parseFixture(fs.readFileSync(FIXTURE, 'utf8'))
+  const declared = literalNames(SERVICE, 'const metrics = {',
+    'the metrics object in src/service/monoplayer.js')
+  assert.ok(declared.length > 10,
+    'the service declares the metrics object, and this reads ' + declared.length + ' names of it')
+
+  const recorded = [...facts].filter(([, fact]) => fact.heartbeat !== null)
+  assert.ok(recorded.length > 0, 'the recording holds a heartbeat, which is the group this asks about')
+  for (const [name, fact] of recorded) {
+    const counters = Object.keys(fact.heartbeat.metrics ?? {})
+    const missing = declared.filter(counter => !counters.includes(counter))
+    assert.deepEqual(missing, [],
+      'the recording\'s heartbeat for ' + name + ' omits ' + missing.join(', ') + ', which ' +
+        'src/service/monoplayer.js declares: add ' + (missing.length === 1 ? 'it' : 'them') +
+        ' with a value that could have been recorded')
+    const extra = counters.filter(counter => !declared.includes(counter))
+    assert.deepEqual(extra, [],
+      'the recording\'s heartbeat for ' + name + ' carries ' + extra.join(', ') + ', which ' +
+        'src/service/monoplayer.js declares nowhere: delete ' + (extra.length === 1 ? 'it' : 'them') +
+        ', or add the counter the service counts')
   }
 })
 

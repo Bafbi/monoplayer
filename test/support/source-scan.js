@@ -1,7 +1,8 @@
-// The source scans the guard tests share (#764, #847): a block, a declaration, a call, and the
-// names a block's own depth holds, plus the case titles a test file writes. A guard that reads a
-// source file as text imports one of these, and every walk they are built on is private to this
-// module. The exports below are the list.
+// The source scans the guard tests share (#764, #847): a block, a declaration, a call, the names a
+// block's own depth holds, and the case titles a test file writes. The names are read two ways: a
+// line at a time (topLevelNames), and in any layout (literalNames). A guard that reads a source file
+// as text imports one of these, and every walk they are built on is private to this module. The
+// exports below are the list.
 //
 // One copy, because a scan that stops matching the file it reads keeps passing. #710's
 // rule is that a source scan proves a branch is mentioned and never that it runs; a scan
@@ -14,8 +15,9 @@
 // A scan that reads a block or a call throws, naming the byte or the thing it looked for,
 // rather than returning a partial read: a case that passes on an empty list is the defect these
 // guards exist to catch. A literal that holds no name is the one answer that is [] rather than a
-// throw, because a literal can be partial by nature. topLevelNames and payloadNames each say in
-// their own comment what they do not read, and payloadNames throws for a shape it cannot name.
+// throw, because a literal can be partial by nature. topLevelNames, literalNames and payloadNames
+// each say in their own comment what they do not read, and the two that read a part of one text
+// throw for a shape neither can name.
 // test/tooling/manifest-reader.js states the same policy for the manifests it reads.
 //
 // Not a test file: `mise run test` runs `test/*/*.test.js`, so nothing here runs on its own.
@@ -72,7 +74,8 @@ export function blockAfter (source, marker, what) {
 //
 // A literal written on one line is one field to this reader, whatever its commas say, and the
 // shorthand that closes a multi-line literal carries no comma and is not read. A case that must
-// read either splits the block's body itself (#861).
+// read either reads it with literalNames below, which splits a literal's body and so reads both
+// (#861 is the hole this reader keeps).
 export function topLevelNames (body) {
   const names = []
   let inner = 0
@@ -82,6 +85,44 @@ export function topLevelNames (body) {
       if (named !== null) names.push(named[1])
     }
     inner += (line.match(/\{/g) ?? []).length - (line.match(/\}/g) ?? []).length
+  }
+  return names
+}
+
+// The names a literal declares at its own depth, whatever layout the literal is written in:
+// `marker` is what opens it, and the fields are the parts its top-level commas separate. A name
+// inside an object the literal carries is not one of these, and a value holding a comma is one
+// field and not two.
+//
+// This is the reader for a metrics literal a guard holds to a doc row (#1186). topLevelNames
+// answers the same question a line at a time and reads a one-line literal as one field, which its
+// own comment states as a limit; two literals under src/ are written on one line, and a guard that
+// reads a counter family has to read them. So the names are split here instead, by the loop below
+// that payloadNames reads its own payload through.
+//
+// What it does not read: a spread, a key that is not an identifier, and a brace inside a string.
+// Its limits are payloadNames' limits, because it is the same two scans over the same text.
+export function literalNames (source, marker, what) {
+  return literalFieldNames(cutComments(blockAfter(source, marker, what).body), what)
+}
+
+// The field names a block body declares at its own depth: the one read both readers here make. A
+// trailing comma and a comment line cut to nothing leave a part that names no field, and a spread
+// or a key that is not an identifier is a throw rather than an answer short of the truth.
+function literalFieldNames (body, what) {
+  const names = []
+  for (const part of splitTopLevel(body)) {
+    if (part === '') continue
+    if (part.startsWith('...')) {
+      throw new Error('source scan: ' + what + ' spreads ' + part +
+        ', so this reader cannot name the fields it carries. Read them off the object the spread builds, or teach this scan that shape')
+    }
+    const named = part.match(/^([A-Za-z_$][\w$]*)\s*(?::|$)/)
+    if (named === null) {
+      throw new Error('source scan: ' + what + ' writes a field this reader cannot name: ' + part +
+        '. A quoted key or a method is a name no guard can compare, so write it as an identifier')
+    }
+    names.push(named[1])
   }
   return names
 }
@@ -115,7 +156,8 @@ export function topLevelNames (body) {
 // characters, so `{ reason: 'a } b', puppet: name }` ends at the brace in the string. No payload
 // under src/ writes one, and #1037 owns it.
 //
-// topLevelNames is the other reader of a literal's names, and it reads a line at a time: it exists
+// topLevelNames and literalNames are the other readers of a literal's names, and topLevelNames reads
+// a line at a time: it exists
 // for the multi-line payloads docs/telemetry.md is held against, its own comment says what it does
 // not read, and #861 owns the hole there. #999 moved two guards to this reader,
 // test/tooling/transparency-skin-fields.test.js and test/panel/record-doc.test.js, and
@@ -136,22 +178,7 @@ export function payloadNames (call, what) {
   if (!payload.startsWith('{')) {
     throw new Error('source scan: ' + what + ' does not pass a payload literal, so its fields cannot be read here')
   }
-  const names = []
-  for (const part of splitTopLevel(blockSpan(cutComments(payload), 0, what).body)) {
-    // A trailing comma leaves an empty part, and that is the one part that names nothing.
-    if (part === '') continue
-    if (part.startsWith('...')) {
-      throw new Error('source scan: ' + what + ' spreads ' + part +
-        ', so this reader cannot name the fields it carries. Read them off the object the spread builds, or teach this scan that shape')
-    }
-    const named = part.match(/^([A-Za-z_$][\w$]*)\s*(?::|$)/)
-    if (named === null) {
-      throw new Error('source scan: ' + what + ' writes a field this reader cannot name: ' + part +
-        '. A quoted key or a method is a name no guard can compare, so write it as an identifier')
-    }
-    names.push(named[1])
-  }
-  return names
+  return literalFieldNames(blockSpan(cutComments(payload), 0, what).body, what)
 }
 
 // A piece of source with its comments cut out, so neither the brace match nor the comma split reads

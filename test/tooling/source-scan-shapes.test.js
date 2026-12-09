@@ -31,7 +31,7 @@ import assert from 'node:assert/strict'
 import * as scan from '../support/source-scan.js'
 
 const {
-  blockSpan, blockAfter, topLevelNames, payloadNames, countedSites,
+  blockSpan, blockAfter, topLevelNames, literalNames, payloadNames, countedSites,
   signatureSpan, functionSpan, functionBody, callSpans, endSites, testTitles
 } = scan
 
@@ -42,6 +42,7 @@ const CASE = {
   blockSpan: 'blockSpan reads the block that opens at an offset',
   blockAfter: 'blockAfter reads the first block at or after a marker',
   topLevelNames: 'topLevelNames reads a literal at its own depth and not a nested literal key',
+  literalNames: 'literalNames reads a literal at its own depth in either layout, and refuses a field it cannot name',
   payloadNames: 'payloadNames reads a shorthand payload',
   countedSites: 'countedSites reads every refusal site, and a site spelled around the scan is not one',
   signatureSpan: 'signatureSpan reads a body from the brace that closes the parameter list',
@@ -119,6 +120,47 @@ registers('topLevelNames', () => {
     'a shorthand line that closes a multi-line literal carries no comma, so it is not read')
   assert.deepEqual(topLevelNames(''), [],
     'a literal with nothing in it names nothing, which is an answer rather than a refusal')
+})
+
+// #1186: the reader the two counter-family cases call. A metrics literal is written both ways
+// under src/, so the one-line shape below is the shape this reader exists for; topLevelNames'
+// case above pins its own limit on the same text.
+const METRICS = [
+  'export function makeCore () {',
+  '  const metrics = {',
+  '    framesCached: 0,',
+  '    // #717: a comment beside a counter, with a comma of its own.',
+  '    refused: 0,',
+  '    byName: {',
+  '      chat: 0',
+  '    },',
+  '    slice: name.slice(0, 100)',
+  '  }',
+  '  return metrics',
+  '}'
+].join('\n')
+
+registers('literalNames', () => {
+  assert.deepEqual(literalNames(METRICS, 'const metrics = {', 'the metrics literal'),
+    ['framesCached', 'refused', 'byName', 'slice'],
+    "a field at the literal's own depth is read, a nested literal contributes its own name and " +
+      "none of its keys, and a comma inside a comment or a call is not a field")
+  assert.deepEqual(literalNames('const metrics = { denied: 0, byReason: {}, allowed: 0 }',
+    'const metrics = {', 'the one-line literal'),
+  ['denied', 'byReason', 'allowed'],
+  'a literal written on one line is read field by field, which is the layout topLevelNames reads as one field')
+  assert.deepEqual(literalNames('const metrics = {}', 'const metrics = {', 'the empty literal'), [],
+    'a literal with nothing in it names nothing, which is an answer rather than a refusal')
+
+  assert.throws(() => literalNames("const metrics = { 'a-b': 1 }", 'const metrics = {', 'the quoted key'),
+    /the quoted key writes a field this reader cannot name: 'a-b': 1/,
+    'a key no guard can compare is a throw that names it, not a field read short')
+  assert.throws(() => literalNames('const metrics = { ...counters }', 'const metrics = {', 'the spread'),
+    /the spread spreads \.\.\.counters/,
+    'a spread is a set of names built at run time, so it is refused rather than read as empty')
+  assert.throws(() => literalNames(METRICS, 'const other = {', 'the missing literal'),
+    /the missing literal is not in the source/,
+    'a marker the source does not hold throws, so a case cannot read the file first brace and pass')
 })
 
 registers('payloadNames', () => {
