@@ -106,7 +106,9 @@ test('#1119 a replayed frame carries the cache\'s buffer, so N channels share on
 // pack holder: `src/core/pending-resource-pack.js` says in its own header that a pack is
 // kept out of the cache on purpose. A frame that big is held by whichever holder claims its
 // name, and for a resource pack that is `createPendingResourcePacks`, which
-// `mise run heap -- pack` measures at one copy per entry with no entry cap (#1123).
+// `mise run heap -- pack` measures at one copy per entry. That holder is bounded in entries
+// (#1123): the pack held longest goes when a session outgrows the bound, so what this lane can
+// retain there is the bound's number of frames and no more.
 //
 // Proved by running it, and not by reading it: the buffer below is not a packet at all, so
 // a checker that parsed before it measured would answer `parse_error`. It answers

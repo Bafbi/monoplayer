@@ -345,9 +345,10 @@ function replay () {
     verdict: verdictOf({ residue }) })
 }
 
-// n held resource packs. The holder keeps each frame verbatim, one entry per uuid, and
-// nothing counts the entries: "one per uuid" is a bound only if the server is polite.
-// Read in external, because a pack this size is allocated outside the V8 heap.
+// n held resource packs. The holder keeps each frame verbatim, one entry per uuid, and it is
+// bounded in entries (#1123), oldest dropped first. This verb raises the bound to the count it
+// was asked for, so what it prints is the cost of a frame and not the point where that bound
+// bit. Read in external, because a pack this size is allocated outside the V8 heap.
 //
 // This measures a HELD pack. It does not measure a REFUSED frame, which is a different
 // fact about the same bytes: the wire checker refuses a frame over `maxFrameBytes` before
@@ -355,7 +356,7 @@ function replay () {
 // what a checked frame costs). The two answer "what does the holder keep" and "what does the
 // check cost", and a row that labels one with the other states a fact nothing measured.
 function pack () {
-  const holder = createPendingResourcePacks()
+  const holder = createPendingResourcePacks({ maxPacks: Math.max(1, Math.ceil(count)) })
   const before = read()
   print({ phase: 'baseline', packBytes: PACK_BYTES, externalMB: mb(before.external) })
 
@@ -378,8 +379,9 @@ function pack () {
     copiesPerPack: Math.round(residue / PACK_BYTES / count * 100) / 100,
     entriesHeld: held,
     freedBy: 'clear(), which an ordinary teardown calls and a followed transfer does not (#1095)',
-    // No threshold here, unlike the other verbs: the holder keeps every frame it is
-    // handed, so the number is the entry count times the pack size by construction.
+    // No threshold here, unlike the other verbs: this verb raised the bound past the count it
+    // was asked for, so the holder keeps every frame it is handed and the number is the entry
+    // count times the pack size by construction.
     verdict: 'retained: ' + held + ' packs and ' + mb(residue) + ' MB of their bytes, held verbatim' })
 
   // The clear is measured, not asserted. A summary that claims an entry count it did not

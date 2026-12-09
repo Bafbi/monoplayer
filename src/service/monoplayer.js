@@ -87,7 +87,7 @@ import { classifyServerbound, capturePose, chatText } from '../core/relay.js'
 import { CHAT_FRAMES, CHAT_MODES, chatRelayAllowed, clientboundPolicy, DECISION } from '../core/clientbound-policy.js'
 import { createPendingDialog } from '../core/pending-dialog.js'
 import { createPendingPlayerInfo } from '../core/pending-player-info.js'
-import { createPendingResourcePacks } from '../core/pending-resource-pack.js'
+import { DEFAULT_MAX_PACKS, createPendingResourcePacks } from '../core/pending-resource-pack.js'
 import { createSession, STATES } from '../core/session.js'
 import { createTransfer, TRANSFER_KINDS } from '../core/transfer.js'
 import { redact } from '../observability/redact.js'
@@ -197,7 +197,16 @@ export const DEFAULT_CONFIG = Object.freeze({
     // maxEntities times maxEntitySlots.
     maxEntityFrames: 32768,
     maxInventories: 32,
-    maxGeneric: 512
+    maxGeneric: 512,
+    // #1123: the packs one session may hold. The three holders outside the cache share one
+    // shape and not one home: `pending-dialog.js` is bounded by replacement to a single dialog,
+    // `pending-player-info.js` by its `maxPlayers` module constant, and this one by a config
+    // key, because #1123 asks for a bound an operator can move. A holder with no bound is the
+    // unbounded ring the cache exists to replace, and "one entry per uuid" was not a bound: the
+    // uuid is the server's to choose, so a server repeating its pack under a new one bought
+    // this lane a frame and a second copy of it. No MONOPLAYER_* variable reaches it, as none
+    // reaches any other key in this section.
+    maxPacks: DEFAULT_MAX_PACKS
   }),
   reconnect: Object.freeze({ delayMs: 1000, attempts: 1, maxDelayMs: 60_000 }),
   // #96: the exact packet journal. Off unless `dir` names a directory.
@@ -381,6 +390,15 @@ export function loadConfig (doc = {}) {
   if (!Number.isInteger(merged.preAuth.deadlineMs) || merged.preAuth.deadlineMs < 1 ||
       merged.preAuth.deadlineMs > MAX_DEADLINE_MS) {
     throw new TypeError('config.preAuth.deadlineMs must be an integer between 1 and ' + MAX_DEADLINE_MS)
+  }
+  // #1123: the pack holder's bound. A count smaller than one holds nothing, and a value that is
+  // not a count is a typo, so both are refused at boot rather than defaulted away, the rule
+  // config.preAuth.maxConnections states. This is the first key in `bounds` checked here: the
+  // cache's own domains read whatever they are handed, and a bound that is not a number leaves
+  // their `while (size > max)` false on every frame, so the domain grows instead of the lane
+  // refusing to start.
+  if (!Number.isInteger(merged.bounds.maxPacks) || merged.bounds.maxPacks < 1) {
+    throw new TypeError('config.bounds.maxPacks must be a positive integer')
   }
   if (typeof merged.skin.showPuppetSkin !== 'boolean') {
     throw new TypeError('config.skin.showPuppetSkin must be a boolean')
@@ -694,6 +712,10 @@ export function createMonoplayer ({
     resourcePacksRemoved: 0,
     resourcePacksAnsweredOnDetach: 0,
     resourcePacksWithheld: 0,
+  // #1123: packs the holder's bound kept out of it, by evicting one to make room or by
+  // refusing the frame when every pack it held was still owed an answer. A drop is not a
+  // pack the server never sent, which is the pair an operator reads apart.
+  resourcePacksDropped: 0,
     brandAnnounced: 0,
     attachesConfiguring: 0,
     configFramesRelayed: 0,
@@ -874,7 +896,9 @@ export function createMonoplayer ({
   // detach and is re-sent on attach. A control dialog is neither cached nor
   // replayed, so this is the one copy and a replay cannot deliver a stale one.
   const pendingDialog = createPendingDialog()
-  const pendingPacks = createPendingResourcePacks()
+  // #1123: the holder's bound is the config document's, so a lane can be given a larger one
+  // without a code change, and the compiled default is what a document that names none gets.
+  const pendingPacks = createPendingResourcePacks({ maxPacks: cfg.bounds.maxPacks })
   // #1030: the backend's own `player_info` adds. The cache may not keep the frame (#1027), and
   // a client skips a player's body until it holds that player's entry, so the copy that makes
   // a spectator's world hold its players is this one.
@@ -1078,7 +1102,11 @@ export function createMonoplayer ({
         state,
         uuid,
         all: dropped.all === true,
-        held: dropped.dropped,
+        // #1123: what the withdrawal took and what the holder still carries are two numbers,
+        // and this record printed the first under the name of the second. `held` is what
+        // an operator reads to answer "is anything still held", so it has to be that.
+        removed: dropped.dropped,
+        held: pendingPacks.size,
         attached: isAttached()
       })
       if (!canReceiveControl(state)) return { relayed: false, dropped: dropped.dropped }
@@ -1087,8 +1115,45 @@ export function createMonoplayer ({
       return { relayed, dropped: dropped.dropped }
     }
     const added = pendingPacks.add({ state, name, buffer, data })
-    metrics.resourcePacksHeld++
-    log('resourcePackHeld', { state, uuid, attached: isAttached(), replaced: added.replaced })
+    // #1123: the bound made room for this frame by dropping what it held longest. One record per
+    // dropped pack, named by uuid, with the state it was held in and the bound that dropped it.
+    for (const gone of added.evicted) {
+      metrics.resourcePacksDropped++
+      log('resourcePackDropped', {
+        state: gone.state,
+        uuid: gone.uuid,
+        answered: gone.answered,
+        reason: 'bound',
+        maxPacks: cfg.bounds.maxPacks,
+        held: pendingPacks.size
+      })
+    }
+    if (added.kept) {
+      metrics.resourcePacksHeld++
+      // #1123: `resourcePacksHeld` counts hold events and cannot answer what is held now, so
+      // the record carries the size the holder is at after this frame.
+      log('resourcePackHeld', {
+        state,
+        uuid,
+        attached: isAttached(),
+        replaced: added.replaced,
+        held: pendingPacks.size,
+        maxPacks: cfg.bounds.maxPacks
+      })
+    } else {
+      // Every pack the holder kept was still owed an answer to the server, so this frame is not
+      // held at all. The client that is attached takes it from the write below; what the bound
+      // costs is the copy a later client would have been offered.
+      metrics.resourcePacksDropped++
+      log('resourcePackDropped', {
+        state,
+        uuid,
+        answered: false,
+        reason: 'bound_unanswered',
+        maxPacks: cfg.bounds.maxPacks,
+        held: pendingPacks.size
+      })
+    }
     // #614: a pack the relay could not hand a spectator. Two cases, one offer:
     //
     //   a configuration-state frame, which a client in play cannot parse and which
@@ -1101,7 +1166,7 @@ export function createMonoplayer ({
     // channel, so it is not offered twice.
     if (state === 'configuration' || !canReceiveControl(state)) {
       for (const spectatorChannel of spectators.keys()) {
-        offerPack({ state, name, buffer, data }, { channel: spectatorChannel })
+        offerPack({ state, name, buffer, data, uuid }, { channel: spectatorChannel })
       }
     }
     if (canReceiveControl(state)) {
@@ -1159,15 +1224,22 @@ export function createMonoplayer ({
     const frames = pendingPacks.list(state)
     if (frames.length === 0) return { sent: 0 }
     let sent = 0
+    const written = []
     for (const frame of frames) {
       try {
-        if (frontLeg.writeRaw(frame.buffer, { state: frame.state, name: frame.name }) !== false) sent++
+        if (frontLeg.writeRaw(frame.buffer, { state: frame.state, name: frame.name }) !== false) {
+          sent++
+          written.push(frame.uuid ?? 'none')
+        }
       } catch (error) {
         log('resourcePackResendFailed', { error: String(error?.message ?? error).slice(0, 200) })
       }
     }
     metrics.resourcePacksResent += sent
-    log('resourcePacksResent', { state, count: sent })
+    // #1123: the packs written, named, beside the count. A count of three next to a holder an
+    // operator believes holds one pack is a question no record could answer, because the count was
+    // all this line carried and the holder's contents were nowhere in the log.
+    log('resourcePacksResent', { state, count: sent, uuids: written.join(',') })
     return { sent }
   }
 
@@ -1184,7 +1256,7 @@ export function createMonoplayer ({
   // (`node tools/protocol.mjs frame 26.1 play toClient add_resource_pack`). Measured: a
   // play-state frame decoded and re-encoded from its own fields is byte-identical, so the
   // re-encode changes the packet id and nothing else.
-  function offerPack ({ state, name, buffer, data }, { channel = null } = {}) {
+  function offerPack ({ state, name, buffer, data, uuid = null }, { channel = null } = {}) {
     // A play-state pack is the bytes the backend sent. A configuration-state one is
     // re-encoded, because the packet id belongs to the state the client is in.
     const reencoded = state !== 'play'
@@ -1209,7 +1281,9 @@ export function createMonoplayer ({
       return false
     }
     metrics.resourcePacksResent++
-    log('resourcePackOffered', { state, name, channel, reencoded })
+    // #1123: and the pack each offer writes, so a client offered the same uuid on two landings
+    // reads as that, rather than as two packs nobody can name.
+    log('resourcePackOffered', { state, name, channel, reencoded, uuid })
     emit('resource_pack_offer', { state, channel })
     return true
   }
@@ -3972,7 +4046,9 @@ export function createMonoplayer ({
         uuid: packUuid,
         result,
         terminal: noted.terminal === true,
-        held: pendingPacks.held
+        // #1123: a count, not `pendingPacks.held`'s boolean. Every record here that says `held` now
+        // says how many, so one word means one thing across the pack records.
+        held: pendingPacks.size
       })
       emit('resource_pack_answer', { state, uuid: packUuid, result })
     }

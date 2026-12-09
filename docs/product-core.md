@@ -1253,6 +1253,28 @@ every pack. A body's spectators are offered the held copy in the state they are 
 frame, and re-encoded into play when it arrived in configuration, which is the state
 a spectator is never in.
 
+The holder is bounded in entries (#1123): `config.bounds.maxPacks`, defaulted in the core
+module, and the pack held longest is the one dropped when a session outgrows it. The bound
+copies the rule `pending-player-info` set for its own holder, and it exists because a UUID is
+the server's to choose: "one entry per pack UUID" bounds nothing against a backend that pushes
+its pack again under a new one. A pack the server is still owed an answer for is never
+dropped, because that answer is what a detach sends and a required pack the server hears
+nothing about can end a session; when every held pack is in that state the frame is not held
+at all. Every drop is one `resourcePackDropped` record naming the UUID, the state it was held
+in, and whether the server was still owed an answer for it.
+
+A held pack is offered to every client that lands, and that re-offer is deliberate.
+`answered` is not the gate: it says what the backend has been told about the puppet's
+connection, and the puppet answers a pack itself when no client is attached, so gating the
+offer on it would withhold the pack from every client that arrived afterwards — the reattach
+the holder exists for. The option #1123's comment proposes, remembering which account reported
+a terminal result and skipping that account's next landing, is declined for the reason the
+ADR gives: a reinstalled client, or the same account on another machine, is the same account
+and holds nothing, and the proxy cannot tell the two apart. What the re-offer costs is a
+resource reload per landing on a client with a large mod set, which is the 53 s #1123 measured.
+That reload is the client applying a pack its server requires, and the cost is accepted here
+rather than paid for by a client that may never receive the pack again.
+
 ## Limits / open questions
 
 - Cross-domain replay interleaving is flattened (all chunks before all blocks,

@@ -474,7 +474,8 @@ const packFrame = ({ state = 'configuration', uuid = PACK_UUID } = {}) => ({
 })
 
 test('#614 a spectator that lands after a pack was held is offered that pack', async () => {
-  const rig = makeCore({ config: { picker: true } })
+  const lines = []
+  const rig = makeCore({ config: { picker: true }, logLines: lines })
   await landABody(rig, CLAIMED)
   rig.backendLeg.deliver(packFrame())
   assert.equal(rig.core.pendingPacks.held, true, 'held for a client that can answer it')
@@ -490,6 +491,9 @@ test('#614 a spectator that lands after a pack was held is offered that pack', a
   assert.equal(offered[0].channel, 'spectator-channel', 'on the channel that landed')
   assert.equal(offered[0].packet.uuid, PACK_UUID)
   assert.equal(offered[0].packet.url, 'https://example.invalid/pack.zip', 'the same pack content the driver is offered')
+  // #1123: the offer record names the pack it wrote, so two landings offering one uuid read as
+  // that rather than as two packs.
+  assert.equal(lines.filter(line => line.event === 'resourcePackOffered').at(-1).uuid, PACK_UUID)
 
   // Offering it is not answering it. The puppet answered for the account when no client
   // could, and a spectator's own decline never reaches the core (src/legs/live-front.js

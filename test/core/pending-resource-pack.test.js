@@ -8,20 +8,22 @@ import { createPendingResourcePacks, TERMINAL_RESULTS } from '../../src/core/pen
 
 const A = '11111111-1111-4111-8111-111111111111'
 const B = '22222222-2222-4222-8222-222222222222'
+const C = '33333333-3333-4333-8333-333333333333'
 const frame = name => Buffer.from('backend:' + name)
 
 test('a pack is held, and a second frame for the same UUID replaces it', () => {
   const packs = createPendingResourcePacks()
   assert.equal(packs.held, false)
 
-  assert.deepEqual(packs.add({ state: 'play', buffer: frame('add_resource_pack'), data: { uuid: A } }), { replaced: false, uuid: A })
-  assert.deepEqual(packs.add({ state: 'play', buffer: frame('add_resource_pack'), data: { uuid: B } }), { replaced: false, uuid: B })
+  assert.deepEqual(packs.add({ state: 'play', buffer: frame('add_resource_pack'), data: { uuid: A } }), { replaced: false, uuid: A, evicted: [], kept: true })
+  assert.deepEqual(packs.add({ state: 'play', buffer: frame('add_resource_pack'), data: { uuid: B } }), { replaced: false, uuid: B, evicted: [], kept: true })
   assert.equal(packs.size, 2)
 
   const replaced = packs.add({ state: 'play', buffer: frame('add_resource_pack'), data: { uuid: A } })
   assert.equal(replaced.replaced, true)
   assert.equal(packs.size, 2, 'a re-send of the same pack does not stack')
-  assert.deepEqual(packs.list('play').map(entry => entry.uuid), [A, B], 'send order survives')
+  assert.deepEqual(packs.list('play').map(entry => entry.uuid), [B, A],
+    'the re-sent pack takes the newest place, the rule pending-player-info states')
 })
 
 test('a pack belongs to the state it was sent in', () => {
@@ -72,6 +74,71 @@ test('only a terminal result ends the round', () => {
   assert.equal(packs.unanswered().length, 0)
   assert.equal(packs.held, true, 'an answered pack stays installed for the next client')
   assert.equal(packs.peek()[0].lastResult, 0)
+})
+
+// #1123: the bound. "One entry per uuid" bounds nothing on its own, because the uuid is the
+// server's choice: a backend that pushes the same pack again under a new one appends, and
+// nothing counted the appends. The rule is the one `pending-player-info` uses: one bound in
+// entries, and the entry held longest goes first.
+test('#1123 the holder keeps at most maxPacks entries, and the pack held longest goes first', () => {
+  const packs = createPendingResourcePacks({ maxPacks: 2 })
+  packs.add({ state: 'play', buffer: frame('add_resource_pack'), data: { uuid: A } })
+  packs.add({ state: 'play', buffer: frame('add_resource_pack'), data: { uuid: B } })
+  assert.equal(packs.size, 2, 'a holder at its bound keeps both packs')
+  // Both answered, which is what the bound may drop: the entry here is the pack the server is
+  // not owed a word about, and the one held longest of those.
+  packs.answered({ uuid: A, result: 0 })
+  packs.answered({ uuid: B, result: 0 })
+
+  const added = packs.add({ state: 'configuration', buffer: frame('add_resource_pack'), data: { uuid: C } })
+  assert.equal(packs.size, 2, 'one past the bound is one entry, not three')
+  assert.deepEqual(packs.peek().map(entry => entry.uuid), [B, C], 'the pack held longest is the one dropped')
+  // The drop is named on the answer, not only counted.
+  assert.deepEqual(added.evicted, [{ uuid: A, state: 'play', answered: true }])
+  assert.equal(added.kept, true)
+})
+
+// A pack the server was never answered is the one a detach still owes an answer, so the bound
+// never drops one: it takes the oldest entry the server is not owed a word about, and when
+// there is none the frame is not held. A client that is attached still takes it live.
+test('#1123 the bound never drops a pack the server is still owed an answer for', () => {
+  const packs = createPendingResourcePacks({ maxPacks: 1 })
+  packs.add({ state: 'play', buffer: frame('add_resource_pack'), data: { uuid: A } })
+  assert.equal(packs.unanswered().length, 1)
+
+  const refused = packs.add({ state: 'play', buffer: frame('add_resource_pack'), data: { uuid: B } })
+  assert.deepEqual(refused, { replaced: false, uuid: B, evicted: [], kept: false })
+  assert.deepEqual(packs.peek().map(entry => entry.uuid), [A], 'the pack still owed an answer stays')
+  assert.equal(packs.size, 1, 'and the bound still holds')
+
+  // Once the server has heard about it, the entry is the bound's to drop.
+  packs.answered({ uuid: A, result: 0 })
+  const added = packs.add({ state: 'play', buffer: frame('add_resource_pack'), data: { uuid: B } })
+  assert.deepEqual(added.evicted, [{ uuid: A, state: 'play', answered: true }])
+  assert.deepEqual(packs.peek().map(entry => entry.uuid), [B])
+})
+
+// #1123, the second end: the pack the server re-sent is the one it stands behind last, so a
+// bound that bites later takes an older entry and not that one.
+test('#1123 a re-sent pack at the bound is the last one the bound drops', () => {
+  const packs = createPendingResourcePacks({ maxPacks: 2 })
+  packs.add({ state: 'play', buffer: frame('add_resource_pack'), data: { uuid: A } })
+  packs.add({ state: 'play', buffer: frame('add_resource_pack'), data: { uuid: B } })
+  packs.answered({ uuid: A, result: 0 })
+  packs.answered({ uuid: B, result: 0 })
+  packs.add({ state: 'play', buffer: frame('add_resource_pack'), data: { uuid: A } })
+  assert.deepEqual(packs.peek().map(entry => entry.uuid), [B, A], 'the re-sent pack moved to the newest place')
+
+  const added = packs.add({ state: 'play', buffer: frame('add_resource_pack'), data: { uuid: C } })
+  assert.deepEqual(added.evicted.map(entry => entry.uuid), [B], 'the older pack goes, not the re-sent one')
+})
+
+// A bound of nothing bounds nothing, and a bound that is not a count is a typo. Both are
+// refused where they are read, as `preauth-window` refuses a cap of zero.
+test('#1123 the holder refuses a bound that bounds nothing', () => {
+  for (const maxPacks of [0, -1, 1.5, '3', null]) {
+    assert.throws(() => createPendingResourcePacks({ maxPacks }), TypeError, String(maxPacks))
+  }
 })
 
 test('every terminal result code is one the protocol defines', () => {
