@@ -75,6 +75,8 @@ const protocol = JSON.parse(fs.readFileSync(
   path.join(ROOT, 'vendor/minecraft-data-26.2/data/pc/26.2/protocol.json'), 'utf8'
 ))
 
+// The vendored tree names its clientbound packets under `types.packet[1][0].type[1].mappings`: a
+// positional walk, and the one place this file reads it.
 const protocolNames = state =>
   Object.values(protocol[state].toClient.types.packet[1][0].type[1].mappings)
 
@@ -174,15 +176,16 @@ function rowFindings (text) {
       if (row.use.includes('`' + set + '`')) continue
       findings.push(PAGE + '\'s ' + decision + ' row names no ' + set + ', and ' + MODULE + ' holds ' +
         'that set for the decision. The decision is one table over play and configuration, so the row ' +
-        'names both states\' sets and a reader who needs the other state is not sent to one.')
+        'names both states\' sets. A row that names one of them leaves the other state\'s frames ' +
+        'unnamed.')
     }
   }
   return findings
 }
 
-// Every word of the section the policy answers for, which is every clientbound frame name it may not
-// use. A serverbound name is not classified here, which is why the control paragraph may say the
-// client answers a pack with `resource_pack_receive` and this comparison stays quiet.
+// Every word of the section the policy answers for, which is every clientbound frame name the section
+// may not use. A serverbound name is not one: the policy classifies clientbound frames, so a sentence
+// about what a client answers stays quiet here.
 function frameFindings (text) {
   const words = new Set(text.toLowerCase().match(/[a-z][a-z0-9_]*/g) ?? [])
   return [...words]
@@ -203,55 +206,79 @@ function pointerFindings (text) {
       'one a reader can follow: rename it on the page, or in the module and here.')
 }
 
+const TEXT = section(page)
+
 test('the page\'s decision table is the policy\'s, row for row', () => {
-  const table = rows(section(page))
-  assert.ok(table.size > 0, PAGE + ' carries the decision table, one row per decision')
-  assert.deepEqual(rowFindings(section(page)), [])
+  assert.ok(rows(TEXT).size > 0, PAGE + ' carries the decision table, one row per decision')
+  assert.deepEqual(rowFindings(TEXT), [])
 })
 
 test('the section points at the sets and names no frame', () => {
-  const text = section(page)
-  assert.ok(setNames(text).length > 0,
+  assert.ok(setNames(TEXT).length > 0,
     PAGE + '\'s containment section names the sets a row points a reader at, in backticks')
-  assert.deepEqual(frameFindings(text), [])
-  assert.deepEqual(pointerFindings(text), [])
+  assert.deepEqual(frameFindings(TEXT), [])
+  assert.deepEqual(pointerFindings(TEXT), [])
 })
 
-// The drifts #1139 found, and the three shapes a later edit can take: the comparison is read against
-// a page built here, so these cases prove the red they were written for rather than this page alone.
+// The drifts #1139 found, and the shapes a later edit can take: each row builds the page it reads, so
+// the comparison is proved on red as well as on this page. A row whose edit stops landing is a finding
+// of its own: the fixture has to be the page, or the case below would blame a drift nobody made.
+const DRIFTS = [
+  {
+    what: 'the drifted live_only cell, put back',
+    edit: text => text.replace(
+      'relayed while a client is attached, never replayed, `PLAY_LIVE_ONLY`',
+      'chat, `ping_response`, `nbt_query_response`'
+    ),
+    read: frameFindings,
+    says: [/names nbt_query_response, which/, /names ping_response, which/, /names the set that holds it/]
+  },
+  {
+    what: 'the blocked-frames paragraph, put back',
+    edit: text => text.replace(
+      'Unknown names',
+      'Blocked frames: `transfer` and `kick_disconnect`. Unknown names'
+    ),
+    read: frameFindings,
+    says: [/names kick_disconnect, which/]
+  },
+  {
+    what: 'a row that names one state\'s set',
+    edit: text => text.replace('`PLAY_ORDINARY` and `CONFIG_ORDINARY`', '`PLAY_ORDINARY`'),
+    read: rowFindings,
+    says: [/state row names no CONFIG_ORDINARY/]
+  },
+  {
+    what: 'a decision whose row is gone',
+    edit: text => text.split('\n').filter(line => !line.startsWith('| `control` |')).join('\n'),
+    read: rowFindings,
+    says: [/has no row for the control decision/]
+  },
+  {
+    what: 'a cell the module contradicts',
+    edit: text => text.replace('| `cache_only` | yes | no | yes |', '| `cache_only` | yes | yes | yes |'),
+    read: rowFindings,
+    says: [/cache_only row states Relay live yes/]
+  },
+  {
+    what: 'a pointer to a name the module does not export',
+    edit: text => text.replace('`PLAY_LIVE_ONLY`', '`PLAY_LIVE_STREAM`'),
+    read: pointerFindings,
+    says: [/names PLAY_LIVE_STREAM, and src\/core\/clientbound-policy\.js exports no such name/]
+  }
+]
+
 test('a page that lists a frame, drops a set, a row or a cell, or renames a set, is a named finding', () => {
-  const text = section(page)
-
-  const drifted = text.replace(
-    'relayed while a client is attached, never replayed, `PLAY_LIVE_ONLY`',
-    'chat, `ping_response`, `nbt_query_response`'
-  )
-  assert.notEqual(drifted, text, 'the fixture swaps the live_only cell, which is what drifted')
-  const named = frameFindings(drifted).join(' ')
-  assert.match(named, /names nbt_query_response, which/, 'the finding names the frame the page added')
-  assert.match(named, /names ping_response, which/, 'and the other one')
-  assert.match(named, /names the set that holds it/, 'and the edit, which is to name the set')
-
-  const prose = text.replace('Unknown names', 'Blocked frames: `transfer` and `kick_disconnect`. Unknown names')
-  assert.match(frameFindings(prose).join(' '), /names kick_disconnect, which/,
-    'a frame named in the paragraph under the table is a finding too, which is the second drift')
-
-  const half = text.replace('`PLAY_ORDINARY` and `CONFIG_ORDINARY`', '`PLAY_ORDINARY`')
-  assert.match(rowFindings(half).join(' '), /state row names no CONFIG_ORDINARY/,
-    'a row that names one state\'s set is a finding that names the set')
-
-  const short = text.split('\n').filter(line => !line.startsWith('| `control` |')).join('\n')
-  assert.match(rowFindings(short).join(' '), /has no row for the control decision/,
-    'a deleted row is a finding that names the decision')
-
-  const flipped = text.replace('| `cache_only` | yes | no | yes |', '| `cache_only` | yes | yes | yes |')
-  assert.match(rowFindings(flipped).join(' '), /cache_only row states Relay live yes/,
-    'a cell the module contradicts is a finding that names the row and the column')
-
-  const renamed = text.replace('`PLAY_LIVE_ONLY`', '`PLAY_LIVE_STREAM`')
-  assert.match(pointerFindings(renamed).join(' '), /names PLAY_LIVE_STREAM, and src\/core\/clientbound-policy\.js exports no such name/,
-    'a pointer to a name the module does not export is a finding named after the pointer')
-
-  assert.deepEqual([...rowFindings(text), ...frameFindings(text), ...pointerFindings(text)], [],
+  for (const drift of DRIFTS) {
+    const built = drift.edit(TEXT)
+    assert.notEqual(built, TEXT, drift.what + ' no longer lands, so its finding below is not the ' +
+      'comparison. Move the fixture to the wording the page uses now.')
+    const findings = drift.read(built).join(' ')
+    for (const says of drift.says) {
+      assert.match(findings, says, drift.what + ': the finding has to name the repair, and ' +
+        JSON.stringify(says.source) + ' is what a reader acts on.')
+    }
+  }
+  assert.deepEqual([...rowFindings(TEXT), ...frameFindings(TEXT), ...pointerFindings(TEXT)], [],
     'and the page as it stands is the page with nothing to repair')
 })

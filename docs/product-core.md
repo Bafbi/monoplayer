@@ -245,7 +245,7 @@ replayed onto the next attach.
 
 `src/core/clientbound-policy.js` is the one decision table for every
 clientbound frame in play and configuration. The rows below say what a decision
-means and name the set that holds it. Which frames a set holds is that module's
+means and name the sets that hold it. Which frames a set holds is that module's
 answer, and no cell here repeats it.
 
 | Decision | Cache | Relay live | Replay | Use |
@@ -261,9 +261,8 @@ Unknown names and unknown states fail closed (`block`, `unknown: true`) and
 log once.
 
 `control` is the sixth decision (#16, #98): control dialogs, and the resource
-pack the client answers with `resource_pack_receive`. A control frame relays to
-the player who answers it, and never caches or replays, because a pending holder
-keeps the one copy.
+pack the client answers. A control frame relays to the player who answers it,
+and never caches or replays, because a pending holder keeps the one copy.
 
 The router, `state-cache` (`classifyPlay`/`classifyConfig`), `join-synth`
 (`LEG_OWNED`), and the front leg's configuration replay read the same policy.
