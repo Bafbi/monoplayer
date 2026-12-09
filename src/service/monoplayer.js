@@ -732,6 +732,11 @@ export function createMonoplayer ({
     resourcePacksHeld: 0,
     resourcePacksRelayed: 0,
     resourcePacksResent: 0,
+    // #1164: one held pack offered to one channel, which is a different event from the resend
+    // above: a landing writes every pack the holder keeps, and one of those packs offered to two
+    // spectators is two offers and no resend. One counter for both read 3 where the log line of
+    // that name held no count of 3.
+    resourcePacksOffered: 0,
     resourcePacksAnswered: 0,
     resourcePacksRemoved: 0,
     resourcePacksAnsweredOnDetach: 0,
@@ -1304,7 +1309,9 @@ export function createMonoplayer ({
       log('resourcePackOfferFailed', { state, name, channel })
       return false
     }
-    metrics.resourcePacksResent++
+    // #1164: an offer is its own counter, named after the line below. `resourcePacksResent`
+    // counts the writes `resendPendingPacks` makes, which is what its own line counts.
+    metrics.resourcePacksOffered++
     // #1123: and the pack each offer writes, so a client offered the same uuid on two landings
     // reads as that, rather than as two packs nobody can name.
     log('resourcePackOffered', { state, name, channel, reencoded, uuid })

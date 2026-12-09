@@ -778,3 +778,87 @@ test('#1143 the page names every one of the three write paths, and no other', ()
     'docs/telemetry.md names ' + extra.join(', ') + ' as a path, and CHANNEL_WRITE_PATHS does not: ' +
       'delete the row, or add the word to the set')
 })
+
+// #1164: one held pack written to a client that arrived and one held pack offered to a
+// spectator's channel are two events with two causes, so they are two counters with two
+// names, and each counter is the name of the line the same write emits. One name carried
+// both units: `offerPack` incremented `resourcePacksResent` while its own line was
+// `resourcePackOffered`, so a held pack resent once at a driver's replay and offered twice
+// across two spectator landings read 3 from the metric with no `count=3` line anywhere.
+//
+// The three ways the pair stops being true are the three assertions. The row and the
+// metrics literal are one set of `resourcePack` names in both directions, so a counter the
+// service adds and the page omits fails, and a name the page states that no counter answers
+// fails. Each writer increments the counter its own line is named after, so the two units
+// cannot share a name again. And the two writers share no counter, so a reader summing one
+// name gets one event.
+//
+// What it does not read: a counter incremented through a helper rather than at the write,
+// and the prose that says which event each counter counts. A guard that parsed English
+// would be a guard that lies about what it checked (test/tooling/product-core-map.test.js).
+// The behaviour behind the two names is test/service/monoplayer.test.js's and
+// test/service/transfer.test.js's.
+const PACK_ROW = '| `metrics.resourcePackAcks`'
+
+function packRow () {
+  const row = TELEMETRY.split('\n').find(line => line.startsWith(PACK_ROW))
+  assert.ok(row, 'docs/telemetry.md documents the pack counters on one row, headed by metrics.resourcePackAcks')
+  return row
+}
+
+// The counters the service's metrics literal declares, at its own depth, narrowed to the
+// pack family. A field inside an object the literal carries is not one of these.
+function packCountersDeclared () {
+  const literal = blockAfter(SERVICE, 'const metrics = {',
+    'the metrics object in src/service/monoplayer.js').body
+  return topLevelNames(literal).filter(name => name.startsWith('resourcePack')).sort()
+}
+
+// The names the pack row states, read by the parser test/panel/groups.test.js reads the same
+// table with: the Field column only, so a name in the Meaning column is not a field, and a
+// sibling spelled `.resourcePacksHeld` is a field of the row it sits in.
+function packCountersNamed () {
+  return documentedFields(TELEMETRY, 'metrics.').filter(name => name.startsWith('resourcePack')).sort()
+}
+
+test('#1164 the pack row and the pack counters are one set, and each counter is its writer', () => {
+  packRow()
+  const declared = packCountersDeclared()
+  const named = packCountersNamed()
+  assert.ok(declared.length >= 10, 'the service declares the pack counter family, and this reads ' +
+    declared.join(', '))
+
+  const missing = declared.filter(name => !named.includes(name))
+  assert.deepEqual(missing, [],
+    'src/service/monoplayer.js counts ' + missing.join(', ') + ', and docs/telemetry.md\'s pack row ' +
+      'omits ' + (missing.length === 1 ? 'it' : 'them') + ': add ' +
+      (missing.length === 1 ? 'it' : 'each') + ' to that row, with the sentence that says what it counts')
+
+  const notDeclared = named.filter(name => !declared.includes(name))
+  assert.deepEqual(notDeclared, [],
+    'docs/telemetry.md\'s pack row names ' + notDeclared.join(', ') + ', and src/service/monoplayer.js ' +
+      'declares no such counter: delete ' + (notDeclared.length === 1 ? 'it' : 'them') +
+      ' from that row, or add the counter the write increments')
+
+  // Each write, the counter it raises, and the line it emits. The counter is the family's
+  // spelling (`resourcePacks…`, as `resourcePacksResent` beside it) and the line names the one
+  // pack, which is why the two differ by that letter for the offer and not for the resend.
+  const WRITERS = [
+    { fn: 'resendPendingPacks', counter: 'resourcePacksResent', line: 'resourcePacksResent' },
+    { fn: 'offerPack', counter: 'resourcePacksOffered', line: 'resourcePackOffered' }
+  ]
+  for (const writer of WRITERS) {
+    const body = functionBody(SERVICE, writer.fn)
+    const increments = [...new Set([...body.matchAll(/metrics\.([A-Za-z][A-Za-z0-9_]*)\s*(?:\+\+|\+=)/g)]
+      .map(match => match[1]))]
+    assert.deepEqual(increments, [writer.counter],
+      writer.fn + ' counts ' + (increments.length === 0 ? 'nothing' : increments.join(', ')) +
+        ' on the metrics object, and ' + writer.counter + ' is one event with one cause. One name for two ' +
+        'events is a number a reader cannot divide: give each write its own counter (#1164)')
+    assert.ok(body.includes("log('" + writer.line + "'"),
+      writer.fn + ' still emits ' + writer.line + ' for the pack it counted, so a reader of the record and ' +
+        'a reader of the counter can be told what the other one saw')
+  }
+  assert.notEqual(WRITERS[0].counter, WRITERS[1].counter,
+    'the two writes count under two names: that difference is the whole of #1164')
+})

@@ -56,8 +56,10 @@ accepts and loads.
   re-apply is not free. Measured on the live lane at 2026-12-09 01:27 local
   (#1123): as a spectator landed, the modded client cleared 32370 caches and kept
   the world behind its overlay for 53 seconds. One pack was re-offered on that
-  landing, and `resourcePacksResent` read 3 for it, because that metric counts
-  offers as well as resends (#1164). The cost is accepted rather than
+  landing, and the counter that then carried both units read 3 for it, because it
+  counted offers as well as resends. #1164 split them: a channel's offer is
+  `resourcePacksOffered` and a write at an attach is `resourcePacksResent`, so
+  neither name alone is the 3, and a reader pricing the re-offer reads both. The cost is accepted rather than
   overlooked, because the client is applying a pack its server requires and
   withholding the re-offer leaves a fresh client with none. A reader who changes
   the re-offer prices it at a reload, not at a packet.
