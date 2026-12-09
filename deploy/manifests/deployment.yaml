@@ -158,8 +158,13 @@ spec:
             # OTLP are the durable record.
             #
             # One shard per hour and frame kind (#217), gzipped when its hour
-            # turns. The entity stream is dropped and chunks are length-only, so
-            # an hour is about two megabytes and 48 hours fits the budget.
+            # turns. The entity stream is dropped and chunks are length-only.
+            # What an hour costs is the frames shard's own manifest, `bytes`
+            # over the hour it covers (`node tools/journal.mjs manifest`), and
+            # not a figure here: it moves with the lane's frame mix, and the
+            # f2c records #1143 writes per channel are a second stream of that
+            # order, so the byte budget can end a shard's life before the age
+            # cap below does.
             - name: MONOPLAYER_JOURNAL_DIR
               value: /tmp/journal
             - name: MONOPLAYER_JOURNAL_MAX_BYTES
@@ -239,7 +244,9 @@ spec:
             optional: true
         # HOME is /tmp, where the auth libraries write, so the journal gets its
         # own volume: a full journal must not take that write path down with it.
-        # At the measured 4.07 MB/min the budget keeps about an hour of frames.
+        # The sizeLimit is the backstop, not the retention rule: the budget in
+        # the env block is what ends a shard's life, and what an hour of frames
+        # costs is the frames shard's manifest to report (#1171).
         - name: tmp
           emptyDir: {}
         - name: journal

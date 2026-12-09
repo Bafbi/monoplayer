@@ -305,7 +305,9 @@ test('close flushes, is idempotent, and a closed journal ignores new frames', as
 // ---------------------------------------------------------------------------
 // Retention (#96): the directory has a budget, not just a seal. The live lane
 // wrote 4.07 MB/min and kept every segment, so two days of play filled a 1 GiB
-// custody volume and the front CrashLooped on ENOSPC.
+// custody volume and the front CrashLooped on ENOSPC. That rate is the record of
+// the run #96 measured, not today's: #217 dropped the entity stream after it, and
+// what an hour costs now is the frames shard's own manifest (#1171).
 // ---------------------------------------------------------------------------
 
 // The live CrashLoop: the custody volume filled, and the first write after
