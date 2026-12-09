@@ -214,7 +214,7 @@ test('config interceptor writes cached frames with configuration meta', () => {
   const raws = []
   const interceptor = createConfigPathInterceptor({
     write: noop,
-    writeRaw: (buffer, meta) => raws.push({ buffer, meta }),
+    writeRaw: (buffer, meta, options) => raws.push({ buffer, meta, options }),
     isConfigurationState: () => true,
     cachedConfigFrames: [
       { name: 'registry_data', buffer: Buffer.from('registry') },
@@ -226,9 +226,12 @@ test('config interceptor writes cached frames with configuration meta', () => {
   interceptor.write('registry_data', { codec: { lib: true } })
   interceptor.write('finish_configuration', {})
 
+  // #1143: the third argument is the addressing bag, and `path` in it says these bytes came
+  // from the cache, so the journal's record of the write keeps them: no `s2c` record holds a
+  // frame the cache served hours later.
   assert.deepEqual(raws, [
-    { buffer: Buffer.from('registry'), meta: { state: 'configuration', name: 'registry_data' } },
-    { buffer: Buffer.from('flags'), meta: { state: 'configuration', name: 'feature_flags' } }
+    { buffer: Buffer.from('registry'), meta: { state: 'configuration', name: 'registry_data' }, options: { path: 'replay' } },
+    { buffer: Buffer.from('flags'), meta: { state: 'configuration', name: 'feature_flags' }, options: { path: 'replay' } }
   ])
 })
 

@@ -27,7 +27,7 @@ function rig ({ live = true, cached = [] } = {}) {
     isRoundOpen: () => opening,
     onRoundOpening: ({ name }) => openingSuppressed.push({ name }),
     write: (name, params) => writes.push({ name, params }),
-    writeRaw: (buffer, meta) => raws.push({ buffer, meta }),
+    writeRaw: (buffer, meta, options) => raws.push({ buffer, meta, options }),
     isConfigurationState: () => configuration,
     cachedConfigFrames: cached,
     live,
@@ -95,7 +95,8 @@ function pickerRig ({ baseline = null, cached = [] } = {}) {
   const events = []
   const interceptor = createConfigPathInterceptor({
     write: (name, params) => writes.push({ name, params }),
-    writeRaw: (buffer, meta) => raws.push({ buffer, meta }),
+    // #1143: the third argument is the path the leg records, so the rig keeps it.
+    writeRaw: (buffer, meta, options) => raws.push({ buffer, meta, options }),
     isConfigurationState: () => true,
     cachedConfigFrames: cached,
     baselineConfigFrames: baseline,
@@ -117,11 +118,16 @@ test('#257 the baseline replays the recording and keeps the phase open', () => {
   r.interceptor.write('registry_data', { codec: {} })
   r.interceptor.write('finish_configuration', {})
   assert.equal(r.interceptor.replayMode, 'baseline')
+  // #1143: the third argument says where those bytes came from. No backend of this lane sent
+  // them and no `s2c` record holds them, so the leg's journal record keeps the body.
   assert.deepEqual(r.raws.map(frame => frame.meta), [
     { state: 'configuration', name: 'feature_flags' },
     { state: 'configuration', name: 'registry_data' },
     { state: 'configuration', name: 'tags' }
   ], 'the recording goes out in its own order, as configuration frames')
+  assert.deepEqual(r.raws.map(frame => frame.options), [
+    { path: 'synth' }, { path: 'synth' }, { path: 'synth' }
+  ], 'and each says the proxy served it, which is what the journal records')
   assert.deepEqual(r.writes, [], 'the library finish is dropped: the phase stays open for the picker')
   assert.deepEqual(r.events, ['baseline'], 'the dialog hook fires once, after the frames')
   assert.equal(r.interceptor.stats.baselineFrames, 3)

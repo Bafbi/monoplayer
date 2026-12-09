@@ -675,6 +675,10 @@ export function createServiceLegs ({
   log = () => {},
   dumpRaw = null,
   dumpFramed = null,
+  // #1143: the packet journal, handed to the front leg because the leg is the only thing
+  // that holds a channel. The core journals the two edges it sits between; a frame the front
+  // writes into a channel is the third direction, and it exists nowhere else.
+  journal = null,
   legs = SERVICE_LEG_CONSTRUCTORS
 } = {}) {
   // Strict frame check on every client-facing raw replay/relay. Both lanes run
@@ -740,7 +744,8 @@ export function createServiceLegs ({
     chat: cfg.chat,
     log,
     dumpRaw,
-    dumpFramed
+    dumpFramed,
+    journal
   }
 
   if (cfg.offlineLegs === true) {
@@ -1332,7 +1337,8 @@ export async function startLive ({ argv = [], io = process } = {}) {
     onDialogAnswered: ({ state }) => core.notePuppetDialogAnswer({ state }),
     log,
     dumpRaw,
-    dumpFramed
+    dumpFramed,
+    journal
   })
 
   // Real timers for the session's reconnect delay. The core stays pure: it

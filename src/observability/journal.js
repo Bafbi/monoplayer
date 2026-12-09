@@ -22,6 +22,16 @@
 // any size. Every other kept frame carries its bytes base64-encoded unless it is
 // longer than 8192 bytes.
 //
+// #1143: a third direction, `f2c`, is a frame the front leg wrote into a channel,
+// and it is the same table that decides what that record costs. A record for a
+// `relay` carries no body at any size, because the `s2c` record for the same frame
+// already holds those bytes: the frame reached this process once, and the journal
+// records a body once. A `replay` and a `synth` record carry theirs, because no
+// `s2c` record holds bytes the cache or the proxy authored, and a replay may be
+// written long after the frame that filled the cache. A record with `withheld` is
+// a frame that never reached a socket, so it carries a name, a length and the
+// reason, and no body.
+//
 // A shard seals when its hour turns, when the next record would pass maxBytes,
 // or when the journal closes. Sealing gzips the shard from its plain file to
 // `<same>.ndjson.gz`, writes the manifest, and then removes the plain file, so a
@@ -110,6 +120,16 @@ export const LENGTH_ONLY_FRAMES = Object.freeze([
   'unload_chunk',
   'update_light'
 ])
+
+// #1143: the paths that write into a channel, as one closed set. `relay` is a
+// frame this lane received from the backend and is writing on, a held copy of one
+// included; `replay` is bytes the state cache held, which the proxy wrote again;
+// `synth` is a frame the proxy authored, or a recording of a phase it serves.
+// A path outside this set is a record that lies about where its bytes came from,
+// and the body rule above keys off exactly this word.
+export const CHANNEL_WRITE_PATHS = Object.freeze(['relay', 'replay', 'synth'])
+
+const WRITE_PATHS = new Set(CHANNEL_WRITE_PATHS)
 
 const DROPPED = new Set(DROPPED_FRAMES)
 const LENGTH_ONLY = new Set(LENGTH_ONLY_FRAMES)
@@ -541,7 +561,27 @@ export function createJournal ({
   return {
     enabled: true,
 
-    frame ({ dir: direction = 's2c', state = null, name = null, buffer = null, body = null } = {}) {
+    // #1143: a record for one frame.
+    //
+    // `channel` decides the shape. Undefined is a frame on a leg's edge, which names
+    // the body it crossed and no channel (#416). A string or null is a frame the front
+    // leg wrote into a channel: null is a client that holds no channel yet, a picker
+    // connection before its claim, and it is written rather than left out, because a
+    // missing key would make "no channel" and "a record from before channels" the same
+    // question (#1127's rule for an absent square).
+    //
+    // `path` is which of `relay`, `replay` or `synth` wrote it, and `withheld` is the
+    // reason the leg denied the frame to that channel instead.
+    frame ({
+      dir: direction = 's2c',
+      state = null,
+      name = null,
+      buffer = null,
+      body = null,
+      channel,
+      path: written = null,
+      withheld = null
+    } = {}) {
       if (closed) return false
       const label = typeof name === 'string' ? name : String(name ?? 'unknown')
       if (skipName(label)) {
@@ -553,21 +593,50 @@ export function createJournal ({
         stats.dropped++
         return false
       }
+      // A channel record either says which path wrote it or says why it did not go, and no
+      // word outside either set is a record a reader can trust. None of these throws: this
+      // function runs on the relay path, between two frames, and `append`'s rule below — a
+      // journal failure is this process's own problem — holds for the record that was built as
+      // much as for the file it was written to. The record is not written and `errors` counts
+      // it, which is the only place a writer learns its word was refused.
+      if (channel !== undefined) {
+        const refused = withheld === null
+          ? !WRITE_PATHS.has(written)
+          // A frame that went out and did not go out is not a record: the two fields are one
+          // question's two answers, and the page says a withhold names no path.
+          : written !== null || typeof withheld !== 'string' || withheld === ''
+        if (refused) {
+          stats.errors++
+          return false
+        }
+      }
       const payload = toBuffer(buffer)
-      const len = payload ? payload.length : 0
-      // #416: the account, and the body this frame crossed. A frame names a body and
-      // never a channel: one frame reaches every channel on that body.
-      const record = stampIdentity(
-        { t: clock(), dir: direction, state, name: label, len },
-        { account, body })
-      if (policy === 'length') {
-        // The policy never keeps this body, whatever its size.
+      const len = payload === null ? null : payload.length
+      // #416: the account, and the body this frame crossed. An edge record names a body
+      // and no channel: one frame reaches every channel on that body. A channel record is
+      // the other way round, and it adds the channel it reached.
+      const fields = { t: clock(), dir: direction, state, name: label }
+      // A packet object has no bytes at this layer: the library serializes it, so the
+      // frame has no length to record rather than a zero (#263 D2).
+      if (len !== null) fields.len = len
+      const record = stampIdentity(fields, { account, body })
+      if (channel !== undefined) {
+        record.channel = typeof channel === 'string' && channel !== '' ? channel : null
+      }
+      if (written !== null) record.path = written
+      if (withheld !== null) {
+        // A frame that never reached a socket has no body to keep and no policy to
+        // consult: the reason is what this record is for.
+        record.withheld = withheld
+      } else if (policy === 'length' || written === 'relay') {
+        // The policy never keeps this body, whatever its size; and a relay's bytes are
+        // the `s2c` record's, which is written before the frame is routed.
         record.lengthOnly = true
-      } else if (len > MAX_FRAME_BYTES) {
+      } else if (len !== null && len > MAX_FRAME_BYTES) {
         record.truncated = true
         stats.truncated++
-      } else {
-        record.b64 = payload ? payload.toString('base64') : ''
+      } else if (len !== null) {
+        record.b64 = payload.toString('base64')
       }
       const wrote = append(KIND_OF_POLICY[policy], record, label)
       if (wrote) stats.frames++

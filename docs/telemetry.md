@@ -8,7 +8,7 @@ Monoplayer exports OpenTelemetry logs and metrics over OTLP/HTTP JSON, and write
 | --- | --- | --- |
 | Logs | OTLP/HTTP JSON, `POST <endpoint>/v1/logs` | Lifecycle events (`start`, `attach`, `detach`, `backendLogin`, denials, shutdown). Never one record per frame. A skin record is one of the `puppetSkin*` and `spectatorSkin*` events, and `docs/transparency.md` gives each one's fields. |
 | Metrics | OTLP/HTTP JSON, `POST <endpoint>/v1/metrics` | Frame counters, attach and denial counters, replay and wire counters, heartbeat gauges. |
-| Journal | Local NDJSON | Every backend and front frame, plus lifecycle events and the heartbeat's `channels` event. |
+| Journal | Local NDJSON | Every backend and front frame, every frame the front leg wrote into a channel and every frame it withheld from one, plus lifecycle events and the heartbeat's `channels` event. |
 
 Logs are batched at 512 records or 5 seconds. Metrics are aggregated per batch and exported every 30 seconds. Both timers are unref'd. A failed export is retried once on a 5xx response or a network error, then dropped. Each attempt times out after 5000 ms. Failures never reach the product; `stats()` counts them.
 
@@ -77,9 +77,11 @@ The sinks stamp the identity on the records they write, so no call site composes
 | --- | --- | --- |
 | `account` | Every log record the service and both legs write, every OTLP log record, and every journal frame and event. | The lane's account, as one identifier: the alias custody resolved, else its UUID, else the name an offline lane joins as. A lane that holds no account writes no `account` key. |
 | `body` | Every core record written while the core holds a body, every record a backend leg writes, the front leg's records about a channel that names one, every journal frame record, and the heartbeat's `channels` rows. | The body's server slug, `pickSlug(host:port)` (`src/core/picker.js`). It is the name a claim uses, and the `body` attribute of the `monoplayer.body.*` gauges. |
-| `channel` | The front leg's records about a connection, and the heartbeat's `channels` rows. | The channel's id, which is the holder id the front leg gave that connection (`src/core/channels.js`). |
+| `channel` | The front leg's records about a connection, the heartbeat's `channels` rows, and every journal record of a frame the front leg wrote into a channel or withheld from one (`dir: "f2c"`). | The channel's id, which is the holder id the front leg gave that connection (`src/core/channels.js`). |
 
 A key is written where the thing it names exists, and left out where it does not (#263 D2). A record written before a body exists therefore carries `account` and no `body` key. A channel the lane opened with no body, which is the lane's own connection before any claim, names no body either. A picker join is served before the client picks a server, and a picker lane dials no body until a claim does. Writing `body: null` on such a record would make "every record with a body" a query that returns records without one.
+
+One field is written with `null` instead of left out, and it is the one whose absence has two meanings. A journal record of a frame the front leg wrote into a channel (`dir: "f2c"`, #1143) always carries `channel`: the id when the connection holds one, and `null` when it does not. A picker client's dialog is the case — the frame reaches a socket the lane admitted and has not landed, so no channel exists yet — and a key left out would make "this connection holds no channel" and "a record from before channels were recorded" the same question. That is #1127's rule for a square with no centre, applied to the one identity key whose absence is itself a state.
 
 The backend leg names the body its target derives, `pickSlug(host:port)` (`src/legs/live-backend.js`, `bodySlugFor`). A connection captures the target it dials, so every record about that socket — its session, its join, its dialogs, and the end that closes it — names the body the socket dialled, even when a claim has already moved the leg to another. A record with no connection behind it, such as a constructor's, names the target it was given. A target that names no address writes no `body` key.
 
@@ -240,6 +242,7 @@ Every cumulative field counts from the start of the process except the top-level
 | `front.pickerRefusals`, `front.pickerRefusalsByReason.*` | cumulative | Picker refusals: the total, and the same count keyed by the reason that refusal's own record carries (#417). A request the lane turned down and a picker it could not give are both here, which is why `picker_unavailable` and `empty_offer` sit beside `unknown_server` and `disconnect_claimed`. The client is ended by the picker's own verbs; the leg's `spectate()` seam returns the sentence to its caller, which decides whether to show it. One function writes both, so the total is the sum of the map. The keys are a closed set the code already writes, stated in `PICKER_REFUSAL_REASONS` (`src/legs/live-front.js`) and read against this row by `test/observability/telemetry-doc.test.js` in both directions, so a reason added to one side and not the other fails the gate. From a click it could not read: `unknown_id`, `malformed`, `unknown_verb`. From a click naming a server the lane does not offer: `unknown_server`. From a lane with no row to offer: `empty_offer`, and `pickerEmpty` carries it with the offer's own cause in `offerReason`, which is the parser code that names the file to repair (#372). From a dialog it could not write: `picker_unavailable`, and the failing dialog's own record carries that reason and the sentence the client was told, so a reader greps `pickerDialogFailed` or `pickerServerDialogFailed` and needs no second line to learn why (#670). From the claim (`src/core/claims.js`): `body_claimed`, `claim_held`. From the Disconnect verb, when a claim holds the body: `disconnect_claimed`. From the Spectate verb, before the body is handed over: `no_spectator_sink`, `unwatchable`, `picker_off`, `no_body`, `body_not_served`, `body_down`, `body_not_warm`. From the Spectate verb after the answer allowed it, every one of them through the one closure `landSpectator` refuses through (#435): `channel_refused`, `no_cached_configuration` (the body's configuration replay wrote no frame), `finish_failed` (the frame ending the client's phase was not written), so a Spectate that was allowed and then refused counts like one refused at the answer. From a claim the lane granted whose landing lost that same phase-end write (#708): `finish_failed`, through the same helper, because it is one write failing and the two landings share the key and this number. `pickerClaimFinishFailed` is the record that failure writes. The leg's `spectate()` seam answers `no_client` when no connection holds the name it was given, and that counts nowhere: the sentence it returns reaches no client. A reason past the cap `MAX_REFUSAL_REASONS` (`src/legs/live-front.js`) lands in `other`, and a refusal that carried no reason counts as `unknown`. This map and the service's packet-name maps count through `bumpBounded` (`src/core/bounded-counter.js`), so an empty key and the overflow bucket behave the same on either side (#438). |
 | `front.pickerDisconnects`, `front.pickerDisconnectsRefused` | cumulative | Picker Disconnect verbs asked for a body: the ones that ended it, and the ones refused because a claim held it (#261). A verb that ended no body is neither, and the answer's own reason says why: a lane with no core answers `no_body_sink`. `pickerDisconnectsRefused` is the same refusals as this map's `disconnect_claimed`, counted by the same helper, so no branch moves one without the other (#616). |
 | `front.policyRefused`, `front.stateRefused`, `front.clientboundSocketClosed`, `front.configFramesAfterFinish`, `front.playFramesDuringRoundOpening` | cumulative | Clientbound frames the policy refused to pass to the client, frames refused because the client's protocol state could not parse them, and frames refused because the socket could take no bytes (#820). The third is one count for both write paths, and its `clientboundSocketClosed` record carries the reason that refused the frame: a connection the library gave up on, a socket the lane destroyed itself, or a stream that ended under a socket that is still there. `configFramesAfterFinish` is the round's first half: a configuration frame the library wrote after the phase's finish, which the client reads in play (#541). `playFramesDuringRoundOpening` is its mirror (#969): a play-state frame the library wrote between `start_configuration` and the client's acknowledgment, which the client reads in configuration, because it flips its table when it parses that frame and the leg learns of the flip only when the answer arrives. Both carry their own record naming the frame and its state. Both rules are asked by both write paths (#599, #602): a frame the library writes and a frame `writeRawTo` carries are refused alike, and the configuration frames of an open round are the one set that waits instead, flushed when the client answers. |
+| `front.clientViewWithheld`, `.spectatorModeWithheld`, `.spectatorScreenWithheld`, `.clientWithheldByName`, `.spectatorDroppedByName` | cumulative | Frames the front leg withheld from a channel, and the reasons it gave (#1040, #1143). `clientViewWithheld` is a chunk which fell outside the square its client was last told to keep; `spectatorModeWithheld` is the body's own game mode and abilities, which are the driver's and were refused to a spectator; `spectatorScreenWithheld` is a screen a spectator cannot answer. `clientWithheldByName` is the same frames as one bucket per name, counted through `bumpBounded` under `MAX_FRAME_NAMES`; `spectatorDroppedByName` is a spectator's own serverbound frames the leg dropped instead of relaying, from the ones it can answer to `teleport_confirm`, whose absence a run could not see (#259). **None of the five says which channel lost a frame.** The journal's `f2c` record does, one per withheld frame, with the frame's name and the reason; these are the lane totals a heartbeat can carry with no journal at all. The leg's own table is `WITHHELD_REASONS` (`src/legs/live-front.js`), and `test/observability/telemetry-doc.test.js` reads every counter in it against this row, so a fourth reason fails the gate. |
 | `front.reconfigurations`, `front.reconfigured` | cumulative | Reconfiguration attempts and completions. |
 | `front.reconfigurationFramesFlushed`, `front.reconfigurationFramesDropped` | cumulative | Held configuration frames flushed when the client acknowledged, and held frames dropped when the queue overflowed. |
 | `front.preAuthRefused` | cumulative | Connections refused because the pre-auth window was full. |
@@ -256,9 +259,9 @@ Every cumulative field counts from the start of the process except the top-level
 | `telemetry.metrics.queued` | cumulative | **The number of distinct telemetry series**, not a queue depth. It is `pending.size`, one entry per kind, name, and attribute set. Nothing ever removes a series, so it only grows, and the difference between two heartbeats is the series that appeared. |
 | `telemetry.lastError` | gauge | The most recent export error, or `null`. |
 | `telemetry.enabled` | gauge | Whether telemetry is on. It never changes after startup. |
-| `journal.frames`, `.events`, `.bytes` | cumulative | Frame records and event records written, and bytes appended. `bytes` is written, never the volume's footprint. |
+| `journal.frames`, `.events`, `.bytes` | cumulative | Frame records and event records written, and bytes appended. A frame record counts once per record, so a frame the front leg wrote into two channels is two (#1143). `bytes` is written, never the volume's footprint. |
 | `journal.pruned`, `.prunedBytes`, `.sealed` | cumulative | Files and bytes retention removed, and shards sealed. A seal happens when the hour turns, when the next record would pass `MONOPLAYER_JOURNAL_MAX_BYTES`, and at close. |
-| `journal.skipped`, `.dropped`, `.truncated`, `.errors` | cumulative | Frames the skip and secret name lists left out, frames the name policy dropped (the entity stream), frames cut down to a header because they passed 8192 bytes (counted whether or not the write lands), and failures in the journal's own file work: opening a shard, sealing, pruning, or writing. A directory the process could not create reports `disabledReason` and counts nothing here, so `errors: 1` does not mean a record was lost. |
+| `journal.skipped`, `.dropped`, `.truncated`, `.errors` | cumulative | Frames the skip and secret name lists left out, frames the name policy dropped (the entity stream), frames cut down to a header because they passed 8192 bytes (counted whether or not the write lands), and failures in the journal's own file work: opening a shard, sealing, pruning, or writing. A record is what is counted, so the entity stream moves `.dropped` once for the backend's frame and once for each channel it was written to (#1143). `.errors` also counts a channel record handed no `path`, or both a `path` and a `withheld`: that record is not written, because a record that does not say where its bytes came from, or that says a frame both went out and did not, is the inference #1143 replaced. A directory the process could not create reports `disabledReason` and counts nothing here, so `errors: 1` does not mean a record was lost. |
 | `journal.dirBytes` | gauge | The footprint of the journal's own files, measured at this heartbeat. It leaves out other names in the directory, and it is `null` when the listing throws. |
 | `journal.enabled`, `.disabledReason`, `.dir` | gauge | Whether the journal is on, why it is off, and its directory. A write that hits a full volume turns `enabled` to `false` and sets `disabledReason` mid-run. |
 | `journal.file` | gauge | The shard written most recently. The directory can hold one more shard per kind beside it, and a seal moves this to the next one. |
@@ -295,7 +298,7 @@ so the top-level `warm` and `attached` describe the served body only.
 | `channels[].channel` | label | The channel's id, which is the holder id the front leg gave that connection. |
 | `channels[].body` | label | The body this channel was delivered. **Absent** for a connection the lane admitted without a claim, which is the lane's own body, and a claim on that body is recorded against its slug, so the two rows never join on this field. |
 | `channels[].role` | label | `driver` or `spectator`. One body carries one driver (src/core/channels.js). |
-| `channels[].viewX`, `channels[].viewZ`, `channels[].viewRadius` | gauge | The square of chunks this channel's client was last told to keep: the centre's chunk coordinates and the radius, which is the view distance the client was told. One part arrives in each frame that states it, so each is `null` until that frame reached the socket: a client the lane told a radius and refused a centre reads `viewRadius: 4` with both coordinates `null`. **The nulls are a state and not a missing field.** A channel whose declaration the socket refused withholds no chunk, because a square missing a part cannot place a frame, and that silence is the third argument of #1040: these fields are what say whether a chunk the leg withheld fell outside a square the client held. The count itself is the leg's, `metrics.clientViewWithheld`, and it is one number for the whole lane, so the two are read together at one heartbeat rather than joined: a per-channel count is #1143's. The record holds it (`src/core/channels.js`, `noteView`) and the leg judges the next chunk by it (`src/legs/live-front.js`, `bodyFrameWithheld`), so the two cannot disagree about a square there is one of. |
+| `channels[].viewX`, `channels[].viewZ`, `channels[].viewRadius` | gauge | The square of chunks this channel's client was last told to keep: the centre's chunk coordinates and the radius, which is the view distance the client was told. One part arrives in each frame that states it, so each is `null` until that frame reached the socket: a client the lane told a radius and refused a centre reads `viewRadius: 4` with both coordinates `null`. **The nulls are a state and not a missing field.** A channel whose declaration the socket refused withholds no chunk, because a square missing a part cannot place a frame, and that silence is the third argument of #1040: these fields are what say whether a chunk the leg withheld fell outside a square the client held. The count itself is the leg's, `front.clientViewWithheld`, and it is one number for the whole lane, so the two are read together at one heartbeat rather than joined. Which channel a withhold fell on is not a count on this row: the journal holds one record per withheld frame, naming the channel, the frame and the reason (#1143), and the lane total is what a lane with no journal has. The record holds the square (`src/core/channels.js`, `noteView`) and the leg judges the next chunk by it (`src/legs/live-front.js`, `bodyFrameWithheld`), so the two cannot disagree about a square there is one of. |
 | `channels[].ageMs` | gauge | How long this channel has been open: now minus the moment the front opened it. A driver's channel opens at its landing, after the claim, so this is not the claim's age: `claimMs` is. Absent when the leg stamped no open. |
 | `channels[].frames` | cumulative | Frames written to this channel since it opened. |
 | `channels[].play`, `channels[].configuration` | cumulative | The same count split by the protocol state each frame was written in. Their sum is `frames`. |
@@ -306,8 +309,12 @@ so the top-level `warm` and `attached` describe the served body only.
 
 The channel rows are also written to the packet journal, as one `channels` event per
 heartbeat: `open` is how many channels the record holds, and `channels` is the rows
-above at that instant. A frame record names the body it crossed and no channel, so
-this event is the journal's only record of which connection was sent what.
+above at that instant. A record on a leg's edge names the body it crossed and no channel,
+so this event is the journal's only periodic record of what each connection was sent:
+counts, once per heartbeat, and never which frame. The journal's `f2c` records are where
+one frame and one connection meet, and until #1143 this sentence said this event was the
+journal's only record of which connection was sent what — which is what made the gap it
+left look covered.
 
 A key is written where the thing it names exists, and left out where it does not:
 `body`, `ageMs` and `claimMs` are the three that can be absent (#263 D2).
@@ -600,18 +607,26 @@ A frame record:
 ```
 
 - `t` is epoch milliseconds.
-- `dir` is `s2c` (backend to front) or `c2s` (client to backend).
+- `dir` is the direction the frame crossed. `s2c` is what the backend leg received, `c2s` what the front leg received, and `f2c` what the front leg wrote into a channel or withheld from one.
 - `state` is the protocol state the frame belongs to.
-- `len` is the raw byte length.
+- `len` is the raw byte length. **A record for a frame whose writer holds no bytes has no `len`**, which is a `f2c` record written as a packet object: the library serializes that object and the leg holds no buffer to measure. That is a different fact from a length of `0`, which is a frame that carried no bytes.
 - `account` is the lane's account, the same identifier every log record carries.
-- `body` is the body this frame crossed. A frame record names no channel: one body's stream reaches every channel on it, so the channel would be a fan-out rather than a fact.
+- `body` is the body this frame crossed. A record on a leg's edge names no channel: one body's stream reaches every channel on it, so the channel would be a fan-out rather than a fact. A `f2c` record is that fan-out, one channel at a time.
 - `b64` is the raw frame bytes, base64-encoded.
+
+A `f2c` record adds three fields, and the section below is theirs:
+
+| Field | Meaning |
+| --- | --- |
+| `channel` | The channel the frame went to, or `null` when the connection holds none yet. Always written. |
+| `path` | `relay`, `replay` or `synth`: which path wrote the frame. Never written on a withhold. |
+| `withheld` | The reason the leg denied the frame to that channel instead of writing it: `mode`, `screen` or `view_range`. |
 
 Two flags replace `b64`:
 
 | Flag | Meaning |
 | --- | --- |
-| `"lengthOnly":true` | The name policy never keeps this body, whatever its size. |
+| `"lengthOnly":true` | The name policy never keeps this body, whatever its size; or the record is a `relay`, whose bytes the `s2c` record for that frame already holds. |
 | `"truncated":true` | The frame passed 8192 bytes, so only the header was kept. |
 
 A length-only record:
@@ -619,6 +634,80 @@ A length-only record:
 ```json
 {"t":1762560000123,"dir":"s2c","state":"play","name":"map_chunk","len":51493,"lengthOnly":true}
 ```
+
+### The frames the proxy wrote to a client
+
+A record for every frame the front leg's two write funnels put into a channel, and one for
+every frame the leg withheld from a channel (#1143). Until this existed the journal held what
+the backend sent and what a client sent, so the one stream a stuck screen turns on — what the
+client was actually handed — was argued from the source rather than read.
+
+```json
+{"t":1762560000123,"dir":"f2c","state":"play","name":"block_change","len":10,"account":"glowsquidye","body":"paper_25565","channel":"holder-3","path":"relay","lengthOnly":true}
+{"t":1762560000124,"dir":"f2c","state":"play","name":"map_chunk","len":18,"account":"glowsquidye","body":"paper_25565","channel":"holder-3","withheld":"view_range"}
+```
+
+`path` is where the bytes came from, in one closed set (`CHANNEL_WRITE_PATHS`,
+`src/observability/journal.js`):
+
+| Path | The bytes were | Written by |
+| --- | --- | --- |
+| `relay` | sent by the backend, and this leg is writing them on, a held copy included | the live relay of a play or configuration frame, a control dialog, a held resource pack in the state the backend sent it |
+| `replay` | held by the state cache, and this leg wrote them again | the attach replay, the landing's configuration, a restore after a failed transfer, the pre-warm configuration a client that arrives mid-phase receives |
+| `synth` | authored by this proxy | the synthesized position, a skin, a notice, a virtual player's frames, the mode frames a spectator is told, both picker dialogs, the recording the picker serves, and a held resource pack re-encoded from the configuration state into play |
+
+**A body is kept once.** A `relay` record carries no `b64` at any size, because the `s2c`
+record for the same frame already holds those bytes: the frame reached this process once, and
+a record that copied it would double the one shard a diagnosis reads. A `replay` and a
+`synth` record carry theirs, because no `s2c` record holds bytes the cache or the proxy
+authored, and a replay may be written hours after the frame that filled the cache.
+
+A `withheld` record is a frame that never reached a socket. It carries the name, the length
+and the reason, and no body, because nothing was sent. The reason is the leg's own word for
+the rule that refused it (`CHANNEL_FRAME_REASONS` and `WITHHELD_REASONS`,
+`src/legs/live-front.js`): `mode` is the body's game mode and abilities withheld from a
+spectator, `screen` a screen a spectator cannot answer, and `view_range` a chunk outside the
+square the client was last told to keep. The channel's own row carries the square that judged
+it (`viewX`, `viewZ`, `viewRadius`), which is #1040's third argument: a square the client never
+read withholds nothing, and the absence is a state a run can read.
+
+**What it costs.** A `relay` record is under 200 bytes with no body in it, and
+`test/observability/journal.test.js` fails at 200. One record is written per channel, so a body
+with a driver and one spectator costs two. At the frame rate #217 measured — 441 frames a
+second, 98% of them the entity stream, which the name policy drops — a lane writes about 8.8
+relay records a second per channel, which at that bound is at most about 6 MiB an hour per
+channel. A loopback socket with one channel wrote 169 bytes a record, so the real figure is
+about 5 MiB.
+
+The 256 MiB budget divided by the bound is **about 42 hours for one client and about 21 for a
+driver and one spectator**, before the `s2c`, `bulk` and `events` shards take their share. So
+the horizon is no longer 48 hours by construction: it is about 42 hours divided by the number
+of channels, and it shrinks as a body gathers spectators. That is the price of the stream, and
+it is why a `relay` record keeps no body: with the bytes it would be the whole budget in a few
+hours.
+
+A record is not a decoded frame. It says the leg handed the socket these bytes, and never that
+the client read them: the library's writer answers nothing, and a frame the library dropped
+after the leg's own writable check has no record here.
+
+**What it does not do.** It does not explain a stuck screen; it makes the next reading of one
+falsifiable.
+
+A record here means the frame left. **A frame a funnel refused writes no `f2c` record**, so a
+frame absent from the journal is either one that never reached this leg or one the leg declined
+to send, and the leg's own line is what tells them apart: `clientboundRefused` for the
+clientbound policy, `clientboundStateMismatch` for a state the client cannot parse,
+`clientboundSocketClosed` for a socket that can take no bytes. That absence is deliberate: the
+record is the stream a client was handed, and a refusal is its own fact with its own count and
+its own line.
+
+Two clientbound frames are unrecorded for another reason, both written straight to the
+library's writer because a funnel would refuse them or serialize them for the wrong phase: the
+`finish_configuration` a landing ends its phase with, and the configuration `disconnect` that
+ends a picker client. The second is the one a "why was this client ended" reading wants.
+`configurationEnded` carries the reason the client ended and its name, and the sentence it was
+sent is on the refusal's own record, whose `text` the call that counts the refusal writes
+(`refuseAndCount`, `src/legs/live-front.js`).
 
 A lifecycle event record:
 
@@ -645,6 +734,16 @@ One table decides what a frame costs. It is data in `src/observability/journal.j
 | `full` | Every other name, up to 8192 bytes | The frames a diagnosis reads, body and all. |
 
 `spawn_entity`, `add_entity`, `entity_destroy`, and `remove_entities` stay at `full`, because a diagnosis of "present in the tab list, absent from the world" reads them.
+
+The table decides a frame by its name, and the same name costs the same in either direction: a
+`drop` name leaves no `s2c` record and no `f2c` record, and a `length` name is filed in the
+`bulk` shard in both. Two rules are the record's and not the table's.
+
+A `relay` `f2c` record carries no body at any size, because the `s2c` record for that frame
+already holds it. And a `withheld` record carries neither a body nor the `lengthOnly` flag: it
+says `withheld`, which is the reason nothing went out, where `lengthOnly` says the name policy
+kept nothing. Both are one line in `frame()` and not a second table, because a second table is
+the drift this page keeps deleting.
 
 The recorded cost: dropping `entity_metadata` removes the journal's record of exactly the domain #213 changed. Entity behaviour is observable through client parity and the attach record (#218), not through the journal.
 
@@ -674,8 +773,9 @@ Records are appended synchronously in the order the frames crossed each leg. A r
 
 1. Orders records by `t`.
 2. Joins `s2c` and `c2s` records on `state` and `name`.
-3. Matches lifecycle events to frames by `t`.
-4. Matches OTLP log records by `timeUnixNano` (journal `t` × 1,000,000) and the same `event` name.
+3. Reads each `f2c` record against the `s2c` record for the same `state` and `name` that precedes it, which is how a relay is told from a replay: a relay's bytes are that record's, and a replay's are its own `b64`.
+4. Matches lifecycle events to frames by `t`.
+5. Matches OTLP log records by `timeUnixNano` (journal `t` × 1,000,000) and the same `event` name.
 
 Because `t` is captured when the frame reaches the core, a client action (`c2s`) and the server response it triggers (`s2c`) are ordered by their own timestamps, not by a shared sequence number. A clock that steps backwards reorders adjacent records; the file and line order inside one shard still holds.
 
@@ -692,7 +792,7 @@ The directory also has a budget, enforced on start, after every seal, and at clo
 
 The journal prunes itself because nothing else can see it: on the deployed lane it lives on the pod's own `emptyDir`, which dies with the pod. No CronJob or node janitor can reach it.
 
-A seal alone deletes nothing. One measured session wrote 393.5 MB in 96.5 minutes, and journal segments filled the 1 GiB custody volume until the front CrashLooped on ENOSPC (#96). The 48-hour horizon is what dropping the entity stream buys: an hour of everything the policy keeps is about two megabytes.
+A seal alone deletes nothing. One measured session wrote 393.5 MB in 96.5 minutes, and journal segments filled the 1 GiB custody volume until the front CrashLooped on ENOSPC (#96). The 48-hour horizon is what dropping the entity stream buys: an hour of everything the policy keeps is about two megabytes. The channel records #1143 adds are a second stream of that order, which is why the horizon now depends on how many channels a body has.
 
 The journal never shares the custody volume. It lives at `MONOPLAYER_JOURNAL_DIR`, `/tmp/journal` on the deployed lane, on its own `emptyDir` with a `sizeLimit` of `512Mi`. The deployment sets a 256 MiB budget and a 64 MiB seal threshold, so the directory holds at most 256 MiB + 3 × 64 MiB, and the limit sits above that.
 
@@ -729,6 +829,7 @@ node tools/journal.mjs heartbeat --path monoplayer.jsonl
 node tools/journal.mjs names map_chunk --path /tmp/journal
 node tools/journal.mjs tail 1 --name map_chunk --path /tmp/journal
 node tools/journal.mjs window 60 --dir s2c --path /tmp/journal
+node tools/journal.mjs tail 20 --dir f2c --channel holder-3 --path /tmp/journal
 node tools/journal.mjs tail 20 --event configurationEnded --path monoplayer.jsonl
 ```
 
@@ -741,9 +842,12 @@ node tools/journal.mjs tail 20 --event configurationEnded --path monoplayer.json
   `count`, `bytes`, `first`, and `last`. The pattern is a substring of the name.
 - `window <seconds>` prints the same rows over the seconds before the newest
   frame in the journal.
-- `--name`, `--dir`, and `--state` narrow the records `tail` prints and the
-  counts `names` and `window` make. `names <pattern>` is `--name` for the
-  summary. `heartbeat` and `manifest` read no record those flags select.
+- `--name`, `--dir`, `--channel`, and `--state` narrow the records `tail` prints and
+  the counts `names` and `window` make. `names <pattern>` is `--name` for the
+  summary. `--dir` takes `s2c`, `c2s` or `f2c`, and `--channel` is the one command
+  that answers what one connection was handed: `--dir f2c --channel <id>` is that
+  channel's frames and the ones withheld from it, in order. `heartbeat` and
+  `manifest` read no record those flags select.
 - `--event <name>` narrows `tail` to the records whose `event` is exactly that
   name, which is how "why was this client ended" is one command
   (`configurationEnded` carries the `reason`). An event is not a frame: it has no

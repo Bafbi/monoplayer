@@ -303,7 +303,9 @@ export function createConfigPathInterceptor ({
         // refuses. The hold is the other way it answers true without writing, and it cannot
         // reach this loop: a frame is held only for a client in play with a reconfiguration
         // pending, and this replay runs in the client's configuration phase.
-        if (writeRaw(frame.buffer, { state: 'configuration', name: frame.name }) !== false) {
+        // #1143: the picker's recording is a phase this proxy serves, so the record says
+        // `synth`: no backend of this lane sent these bytes and no `s2c` record holds them.
+        if (writeRaw(frame.buffer, { state: 'configuration', name: frame.name }, { path: 'synth' }) !== false) {
           stats.baselineFrames++
         }
       }
@@ -313,7 +315,9 @@ export function createConfigPathInterceptor ({
     if (cachedConfigFrames.length > 0) {
       for (const frame of cachedConfigFrames) {
         if (frame.name === finishName) continue // finish goes out exactly once, from the call site below
-        if (writeRaw(frame.buffer, { state: 'configuration', name: frame.name }) !== false) {
+        // #1143: and this one is the cache's copy of a backend phase, so it is a replay and
+        // keeps its body: the `s2c` record that filled the cache may be hours old by now.
+        if (writeRaw(frame.buffer, { state: 'configuration', name: frame.name }, { path: 'replay' }) !== false) {
           stats.replayedConfigFrames++
         }
       }
@@ -681,6 +685,21 @@ export function bumpReason (map, reason) {
 // spectator sent that nothing used, so the name is neither role's.
 export const MAX_FRAME_NAMES = 256
 
+// #1040, #1143: what each reason a frame can be withheld for is, in one row: the counter it
+// lands in, and whether the role decides it. The table sits here rather than in the factory
+// because two things read it: the leg, and the page's guard, which holds every counter in it
+// to a row of docs/telemetry.md (test/observability/telemetry-doc.test.js). A counter no page
+// names is a number only someone who already knew the field name could find.
+//
+// A reason with no row here is a reason nothing counts. The lookup throws instead of falling
+// through to a counter, because the fall-through is how a fourth reason comes to be counted
+// as a view withhold.
+export const WITHHELD_REASONS = Object.freeze({
+  mode: { counter: 'spectatorModeWithheld', roleOnly: true },
+  screen: { counter: 'spectatorScreenWithheld', roleOnly: true },
+  view_range: { counter: 'clientViewWithheld', roleOnly: false }
+})
+
 // How long ago a moment the leg stamped was, or null when it stamped none. A clock
 // that stepped backwards gives an age of 0, never a negative one: the moment was
 // real, and the difference between two clocks is not a duration a reader can use.
@@ -895,7 +914,14 @@ function createFrontLeg ({
   wireMode,
   chat = 'read-only',
   dumpRaw,
-  dumpFramed
+  dumpFramed,
+  // #1143: the packet journal, or null for a lane that writes none. The leg is where a
+  // channel exists, and a channel is the only thing that can say which connection was
+  // handed which frame, so the record of a clientbound frame belongs here rather than at
+  // the core's edge: the core knows the body a frame reached, and never the sockets.
+  // Optional like `log` and `dumpRaw`: a rig that runs without a journal says nothing and
+  // journals nothing, which is every rig in this repo today.
+  journal = null
 }) {
   const chatMode = chat
   if (!CHAT_MODES.has(chatMode)) {
@@ -909,6 +935,7 @@ function createFrontLeg ({
   }
   if (dumpRaw !== null && typeof dumpRaw !== 'function') throw new TypeError('dumpRaw must be null or a function')
   if (dumpFramed !== null && typeof dumpFramed !== 'function') throw new TypeError('dumpFramed must be null or a function')
+  if (journal !== null && typeof journal?.frame !== 'function') throw new TypeError('journal must be null or expose frame()')
   if (pickerServers !== null && typeof pickerServers !== 'function') {
     throw new TypeError('pickerServers must be null or a function returning an offer: { source, reason, rows }')
   }
@@ -1543,7 +1570,13 @@ function createFrontLeg ({
   // The answer is how many sockets the frame reached, so a frame this leg withheld and
   // a frame a writer refused both answer zero: neither reached one, and a caller that
   // counted them apart would be counting the leg's reasons in two places.
-  function deliverEach (channel, deliver, { name = null, buffer = null } = {}) {
+  //
+  // #1143: `state` rides along so a frame the leg withholds is journaled with the protocol
+  // state it belonged to. The two funnels know it — the raw path from the meta, the packet
+  // path from the one state a packet object is written in — and this function is the only
+  // place that decides a withhold, so it is the only place the withheld record can be
+  // written with the channel it fell on.
+  function deliverEach (channel, deliver, { name = null, buffer = null, state = null } = {}) {
     // #1040: the header is read once for every channel this frame goes to, and the square
     // is recorded only for a channel whose socket took the frame. A statement a client
     // never read is not one it keeps, and a leg that recorded it would judge the next
@@ -1554,7 +1587,11 @@ function createFrontLeg ({
       const client = clientOfChannel(channel)
       if (client === null) return 0
       const held = channels.of(channel)
-      if (bodyFrameWithheld({ role: held?.role ?? null, view: held?.view ?? null, name, header, single: true })) return 0
+      const withheld = bodyFrameWithheld({ role: held?.role ?? null, view: held?.view ?? null, name, header, single: true })
+      if (withheld !== null) {
+        journalWrite(client, { state, name, buffer, withheld })
+        return 0
+      }
       if (!deliver(client)) return 0
       noteSquare(channel, header)
       return 1
@@ -1565,7 +1602,11 @@ function createFrontLeg ({
       // already holds, so a chunk frame costs no second read of the registry. A frame that
       // states a square is never a frame the square is consulted for (only the three
       // view_range names are), so the view cannot be stale for the question asked.
-      if (bodyFrameWithheld({ role: target.channel.role, view: target.channel.view, name, header })) continue
+      const withheld = bodyFrameWithheld({ role: target.channel.role, view: target.channel.view, name, header })
+      if (withheld !== null) {
+        journalWrite(target.client, { state, name, buffer, withheld })
+        continue
+      }
       if (!deliver(target.client)) continue
       noteSquare(target.channel.id, header)
       sent++
@@ -1618,15 +1659,6 @@ function createFrontLeg ({
   // keeps on purpose (its ring is the server's square plus one), and the client that
   // needed terrain got bytes it discarded instead (#1040).
   //
-  // A reason with no row here is a reason nothing counts. The lookup throws instead of
-  // falling through to a counter, because the fall-through is how a fourth reason comes
-  // to be counted as a view withhold.
-  const WITHHELD_REASONS = Object.freeze({
-    mode: { counter: 'spectatorModeWithheld', roleOnly: true },
-    screen: { counter: 'spectatorScreenWithheld', roleOnly: true },
-    view_range: { counter: 'clientViewWithheld', roleOnly: false }
-  })
-
   // The square each channel was last told to keep, whatever its role. It comes from
   // the only frames that state it: the play login's own view distance, which is the
   // server's cap, and an `update_view_position`/`update_view_distance` after it. All
@@ -1666,21 +1698,26 @@ function createFrontLeg ({
   // The one decision. It answers for one frame and one channel, and it counts every
   // frame it withholds, by reason and by name, so a run can see what a client was not
   // told and which frame it was.
+  //
+  // #1143: the answer is the reason or null rather than a boolean, because the caller that
+  // holds the channel journals it: a count says a frame was dropped, and only the reason
+  // says why, so the decision hands its own word back instead of leaving the caller to
+  // repeat the table.
   function bodyFrameWithheld ({ role = null, view = null, name = null, header = null, single = false } = {}) {
     const reason = typeof name === 'string' ? CHANNEL_FRAME_REASONS[name] ?? null : null
-    if (reason === null) return false
+    if (reason === null) return null
     const rule = WITHHELD_REASONS[reason]
     if (rule === undefined) throw new TypeError('frame reason with no counter: ' + reason)
-    if (rule.roleOnly && role !== CHANNEL_ROLES.SPECTATOR) return false
+    if (rule.roleOnly && role !== CHANNEL_ROLES.SPECTATOR) return null
     // A write that names one channel is the lane deciding for that client: it is how
     // the core tells a spectator what it is (#259). The body's own mode frames reach a
     // spectator only that way; a screen and a chunk outside the square are withheld on
     // both paths, because the replay writes them one channel at a time.
-    if (reason === 'mode' && single) return false
-    if (reason === 'view_range' && !chunkOutsideSquare(view, header)) return false
+    if (reason === 'mode' && single) return null
+    if (reason === 'view_range' && !chunkOutsideSquare(view, header)) return null
     metrics[rule.counter]++
     bumpBounded(metrics.clientWithheldByName, name, MAX_FRAME_NAMES)
-    return true
+    return reason
   }
 
   // The socket that drives the body this leg serves. A reconfiguration and the
@@ -1728,7 +1765,21 @@ function createFrontLeg ({
   // landing, so a per-frame call would count one landing as N. The two call-ins that
   // start a landing mark it where they are (`onClientJoined`), and that is the only
   // place the count moves.
-  function noteDelivered (client, meta, { bytes = null } = {}) {
+  //
+  // #1143: and it is where the journal records the write. One record per frame this leg
+  // wrote into a channel, and one per frame it withheld from one. The journal is the only
+  // artifact that can answer "was this client handed that frame, and on which path": the
+  // body cache counts the frames it kept, the channel row counts the frames a channel took,
+  // and neither says which frame or why the leg dropped it.
+  function noteDelivered (client, meta, { bytes = null, buffer = null, path = null } = {}) {
+    // The record of the write, for every client the frame reached — the one that holds no
+    // channel included, which is why this runs before the channel lookup below.
+    journalWrite(client, {
+      state: typeof meta?.state === 'string' ? meta.state : null,
+      name: typeof meta?.name === 'string' ? meta.name : null,
+      buffer,
+      path: deliveryPath(meta, path)
+    })
     const channel = channelFor(client)
     if (channel === null) return
     channels.noteDelivery({
@@ -1737,6 +1788,47 @@ function createFrontLeg ({
       name: typeof meta?.name === 'string' ? meta.name : null,
       bytes
     })
+  }
+
+  // #1143: the record itself, in the shape the journal documents. Its three fields beyond
+  // `dir`/`state`/`name`: the channel, written as null when the connection holds none (a
+  // picker client's dialog is a frame this leg authored for a socket with no channel yet, and
+  // a key left out would make "no channel" and "a record from before channels" one question,
+  // which is #1127's rule for an absent square); the path, which is never absent, because a
+  // record that does not say where its bytes came from is the inference this ticket replaced;
+  // and the withhold, which stands where the path would.
+  function journalWrite (client, { state = null, name = null, buffer = null, path = null, withheld = null } = {}) {
+    if (journal === null) return
+    // A frame with no name is not a frame a reader can find, and the funnels refuse one
+    // (src/legs/live-front.js, refuseMissingMeta), so this is a guard and not a path.
+    if (typeof name !== 'string' || name === '') return
+    const held = channelFor(client)
+    journal.frame({
+      dir: 'f2c',
+      state,
+      name,
+      buffer,
+      // The body the channel watches, which is the record's own identity key (#416). A
+      // connection that holds no channel names none, and `stampIdentity` leaves the key out.
+      body: held === null ? null : held.body,
+      channel: held === null ? null : held.id,
+      // A frame that never reached the socket has no path to name: the withhold is the fact.
+      path: withheld === null ? path : null,
+      withheld
+    })
+  }
+
+  // #1143: which of the three paths wrote a clientbound frame. Two writers state it and one
+  // is the default. `declared` is what the caller named in the addressing bag or passed to
+  // `writeRawTo`: `synth` for a frame this proxy authored or serves from a recording, and
+  // `replay` for bytes the state cache held. `meta.replay` is #1138's marker, which the one
+  // replay funnel sets (src/service/monoplayer.js, `writeSynthFrame`) because the wire gate
+  // reads it there. A raw frame carrying neither is a frame the backend sent, which this leg
+  // is relaying live or re-sending from a holder.
+  function deliveryPath (meta, declared = null) {
+    if (declared !== null) return declared
+    if (meta?.replay === true) return 'replay'
+    return 'relay'
   }
 
   // The body's configuration frames as this leg may send them: the cache's own
@@ -1779,7 +1871,10 @@ function createFrontLeg ({
       // funnel (#602): the picker's baseline frames and this connection's cached replay
       // are configuration frames written to a client mid-phase, and writeRawTo is where
       // the per-socket checks for that live.
-      writeRaw: (buffer, meta) => writeRawTo(client, buffer, meta),
+      // #1143: the third argument is the addressing bag, and the path rides in it: the
+      // replay the interceptor writes is the cache's, and the picker's recording is the
+      // proxy's own, so the journal knows which of the two it is recording.
+      writeRaw: (buffer, meta, options) => writeRawTo(client, buffer, meta, options?.path ?? null),
       isConfigurationState: () => client.state === 'configuration',
       cachedConfigFrames,
       // #16: the client can parse a configuration frame from here on. The core
@@ -1947,8 +2042,12 @@ function createFrontLeg ({
       // #602: the dialog is a configuration frame this leg authored, and the funnel is
       // where a clientbound raw frame is written. It answers whether the frame went
       // (the wire check, the state check) instead of throwing at the socket.
+      //
+      // #1143: authored by this leg, so the record says `synth`. The bit is what tells a
+      // reader that no backend sent this dialog, which is the difference between a lane
+      // serving its own picker and a lane relaying a server's.
       try {
-        written = writeRawTo(client, encoded.buffer, { state: 'configuration', name: 'show_dialog' })
+        written = writeRawTo(client, encoded.buffer, { state: 'configuration', name: 'show_dialog' }, 'synth')
       } catch (thrown) {
         error = String(thrown?.message ?? thrown).slice(0, 200)
       }
@@ -2061,7 +2160,8 @@ function createFrontLeg ({
       error = encoded.error
     } else {
       try {
-        written = writeRawTo(client, encoded.buffer, { state: 'configuration', name: 'show_dialog' })
+        // #1143: the leg's own dialog, as the picker's is.
+        written = writeRawTo(client, encoded.buffer, { state: 'configuration', name: 'show_dialog' }, 'synth')
       } catch (thrown) {
         error = String(thrown?.message ?? thrown).slice(0, 200)
       }
@@ -2495,7 +2595,9 @@ function createFrontLeg ({
     const frames = replayableConfigFrames().filter(frame => frame.name !== 'finish_configuration')
     let written = 0
     for (const frame of frames) {
-      if (writeRawTo(client, frame.buffer, { state: 'configuration', name: frame.name })) written++
+      // #1143: a body's cached configuration, written into a client mid-phase: the cache
+      // held the bytes, so it is a replay and keeps its body.
+      if (writeRawTo(client, frame.buffer, { state: 'configuration', name: frame.name }, 'replay')) written++
     }
     return { frames: frames.length, written }
   }
@@ -3152,7 +3254,11 @@ function createFrontLeg ({
     // serializes it. The frames it carries are the synthesized position, the skin
     // and a notice: a fixed handful per connection, and the one gap in a channel's
     // byte count, which docs/telemetry.md names.
-    noteDelivered(client, { state: PACKET_PATH_STATE, name })
+    // #1143: every packet object this path carries is the proxy's own — the synthesized
+    // position, the skin, a notice, a virtual player's frames, the mode frames — so the
+    // record says `synth` without asking the meta. The state is the one this path writes in,
+    // and there is no buffer to record: the library serializes it.
+    noteDelivered(client, { state: PACKET_PATH_STATE, name }, { path: 'synth' })
     return true
   }
 
@@ -3169,7 +3275,11 @@ function createFrontLeg ({
   // none of the rest, which is the hole #602 found three of. #600 moved the picker's
   // server dialog off the packet path and onto this one, because its bytes are the
   // leg's own and the wire check can read them.
-  function writeRawTo (client, buffer, meta) {
+  // #1143: `path` is the fourth argument because it is not the wire gate's business: it says
+  // where the bytes came from, for the journal's record of the write, and the gate answers from
+  // the meta alone (`meta.replay`, #1138). A caller that names no path is relaying the backend's
+  // frame, which is the ordinary case and the one `deliveryPath` answers by default.
+  function writeRawTo (client, buffer, meta, path = null) {
     if (!client) return false
     // #1151: the meta is required, and it is the first question the funnel asks. It sits above
     // the policy gate because that gate is the first check the meta feeds, and a write refused
@@ -3259,7 +3369,7 @@ function createFrontLeg ({
     }
     const sent = emitCheckedRaw({ client, buffer, meta, wireCheck, wireMode, stats: wireStats, log: recordFor(client) })
     if (sent) {
-      noteDelivered(client, meta, { bytes: buffer.length })
+      noteDelivered(client, meta, { bytes: buffer.length, buffer, path })
     } else {
       // #749: the check's own rule ended this client, with `wire_reject` and before
       // anything else on this path could speak. That end goes on the connection's own
@@ -3336,12 +3446,18 @@ function createFrontLeg ({
     // spectator watching that body. `channel` addresses one of them, which is what a
     // spectator's own replay uses so the driver is never handed it twice.
     write (name, packet, { channel = null } = {}) {
-      return deliverEach(channel, client => writePacketTo(client, name, packet), { name }) > 0
+      // #1143: no path option, because there is nothing to declare: every packet object this
+      // path carries is the proxy's own, and `writePacketTo` says `synth` at the record.
+      return deliverEach(channel, client => writePacketTo(client, name, packet), {
+        name,
+        state: PACKET_PATH_STATE
+      }) > 0
     },
-    writeRaw (buffer, meta, { channel = null } = {}) {
-      return deliverEach(channel, client => writeRawTo(client, buffer, meta), {
+    writeRaw (buffer, meta, { channel = null, path = null } = {}) {
+      return deliverEach(channel, client => writeRawTo(client, buffer, meta, path), {
         name: meta?.name ?? null,
-        buffer
+        buffer,
+        state: meta?.state ?? null
       }) > 0
     },
     end (reason) {
@@ -3457,7 +3573,10 @@ export function createLiveFrontLeg (options = {}) {
     wireMode = 'off',
     chat = 'read-only',
     dumpRaw = null,
-    dumpFramed = null
+    dumpFramed = null,
+    // #1143: the packet journal a deployed lane passes, forwarded like every other option so
+    // the offline rig proves the same code the lane runs.
+    journal = null
   } = options
 
   if (options.offlineWhitelist !== undefined) {
@@ -3492,7 +3611,8 @@ export function createLiveFrontLeg (options = {}) {
     wireMode,
     chat,
     dumpRaw,
-    dumpFramed
+    dumpFramed,
+    journal
   })
 }
 
@@ -3524,6 +3644,7 @@ export function createOfflineFrontLeg (options = {}) {
     wireMode = 'throw',
     dumpRaw = null,
     dumpFramed = null,
+    journal = null,
     // #391: the same fence-lift the offline backend leg takes, for the same
     // reason. A deployed test lane binds a pod address, and only the composition
     // root lifts it (docs/adr/the-product-may-be-a-test-double.md).
@@ -3581,6 +3702,7 @@ export function createOfflineFrontLeg (options = {}) {
     wireCheck,
     wireMode,
     dumpRaw,
-    dumpFramed
+    dumpFramed,
+    journal
   })
 }
