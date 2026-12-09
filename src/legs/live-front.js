@@ -985,7 +985,7 @@ function createFrontLeg ({
   // cannot disagree about how many refusals there were. #616: the disconnect's own
   // number is written by that same helper, so a refusing branch has one place to
   // count and not two numbers it must remember.
-  const metrics = { denied: 0, libraryLoginRefused: 0, libraryLoginRefusedByReason: {}, sessionVerificationRefused: 0, allowed: 0, attaches: 0, pickers: 0, pickerPicks: 0, pickerServerDialogs: 0, pickerVerbs: 0, pickerClaims: 0, pickerRefusals: 0, pickerRefusalsByReason: {}, pickerDisconnects: 0, pickerDisconnectsRefused: 0, claimLandings: 0, claimLanded: 0, claimRestored: 0, policyRefused: 0, stateRefused: 0, configFramesAfterFinish: 0, playFramesDuringRoundOpening: 0, clientboundSocketClosed: 0, reconfigurations: 0, reconfigured: 0, reconfigurationFramesFlushed: 0, reconfigurationFramesDropped: 0, preAuthRefused: 0, channelRefused: 0, spectateLandings: 0, spectatorJoins: 0, spectatorFramesUsed: 0, spectatorFramesDropped: 0, spectatorSettings: 0, spectatorModeWithheld: 0, spectatorScreenWithheld: 0, clientViewWithheld: 0, clientWithheldByName: {}, spectatorDroppedByName: {} }
+  const metrics = { denied: 0, libraryLoginRefused: 0, libraryLoginRefusedByReason: {}, sessionVerificationRefused: 0, allowed: 0, attaches: 0, pickers: 0, pickerPicks: 0, pickerServerDialogs: 0, pickerVerbs: 0, pickerClaims: 0, pickerRefusals: 0, pickerRefusalsByReason: {}, pickerDisconnects: 0, pickerDisconnectsRefused: 0, claimLandings: 0, claimLanded: 0, claimRestored: 0, policyRefused: 0, stateRefused: 0, configFramesAfterFinish: 0, playFramesDuringRoundOpening: 0, clientboundSocketClosed: 0, clientboundMetaMissing: 0, reconfigurations: 0, reconfigured: 0, reconfigurationFramesFlushed: 0, reconfigurationFramesDropped: 0, preAuthRefused: 0, channelRefused: 0, spectateLandings: 0, spectatorJoins: 0, spectatorFramesUsed: 0, spectatorFramesDropped: 0, spectatorSettings: 0, spectatorModeWithheld: 0, spectatorScreenWithheld: 0, clientViewWithheld: 0, clientWithheldByName: {}, spectatorDroppedByName: {} }
   const clients = new Map() // Client -> { interceptor, channel, picker, loginAt, endRequested, ended }
   // #269: the channels this leg delivers through (src/core/channels.js). A channel
   // is one connection's delivery of one body: its role, what it has been sent, and
@@ -3105,6 +3105,26 @@ function createFrontLeg ({
     return true
   }
 
+  // #1151: a raw write says what it wrote. Every per-frame check on this path reads the meta,
+  // and each of them skips a write that named none, so the funnel asks for the meta before them
+  // and refuses the write there: one cause, one count, one line. The record carries whichever of
+  // the two the write gave, and null for the one it did not, so a caller that knew the phase and
+  // forgot the frame is one an operator can tell from a caller that named nothing. Asking first
+  // also keeps a nameless frame out of `noteDelivered`, which reads a state it was not given as
+  // play.
+  function refuseMissingMeta (client, { name = null, state = null } = {}) {
+    const named = typeof name === 'string' && name !== ''
+    const phased = typeof state === 'string' && state !== ''
+    if (named && phased) return false
+    metrics.clientboundMetaMissing++
+    record(client, 'clientboundMetaMissing', {
+      path: 'raw',
+      state: phased ? state : null,
+      name: named ? name : null
+    })
+    return true
+  }
+
   // The library-serialized packet path (the synthesized position, the skin, a notice). A
   // packet object has no bytes for the wire check to read, so the check it can take is the
   // one about state.
@@ -3149,8 +3169,12 @@ function createFrontLeg ({
   // none of the rest, which is the hole #602 found three of. #600 moved the picker's
   // server dialog off the packet path and onto this one, because its bytes are the
   // leg's own and the wire check can read them.
-  function writeRawTo (client, buffer, meta = null) {
+  function writeRawTo (client, buffer, meta) {
     if (!client) return false
+    // #1151: the meta is required, and it is the first question the funnel asks. It sits above
+    // the policy gate because that gate is the first check the meta feeds, and a write refused
+    // here must not be answered by a check reading a state it never had.
+    if (refuseMissingMeta(client, meta ?? {})) return false
     // Last-write check: even if the core router regresses, a frame the
     // clientbound policy blocks never reaches the client. The cache and
     // router already drop these; this is the independent backstop. It takes
@@ -3314,7 +3338,7 @@ function createFrontLeg ({
     write (name, packet, { channel = null } = {}) {
       return deliverEach(channel, client => writePacketTo(client, name, packet), { name }) > 0
     },
-    writeRaw (buffer, meta = null, { channel = null } = {}) {
+    writeRaw (buffer, meta, { channel = null } = {}) {
       return deliverEach(channel, client => writeRawTo(client, buffer, meta), {
         name: meta?.name ?? null,
         buffer
