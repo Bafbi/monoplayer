@@ -426,3 +426,86 @@ export function auditClientFrames (frames, { version } = {}) {
         ': ' + findings.map(entry => entry.message).join('; ')
   }
 }
+
+
+// #1204: the run opens about fifty channels, and one assertion reads all of them.
+//
+// `auditClientFrames` answers for one stream. This is the same walk over the list of streams
+// the rung opened, channel by channel, and it exists because of what the alternative costs:
+// one listener at each of the fifty creation sites is how a client gets added that nobody
+// audits, and a run that audited the first client's join alone left the other forty-nine
+// passing every rule by not being read (O81 was that assertion).
+//
+// A CHANNEL IS A CLIENT. `label` is the name the rung knows the client by — its username —
+// because a failure has to say which client received the frame, and a frame index says
+// nothing to a reader holding fifty of them. `version` is the protocol version that decoded
+// that channel's stream, read per channel and not once for the run: the rung speaks 26.1 to
+// its own bots and 26.2 to the picker's, and one version's table would read another's frames.
+//
+// AN EMPTY CHANNEL IS A FACT, NOT A PASS. The single-stream walk already answers that; here
+// the fact has a name, and the answer carries it in `empty` so a reader can see which client
+// the run never listened to. It is not counted as audited either: the answer's `audited` is
+// the channels that had a stream, and a run where every channel is empty is the audit over
+// nothing the single-stream walk refuses, with nothing to name.
+export function auditClientChannels (channels) {
+  if (!Array.isArray(channels)) {
+    throw new TypeError('auditClientChannels takes the channels the run opened, as an array of { label, version, frames }')
+  }
+  if (channels.length === 0) {
+    return {
+      ok: false,
+      channels: 0,
+      audited: 0,
+      frames: 0,
+      findings: [],
+      empty: [],
+      message: 'no channel to audit: an empty list is the run that opened nothing, and it is not a green'
+    }
+  }
+  const findings = []
+  const empty = []
+  let frames = 0
+  for (const channel of channels) {
+    const label = channel?.label
+    if (typeof label !== 'string' || label === '') {
+      throw new TypeError('every channel needs a label naming the client that received it')
+    }
+    // The version is the channel's own, and auditClientFrames is what refuses one that is
+    // missing: a channel that does not know what decoded it is not a channel this can read.
+    const audit = auditClientFrames(channel.frames, { version: channel.version })
+    frames += audit.frames
+    if (audit.empty) {
+      empty.push(label)
+      continue
+    }
+    for (const found of audit.findings) {
+      findings.push({ ...found, channel: label, message: label + ': ' + found.message })
+    }
+  }
+  const audited = channels.length - empty.length
+  const head = channels.length + (channels.length === 1 ? ' channel, ' : ' channels, ') + frames + ' frames'
+  const sentences = []
+  if (findings.length > 0) {
+    sentences.push(findings.length + (findings.length === 1 ? ' finding: ' : ' findings: ') +
+      findings.map(entry => entry.message).join('; '))
+  }
+  // A channel that received nothing is reported with its name and never as a stream this
+  // audit read: the one list has both kinds, and a run of fifty clients is not all of them.
+  if (empty.length > 0) {
+    sentences.push(empty.length === 1
+      ? '1 channel received nothing and was not audited: ' + empty[0]
+      : empty.length + ' channels received nothing and were not audited: ' + empty.join(', '))
+  }
+  // The empty channels are the difference between this answer's two counts, so a run where
+  // every channel is empty is the audit over nothing: it fails, and it names why.
+  if (audited === 0) sentences.push('no channel received a frame, and an audit over nothing is not a green')
+  return {
+    ok: findings.length === 0 && audited > 0,
+    channels: channels.length,
+    audited,
+    frames,
+    findings,
+    empty,
+    message: findings.length === 0 && audited > 0 ? head + ', and no rule broken' + (sentences.length === 0 ? '' : '. ' + sentences.join('. ')) : head + ', ' + sentences.join('. ')
+  }
+}

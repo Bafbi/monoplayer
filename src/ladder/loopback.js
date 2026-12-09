@@ -38,7 +38,7 @@ import { sameUuid } from '../custody/util.js'
 import { createWireChecker } from '../core/wire-check.js'
 import { createJournal, readJournal, readManifests } from '../observability/journal.js'
 import { REPLAY_DOMAINS } from '../core/replay-summary.js'
-import { createBot } from './bot.js'
+import { createBot as connectClient } from './bot.js'
 import { createControlDocument } from '../service/control.js'
 import { createHandshakeProxy } from './handshake-proxy.js'
 import { advancementComplete, applyAdvancementFrames } from './client-state.js'
@@ -53,8 +53,9 @@ import { ADD_PLAYER_ONLY } from '../core/skin.js'
 // no product code calls them and an export nothing calls is what the trim campaign deleted
 // (#1058, #1091). A rung is a consumer of test/support already (tools/heap-curve.mjs is the
 // other), and the image ships src without test/, so nothing in the deployed service can reach
-// this import.
-import { auditClientFrames } from '../../test/support/client-frame-audit.js'
+// this import. #1204: `auditClientChannels` is the same walk over every channel the run opened,
+// and the two are imported together because O81 and O82 read one table.
+import { auditClientChannels, auditClientFrames } from '../../test/support/client-frame-audit.js'
 import { createPickerServerReader } from '../service/start-live.js'
 import { FIRST_VIRTUAL_ENTITY_ID, MOVE_INTERVAL_MS } from '../core/virtual-players.js'
 import { POSE_FRAME_NAMES } from '../core/relay.js'
@@ -80,6 +81,12 @@ const DEFAULT_REPORT = '.reports/loopback-report.json'
 // and the spectator's is what its account's answer said, and O73 fails if either frame
 // carries the other's value.
 const O73_PUPPET_SKIN = { name: 'textures', value: 'cHVwcGV0LXNraW4tYnk=', signature: 'cHVwcGV0LXNpZw==' }
+// #1204: the puppet's skin as the picker rig's backend first states it, which O73 replaces
+// with the value above. Two values and not one, because a `player_info` for a skin the proxy
+// already holds is a frame that changes nothing and writes nothing, and O73's own wait is on
+// the write it makes: the second statement is the backend's skin change, which the core
+// models, and it is what leaves each of the two rows reading the pass it made.
+const O60_PUPPET_SKIN = { name: 'textures', value: 'cHVwcGV0LXNraW4tb25l', signature: 'cHVwcGV0LXNpZy1vbmU=' }
 const O73_OWN_SKIN = { name: 'textures', value: 'd2F0Y2hlci1za2luLWJ5', signature: 'd2F0Y2hlci1zaWc=' }
 // #685: two more accounts, each distinct from the others in every field, so one payload
 // carrying all three skins is a payload that can tell them apart. The names are this row's
@@ -133,7 +140,11 @@ export const LOOPBACK_ASSERTION_IDS = Object.freeze([
   // after O77 leaves the empty list it does not read.
   // #1189: a landing is offered the pack the body holds, read after O76 leaves the body
   // driven and unwatched, and before O66 empties the lane's list.
-  'O63', 'O69', 'O64', 'O65', 'O73', 'O76', 'O80', 'O66', 'O77', 'O78'
+  'O63', 'O69', 'O64', 'O65', 'O73', 'O76', 'O80', 'O66', 'O77', 'O78',
+  // #1204: O82 reads every channel the run opened, so it is the last check: the channels a
+  // check above closed are as complete as they will be, and a run that stops earlier has
+  // nothing to say about the ones it did not reach.
+  'O82'
 ])
 
 // #681: the highest number an assertion id has ever used. A new assertion takes the
@@ -143,7 +154,7 @@ export const LOOPBACK_ASSERTION_IDS = Object.freeze([
 // test/ladder/loopback-contract.test.js keeps the record of every id ever declared and
 // reads both rules against it; docs/testing-ladder.md says which edit each failure asks
 // for.
-export const LOOPBACK_ASSERTION_HIGH_WATER = 81
+export const LOOPBACK_ASSERTION_HIGH_WATER = 82
 
 // #623: the list is the run order, and this is the rule that holds the run to it. The
 // run asks once, with the ids it recorded in the order it recorded them, so the
@@ -417,6 +428,43 @@ export async function runLoopback (argv = process.argv.slice(2)) {
   // opened leaves the 34-name list the longer this grows (#594).
   const lanes = []
 
+  // #1204: every client this run opens is one channel, recorded by one listener at its
+  // creation, so the audit at the end (O82) reads every stream the run handed a client and
+  // not the first one. A listener at each of the fifty creation sites is the other shape, and
+  // it is how the fifty-first client gets added with nobody auditing it: `createBot` below is
+  // this file's only way to make one, so a new call site is recorded without remembering to.
+  //
+  // A lane opens its client through its own `bot()` (loopback-lane.js), so the run records it
+  // at the call it makes: `laneClient(lane, options)`, the lane's own client at the version
+  // the options state. `channels` is the creation order O82 walks, and `channelOf` answers the
+  // one channel a check reads, which is how O81 audits the first client without a second
+  // listener on it.
+  const channels = []
+  const channelOf = new Map()
+  function recordChannel (client, options = {}) {
+    const channel = {
+      // The label a failure names: the username the front knows the client by.
+      label: options.username ?? '',
+      // The version that decoded this stream. A picker client speaks a different version
+      // from the rung's own, so one version for the run would read another tree's fields.
+      version: options.version ?? VERSION,
+      frames: []
+    }
+    client.client.on('packet', (data, meta) => {
+      if (meta?.state !== 'play') return
+      channel.frames.push({ name: meta.name, data })
+    })
+    channels.push(channel)
+    channelOf.set(client, channel)
+    return client
+  }
+  function createBot (options) {
+    return recordChannel(connectClient(options), options)
+  }
+  function laneClient (lane, options) {
+    return recordChannel(lane.bot(options), options)
+  }
+
   const evidence = {
     frontPort: null,
     backendPort: null,
@@ -678,13 +726,11 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     // replay happens at attach time, so a listener installed after would miss
     // the stream O28 compares.
     const parityFrames = []
-    // #1201: and every play frame this channel received, for O81's audit. One listener fills
-    // both, because the parity list is this list filtered by name: a second listener could only
-    // disagree with it.
-    const channelFrames = []
+    // #1204: this channel's own frames are recorded where the client was created
+    // (recordChannel), so one listener no longer fills both lists. The parity list is the
+    // channel's filtered by name, and O81 reads the channel itself through `channelOf`.
     bot1.client.on('packet', (data, meta) => {
       if (meta?.state !== 'play') return
-      channelFrames.push({ name: meta.name, data })
       if (PARITY_FRAME_NAMES.has(meta.name)) parityFrames.push({ name: meta.name, data })
     })
     await bot1.ready()
@@ -1063,6 +1109,9 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     // What it cannot prove: what a client draws (#634), and two rules have no frame on this
     // lane at all — the fake backend sends no scoreboard or team frame — so those are the
     // cases' to prove, and docs/testing-ladder.md says which.
+    // #1204: the frames are the record made when bot1 was created, and not a second list kept
+    // here: this assertion and O82's walk read one stream, so the two cannot disagree about it.
+    const channelFrames = channelOf.get(bot1).frames
     const clientAudit = auditClientFrames(channelFrames, { version: VERSION })
     const clientFindings = clientAudit.findings.map(entry => entry.message)
     evidence.clientAudit = {
@@ -2825,7 +2874,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
       journal: laneJournal
     })
     lanes.push(lane)
-    const laneBot = lane.bot({ username: 'Attach' })
+    const laneBot = laneClient(lane, { username: 'Attach' })
     const laneReady = await withTimeout(
       laneBot.ready().then(() => true, () => false),
       20_000,
@@ -4131,6 +4180,27 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     const bodyLoginsBeforeWatch = pickerBodyFake.received.logins
     const backendSettingsBeforeWatch = pickerBodyFake.received.settings.length
     const poseBeforeWatch = pickerCore.session.currentPose
+    // #1204: and the puppet's own tab entry, as the backend states it, before the first client
+    // of this rig lands as a spectator. A real backend lists its players after its play login,
+    // and the fake has no sender for `player_info`, so it is written through the body's own
+    // server as O52's frame and O73's are.
+    //
+    // Without it the proxy holds no skin for the puppet, so it writes no entry for it, and the
+    // virtual body it spawns on this landing arrives with no `player_info` before it — a client
+    // drops that body, which is the frame #1204's audit named on this rig. O69 records the
+    // count this fixture moves, and O73 states the skin again with another value.
+    const skinBefore = pickerCore.metrics.skinFramesWritten
+    for (const client of Object.values(pickerBodyFake.server.clients)) {
+      client.write('player_info', {
+        action: { add_player: true },
+        data: [{ uuid: puppetUuid, player: { name: 'GlowSquidye', properties: [O60_PUPPET_SKIN] } }]
+      })
+    }
+    await waitFor(
+      () => pickerCore.metrics.skinFramesWritten > skinBefore,
+      "the puppet's entry the backend states, in the proxy's hands",
+      15_000
+    )
     // The seam, driven by the rig. The verb that will call it is #259's.
     const watchLanding = pickerFront.spectate({
       username: 'Watcher',
@@ -5495,10 +5565,10 @@ export async function runLoopback (argv = process.argv.slice(2)) {
       "the puppet's body at the client that landed to look at it",
       30_000
     )
-    // Recorded, not asserted: the entry that names the puppet is #614's, and this rig's
-    // fake backend never lists the puppet, so there is no skin for the proxy to write one
-    // from. test/service/virtual-players.test.js is where the entry-then-spawn order is
-    // read, with a skin the backend states.
+    // Recorded, not asserted: the entry that names the puppet is #614's, and #1204's fixture
+    // above is what states the skin the proxy writes one from. test/service/virtual-players.test.js
+    // is where the entry-then-spawn order is read with a skin the backend states, and O60's
+    // fixture is where this rig states it.
     const entriesBeforeSpawn = pickerBot20.received.names
       .filter(frame => frame.state === 'play' && frame.name === 'player_info').length
     const spawn = puppetSpawns()[0]
@@ -6525,7 +6595,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     const takeoverCore = takeover.core
 
     // The claim that starts it: a player picks the body's row and claims it.
-    const takeoverBot = takeover.bot({ username: 'Claimant', version: pickerVersion })
+    const takeoverBot = laneClient(takeover, { username: 'Claimant', version: pickerVersion })
     await takeoverBot.waitFor(() => takeoverBot.received.dialogs.length === 1, 'the picker at the client that claims the body', 15_000)
     const takeoverPick = chooseDialogAction(takeoverBot.received.dialogs[0], takeoverBodyName)
     if (takeoverPick !== null) takeoverBot.answerDialog(takeoverPick.id, null, 'configuration')
@@ -6566,7 +6636,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     const dialsBefore = takeoverCore.metrics.claimDials
 
     // The claim that takes it: another client picks another row and claims that server.
-    const takeoverBot2 = takeover.bot({ username: 'NextClaimant', version: pickerVersion })
+    const takeoverBot2 = laneClient(takeover, { username: 'NextClaimant', version: pickerVersion })
     await takeoverBot2.waitFor(() => takeoverBot2.received.dialogs.length === 1, 'the picker at the client that claims another server', 15_000)
     const takeoverNextPick = chooseDialogAction(takeoverBot2.received.dialogs[0], takeoverNextName)
     if (takeoverNextPick !== null) takeoverBot2.answerDialog(takeoverNextPick.id, null, 'configuration')
@@ -6669,6 +6739,46 @@ export async function runLoopback (argv = process.argv.slice(2)) {
         takeoverBot2.received.login !== null &&
         takeoverBot2.received.ended === null,
       evidence.claimAfterTransfer
+    )
+
+    // --- O82: every client the run opened, walked once at the end (#1204) ---
+    // O81 reads the first client's join, which is the stream the rung kept for the parity
+    // model. Every other client was audited by nothing: a frame a leg sends to a spectator, to
+    // a picker client, or to a holder on a kept connection passed no rule. This is that walk,
+    // over the channels recordChannel made at each creation, and it runs here because a
+    // channel is only complete once the run has stopped writing into it.
+    //
+    // What a finding means is one of two things, and the detail says which channel and which
+    // frame so a reader can tell them apart: a leg wrote a frame a client cannot use, or a
+    // fixture in this file stated a world no backend would. The first pass of this walk found
+    // both. A landing's virtual body followed no `player_info` entry because this rig's fake
+    // never listed the puppet, which is a fixture and is fixed at O60's landing. The other was
+    // the attach replay carrying a metadata frame for a body it never spawns — the frame O50's
+    // own fixture writes on purpose, so the record can count it — and that one is the product's,
+    // not this file's: the replay is what writes it.
+    const everyChannel = auditClientChannels(channels)
+    const channelFindings = everyChannel.findings.map(entry => entry.message)
+    evidence.clientChannels = {
+      channels: everyChannel.channels,
+      // The channels that had a stream. The difference is the clients that received no play
+      // frame at all — a join the front refused, a picker client that answered its dialog and
+      // never left configuration — and they are named in `empty` rather than counted as read.
+      audited: everyChannel.audited,
+      frames: everyChannel.frames,
+      empty: everyChannel.empty,
+      findings: channelFindings
+    }
+    check(
+      'O82',
+      "every frame every client the run opened received passes the client's own rules, every channel that had a stream was read, and the channels that had none are named",
+      everyChannel.ok === true && everyChannel.channels > 1 && everyChannel.audited > 0,
+      {
+        channels: everyChannel.channels,
+        audited: everyChannel.audited,
+        frames: everyChannel.frames,
+        empty: everyChannel.empty,
+        findings: channelFindings.slice(0, 12)
+      }
     )
 
   } catch (error) {
