@@ -48,6 +48,13 @@ import { chooseDialogAction } from '../core/dialog-codec.js'
 import { addressName, pickIdFor, pickSlug, pickTarget, verbIdFor } from '../core/picker.js'
 import { clientboundPolicy } from '../core/clientbound-policy.js'
 import { viewSquareHolds } from '../core/client-settings.js'
+import { ADD_PLAYER_ONLY } from '../core/skin.js'
+// #1201: the client's own warnings as a table and a walk, which live under test/support because
+// no product code calls them and an export nothing calls is what the trim campaign deleted
+// (#1058, #1091). A rung is a consumer of test/support already (tools/heap-curve.mjs is the
+// other), and the image ships src without test/, so nothing in the deployed service can reach
+// this import.
+import { auditClientFrames } from '../../test/support/client-frame-audit.js'
 import { createPickerServerReader } from '../service/start-live.js'
 import { FIRST_VIRTUAL_ENTITY_ID, MOVE_INTERVAL_MS } from '../core/virtual-players.js'
 import { POSE_FRAME_NAMES } from '../core/relay.js'
@@ -100,7 +107,9 @@ export const LOOPBACK_ASSERTION_IDS = Object.freeze([
   // #1126: O79 writes its two chunks on the first attach's client, and O27 and O28
   // wait on the frames that client decoded, so it runs after them and before the
   // churn that moves the pose. It is the last check on that client's join.
-  'O79',
+  // #1201: O81 reads the same client's whole join, so it runs here too, after every frame
+  // O79 sent has been decoded or withheld.
+  'O79', 'O81',
   'O10', 'O11', 'O29', 'O45', 'O12', 'O11b',
   'O13', 'O14', 'O67', 'O37', 'O30', 'O31', 'O47', 'O32', 'O15', 'O16',
   'O17', 'O18', 'O19', 'O20', 'O21', 'O22', 'O23', 'O24', 'O24b', 'O25',
@@ -134,7 +143,7 @@ export const LOOPBACK_ASSERTION_IDS = Object.freeze([
 // test/ladder/loopback-contract.test.js keeps the record of every id ever declared and
 // reads both rules against it; docs/testing-ladder.md says which edit each failure asks
 // for.
-export const LOOPBACK_ASSERTION_HIGH_WATER = 80
+export const LOOPBACK_ASSERTION_HIGH_WATER = 81
 
 // #623: the list is the run order, and this is the rule that holds the run to it. The
 // run asks once, with the ids it recorded in the order it recorded them, so the
@@ -673,6 +682,14 @@ export async function runLoopback (argv = process.argv.slice(2)) {
       if (meta?.state !== 'play' || !PARITY_FRAME_NAMES.has(meta.name)) return
       parityFrames.push({ name: meta.name, data })
     })
+    // #1201: and every play frame this channel received, decoded, for O81's audit. A second
+    // listener rather than a wider first one, because the parity expectation is a list of
+    // frames that list is named for and a wider one would make it a different list.
+    const channelFrames = []
+    bot1.client.on('packet', (data, meta) => {
+      if (meta?.state !== 'play') return
+      channelFrames.push({ name: meta.name, data })
+    })
     await bot1.ready()
     const b1 = bot1.received
     // The replay streams the warm domains after the join prefix; wait for the
@@ -825,9 +842,15 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     // the frame is encoded and decoded like any other, and the core journals it
     // on its way past.
     const journalFramesBefore = journal.stats().frames
+    // #1201: the action is the bitflag object the protocol data reads, not the flag's name.
+    // `action: 'add_player'` encodes the mask as 0 — no flags at all — so the frame this rig
+    // wrote was an *update* for a player the client had never been told about, which the
+    // client answers with "Ignoring player info update for unknown player". The audit over
+    // this channel's frames (O81) is what found it. `ADD_PLAYER_ONLY` is the shape the
+    // proxy's own skin frame writes, so the fixture and the product spell one flag one way.
     for (const client of Object.values(fake.server.clients)) {
       client.write('player_info', {
-        action: 'add_player',
+        action: ADD_PLAYER_ONLY,
         data: [{
           uuid: offlineUuid('Watcher'),
           player: { name: 'Watcher', properties: [] }
@@ -1024,6 +1047,38 @@ export async function runLoopback (argv = process.argv.slice(2)) {
         squareChunks[0].x === INSIDE_CHUNK.x && squareChunks[0].z === INSIDE_CHUNK.z &&
         withheldChunks === 1 && withheldByName === 1,
       evidence.square
+    )
+
+    // --- O81: the client's own warnings, walked over the frames this channel received
+    // (#1201) ---
+    // Every bug in the stuck-screen family was a frame a vanilla client receives and cannot
+    // use, and the client says so in its own log: "Ignoring chunk since it's not in the view
+    // range", "Received packet for unknown scoreboard objective", "Ignoring player info update
+    // for unknown player". The table is test/support/client-frame-audit.js, one rule per
+    // warning, and this is the walk over the stream one channel actually got: the first
+    // client's join, both the replay it was handed and the frames that arrived live.
+    //
+    // What it adds over the checks around it: O79 asks one question about one square and two
+    // chunks, and this asks every rule about every frame. A frame of the family that nobody
+    // wrote a check for fails here without anybody remembering to add one, which is what the
+    // ticket is for.
+    //
+    // What it cannot prove: what a client draws (#634), and two rules have no frame on this
+    // lane at all — the fake backend sends no scoreboard or team frame — so those are the
+    // cases' to prove, and docs/testing-ladder.md says which.
+    const clientAudit = auditClientFrames(channelFrames, { version: VERSION })
+    evidence.clientAudit = {
+      frames: clientAudit.frames,
+      rules: clientAudit.rules.length,
+      empty: clientAudit.empty,
+      findings: clientAudit.findings.map(entry => entry.message),
+      names: [...new Set(channelFrames.map(frame => frame.name))]
+    }
+    check(
+      'O81',
+      "every frame the first client received passes the client's own rules, and the audit is not over an empty stream",
+      clientAudit.ok === true && clientAudit.empty === false && clientAudit.frames > 0,
+      { frames: clientAudit.frames, findings: clientAudit.findings.map(entry => entry.message) }
     )
 
     // Position churn lands after O6 has read the synthesized join pose: the

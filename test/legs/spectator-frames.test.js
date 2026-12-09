@@ -14,12 +14,22 @@
 // frame that is withheld is absent from the names it received. Neither half can
 // be seen without the socket: the decision is per channel, and a channel needs a
 // connection.
+//
+// #1201: and the audit's real landing. The last case here hands the frames this channel
+// actually received to test/support/client-frame-audit.js, which is the one part of the
+// stuck-screen family a fixture cannot prove: a rule list is only as good as the stream a
+// real leg wrote. The rig records each play frame as `{ name, data }`, the decoded shape the
+// audit reads, and the case then breaks the stream on purpose and reads what the audit says
+// about it.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import mc from 'minecraft-protocol'
 
 import { createOfflineFrontLeg } from '../../src/legs/live-front.js'
 import { offlineUuid } from '../../src/legs/offline-identity.js'
+import { playerEntityTypeFor } from '../../src/core/virtual-players.js'
+import { playerUuids } from '../../src/core/join-synth.js'
+import { auditClientFrames } from '../support/client-frame-audit.js'
 import { settleUntil } from '../support/settle.js'
 
 const VERSION = '26.1'
@@ -81,10 +91,15 @@ async function withWatchingClient (run) {
       host: '127.0.0.1', port, username: NAME, version: VERSION, auth: 'offline', keepAlive: false
     })
     const received = []
+    // #1201: the same frames, decoded, for the audit. `received` stays the names every case in
+    // this file already reads; this is the stream those names came from.
+    const frames = []
     const configuration = []
-    bot.on('packet', (_data, meta) => {
-      if (meta.state === 'play') received.push(meta.name)
-      else if (meta.state === 'configuration') configuration.push(meta.name)
+    bot.on('packet', (data, meta) => {
+      if (meta.state === 'play') {
+        received.push(meta.name)
+        frames.push({ name: meta.name, data })
+      } else if (meta.state === 'configuration') configuration.push(meta.name)
     })
     bot.on('error', error => clientErrors.push(String(error?.message ?? error)))
     const states = []
@@ -100,7 +115,7 @@ async function withWatchingClient (run) {
     assert.equal(landed.watching, true, 'the fixture spectator lands: ' + String(landed.reason))
     // The client's own play state, so a play frame it is sent is one it can read.
     await settleUntil(() => states.includes('play') && leg.metrics.spectatorJoins === 1, 'the spectate landing')
-    return await run({ leg, received, lines, clientErrors, bot })
+    return await run({ leg, received, frames, lines, clientErrors, bot })
   } finally {
     try { bot?.socket?.destroy() } catch { /* the client was already gone */ }
     await leg.close()
@@ -219,6 +234,95 @@ test('#1014 a spectator\'s own confirmation is counted by name, so a run can see
 
     assert.equal(leg.metrics.spectatorDroppedByName.teleport_confirm, 1)
     assert.equal(leg.metrics.spectatorFramesDropped >= 2, true, 'and the total is still the count it was')
+    assert.deepEqual(clientErrors, [])
+  })
+})
+
+// #1201: the audit, over the frames a landed spectator actually received.
+//
+// The rule table is test/support/client-frame-audit.js, and #1201's whole point is that the
+// next bug of its family fails a gate nobody added a case for. A rule list over a fixture
+// proves the list; this case proves the stream. The frames here are what the leg wrote into
+// one channel and a real client decoded — the landing's own login included — and the second
+// half breaks the stream on purpose with two frames the leg really does relay, so the answer
+// is read rather than assumed.
+//
+// The two breaks are the client's two loudest lines (#1030): a tab-list update for a player
+// whose entry nobody sent, and a score for an objective nobody created. The leg relays both,
+// so the client would log both, and the audit has to name the rule and the frame for each.
+test('#1201 the frames a landed spectator received break no rule, and a broken stream is named by rule and frame', async () => {
+  await withWatchingClient(async ({ leg, received, frames, clientErrors }) => {
+    const uuid = offlineUuid(NAME)
+    // The square, both chunk families inside it, the batch's finish, the tab list before the
+    // body that needs it, and an unload of a chunk the stream sent. Every one of these is a
+    // frame the leg relays: a withheld one never reaches the list and the control below says so.
+    leg.writeRaw(playFrame('update_view_position', { chunkX: 0, chunkZ: 0 }), { state: 'play', name: 'update_view_position' })
+    leg.writeRaw(playFrame('update_view_distance', { viewDistance: 4 }), { state: 'play', name: 'update_view_distance' })
+    leg.writeRaw(playFrame('map_chunk', {
+      x: 1, z: 1, heightmaps: [], chunkData: Buffer.alloc(0), blockEntities: [], ...LIGHT
+    }), { state: 'play', name: 'map_chunk' })
+    leg.writeRaw(playFrame('update_light', { chunkX: 2, chunkZ: 3, ...LIGHT }), { state: 'play', name: 'update_light' })
+    leg.writeRaw(playFrame('player_info', {
+      action: { add_player: true },
+      data: [{ uuid, player: { name: NAME, properties: [] } }]
+    }), { state: 'play', name: 'player_info' })
+    leg.writeRaw(playFrame('spawn_entity', {
+      entityId: 7,
+      objectUUID: uuid,
+      type: playerEntityTypeFor(VERSION),
+      x: 0, y: 64, z: 0, velocity: { x: 0, y: 0, z: 0 }, pitch: 0, yaw: 0, headPitch: 0, objectData: 0
+    }), { state: 'play', name: 'spawn_entity' })
+    leg.writeRaw(playFrame('rel_entity_move', { entityId: 7, dX: 1, dY: 0, dZ: 0, onGround: true }), { state: 'play', name: 'rel_entity_move' })
+    leg.writeRaw(playFrame('unload_chunk', { chunkX: 1, chunkZ: 1 }), { state: 'play', name: 'unload_chunk' })
+    // A batch start is withheld live, because the backend never sends the finish (#1135), so
+    // the finish here is an orphan the client has no screen for. The audit says that is fine
+    // and the control says the start really did not arrive.
+    leg.writeRaw(playFrame('chunk_batch_start', {}), { state: 'play', name: 'chunk_batch_start' })
+    leg.writeRaw(playFrame('chunk_batch_finished', { batchSize: 1 }), { state: 'play', name: 'chunk_batch_finished' })
+    await settleUntil(() => received.includes('unload_chunk') && received.includes('chunk_batch_finished'), 'the frames the stream states')
+
+    // The control, before the audit: a frame this case wrote that the client never received
+    // would make a clean answer mean nothing.
+    // This rig's landing writes the body's configuration phase and its finish, and the play
+    // state opens on the frames below: a play login comes from the core's spectator replay,
+    // which supplies no frame here. The stream that starts at a real login is the loopback's,
+    // and O81 walks that one.
+    for (const name of ['update_view_position', 'update_view_distance', 'map_chunk', 'update_light', 'player_info', 'spawn_entity', 'rel_entity_move', 'unload_chunk']) {
+      assert.equal(received.includes(name), true, 'the stream carries ' + name)
+    }
+    assert.equal(received.includes('chunk_batch_start'), false, 'and not the start no finish can close')
+
+    const clean = auditClientFrames(frames, { version: VERSION })
+    assert.equal(clean.ok, true, clean.message)
+    assert.equal(clean.empty, false, 'the landing received frames, so the audit is not over nothing')
+    assert.equal(clean.frames, frames.length)
+    assert.deepEqual(clean.findings, [])
+
+    // The break, made of two frames the leg relays and a client refuses.
+    const stranger = offlineUuid('Stranger')
+    leg.writeRaw(playFrame('player_info', {
+      action: { update_latency: true },
+      data: [{ uuid: stranger, latency: 20 }]
+    }), { state: 'play', name: 'player_info' })
+    leg.writeRaw(playFrame('scoreboard_score', { itemName: NAME, scoreName: 'TAB-BelowName', value: 3 }),
+      { state: 'play', name: 'scoreboard_score' })
+    await settleUntil(() => received.filter(name => name === 'player_info').length >= 2 && received.includes('scoreboard_score'), 'the two broken frames')
+
+    const broken = auditClientFrames(frames, { version: VERSION })
+    assert.equal(broken.ok, false, 'the audit catches what the leg wrote and the client refuses')
+    // The findings come in the stream's order, because that is the order a reader follows:
+    // the tab-list update was written first and the score second.
+    assert.deepEqual(broken.findings.map(entry => entry.rule), ['player-info-pairing', 'operation-without-record'])
+    const [update, score] = broken.findings
+    assert.equal(update.name, 'player_info')
+    assert.equal(frames[update.index].name, 'player_info', 'the finding names the frame it landed on')
+    assert.match(update.message, /Ignoring player info update for unknown player/)
+    assert.equal(score.name, 'scoreboard_score')
+    assert.equal(frames[score.index].name, 'scoreboard_score')
+    assert.match(score.message, /Received packet for unknown scoreboard objective/)
+    // One player uuid, read the way the replay reads it: the add carried the same uuid and the
+    // audit knows this one was never added, however the two spellings differ.
+    assert.match(update.message, new RegExp(playerUuids({ data: [{ uuid: stranger }] })[0]))
     assert.deepEqual(clientErrors, [])
   })
 })
