@@ -316,15 +316,15 @@ removed in the same call so the client keeps no ghost advancement, with a local
   sends Client Information once in the configuration phase with its default
   view distance of 10. The puppet re-sends the packet right after the play
   login with the backend's cap, so the value the server acts on is the cap.
-- **A spectator's replay is bounded by the square its client is told; a driver's
-  is not yet.** A client keeps the chunks inside the centre and radius it was last
-  given and answers every other chunk frame with "Ignoring chunk since it's not in
-  the view range", so the replay states that square in front of the first chunk and
-  a spectator's channel withholds the chunks outside it (#1014). The rule and its
-  reasons are in [product-core.md](product-core.md#what-a-spectator-may-be-shown-1014).
-  A driver's attach still receives the rows the cache keeps on purpose, which is
-  [#1040](https://github.com/Bafbi/monoplayer/issues/1040). What is still sent at a
-  backend cap of 32 is up to 4489 chunk frames per attach;
+- **Every replay is bounded by the square its client is told.** A client keeps the
+  chunks inside the centre and radius it was last given and answers every other chunk
+  frame with "Ignoring chunk since it's not in the view range", so the replay states
+  that square in front of the first chunk, at the chunk the body is in, and the front
+  withholds the chunks outside it on every channel, the driver's included (#1014,
+  [#1040](https://github.com/Bafbi/monoplayer/issues/1040)). The rule and its reasons
+  are in
+  [product-core.md](product-core.md#what-a-channel-may-be-shown-1014-1040). What is
+  still sent at a backend cap of 32 is up to 4489 chunk frames per attach;
   `cache.stats().chunkBytes` is the measured size, and the cache still holds the
   rows outside the square. Shrinking that is deferred with the rest of the memory
   work.

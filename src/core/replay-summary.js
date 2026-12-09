@@ -100,7 +100,7 @@ export function replaySummary (snapshot, { includeConfig = true } = {}) {
   // describe a stream the replay withheld a frame from (#1096) or a section the caller
   // left out.
   const carriedFrames = replayFrames(snapshot, { includeConfig })
-  const carried = new Set(carriedFrames)
+  const carried = carriedKeys(carriedFrames)
   // #1030: the section whose frames the policy marks not replayable and the replay carries
   // anyway; `synthAttach` exempts the same set.
   const held = new Set(snapshot[PLAYER_ENTRY_SECTION] ?? [])
@@ -162,6 +162,29 @@ function countReplayed (entries, carried, held) {
     count++
   }
   return count
+}
+
+// #1040: which frames the replay carries, asked of a frame rather than of an object.
+//
+// Membership was identity, and one frame the replay sends is not the object the snapshot
+// holds: `join-synth.restateViewCentre` returns a copy of a cached `update_view_position`
+// with the coordinates the replay actually stated. Every entry the cache builds carries
+// the capture sequence it landed in, and the copy carries it too, so a frame that has one
+// is known by it. A hand-built fixture has none, and is known by the object it was given,
+// which is the answer for a snapshot that was never a cache. Two sets rather than one, so
+// no member of a set has to be compared with a member of another kind.
+function carriedKeys (frames) {
+  const bySeq = new Set()
+  const byEntry = new Set()
+  for (const frame of frames) {
+    if (Number.isFinite(frame?.seq)) bySeq.add(frame.seq)
+    else byEntry.add(frame)
+  }
+  return {
+    has (entry) {
+      return Number.isFinite(entry?.seq) ? bySeq.has(entry.seq) : byEntry.has(entry)
+    }
+  }
 }
 
 // Entity ids are compared as strings so a fixture that writes 55 and a decode

@@ -1,9 +1,14 @@
 // B1 target: join-synth ordered attach stream (pure).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { synthAttach, synthBackendPosition, LEG_OWNED } from '../../src/core/join-synth.js'
+import mc from 'minecraft-protocol'
+
+import { replayFrames, synthAttach, synthBackendPosition, LEG_OWNED } from '../../src/core/join-synth.js'
 import { createStateCache } from '../../src/core/state-cache.js'
 import { NOT_REPLAYABLE } from '../../src/core/clientbound-policy.js'
+import { frameHeader } from '../../src/core/frame-header.js'
+
+const VERSION = '26.1'
 
 const b = n => Buffer.from(`frame:${n}`)
 
@@ -121,14 +126,29 @@ test('fallback: snapshot without chunk-bearing frames still synthesizes the pose
 // after every chunk the client would judge against them.
 //
 // A replayed frame reaches the client as bytes, so a fixture's buffer is the only
-// thing the stream carries of it: each declaration names its own square.
+// thing the stream carries of it: each declaration names its own square. The two
+// declarations are the exception #1040 made: the replay reads the centre's bytes to
+// restate it, so they are encoded by the protocol library and read back with
+// `frameHeader`, which is the reader the leg decides a chunk with.
+const playWriter = mc.createSerializer({ state: 'play', isServer: true, version: VERSION })
+const squareFrame = (name, params) => playWriter.createPacketBuffer({ name, params })
+const centreOf = frames => frameHeader('update_view_position',
+  frames.find(frame => frame.name === 'update_view_position').buffer)
+const radiusOf = frames => frameHeader('update_view_distance',
+  frames.find(frame => frame.name === 'update_view_distance').buffer)
+
 const viewSnapshot = () => {
   const entry = (name, data = {}, text = name) => ({ name, buffer: Buffer.from('frame:' + text), data })
+  const centre = (chunkX, chunkZ) => ({
+    name: 'update_view_position',
+    buffer: squareFrame('update_view_position', { chunkX, chunkZ }),
+    data: { chunkX, chunkZ }
+  })
   return {
     config: [],
     prefix: [
       entry('login', { viewDistance: 4 }),
-      entry('update_view_position', { chunkX: 0, chunkZ: 0 }, 'view:0,0'),
+      centre(0, 0),
       entry('chunk_batch_start'),
       entry('map_chunk', { x: 0, z: 0 }, 'chunk:0,0'),
       entry('chunk_batch_finished')
@@ -139,8 +159,8 @@ const viewSnapshot = () => {
     inventories: [],
     latest: [],
     generic: [
-      entry('update_view_distance', { viewDistance: 12 }, 'radius:12'),
-      entry('update_view_position', { chunkX: 10, chunkZ: 10 }, 'view:10,10')
+      { name: 'update_view_distance', buffer: squareFrame('update_view_distance', { viewDistance: 12 }), data: { viewDistance: 12 } },
+      centre(10, 10)
     ]
   }
 }
@@ -161,12 +181,93 @@ test('#1014 a replay declares its view square before the chunks it holds', () =>
   // statement it reads, and the one it read at login is a place the body left.
   assert.equal(names.filter(name => name === 'update_view_position').length, 1)
   assert.equal(names.filter(name => name === 'update_view_distance').length, 1)
-  assert.equal(frames.find(frame => frame.name === 'update_view_position').buffer.toString(), 'frame:view:10,10',
-    'the statement the client reads is the newest one the cache held')
-  assert.equal(frames.find(frame => frame.name === 'update_view_distance').buffer.toString(), 'frame:radius:12')
+  assert.deepEqual(radiusOf(frames), { kind: 'view_radius', radius: 12 },
+    'the radius the client keeps is the newest the cache held')
   // The login still comes first: a play frame written before it is one the client
   // reads through the login table.
   assert.equal(names.indexOf('login') < centre, true)
+})
+
+test('#1040 the centre a replay states is the chunk the body is in', () => {
+  // The cache's newest centre is where the body stood when the backend said so, and a
+  // session outlives that backend: the pose is where the proxy put the client and where
+  // the terrain it is handed comes from. A client that kept the cached centre would
+  // answer every chunk it needs with "Ignoring chunk since it's not in the view range".
+  const moved = { x: -20.5, y: 64, z: 40.5, yaw: 0, pitch: 0 } // chunk -2, 2
+  const { frames } = synthAttach({ snapshot: viewSnapshot(), pose: moved, teleportId: 0 })
+
+  assert.deepEqual(centreOf(frames), { kind: 'view_centre', x: -2, z: 2 },
+    'the square the client keeps is the one its chunks are in')
+})
+
+test('#1040 a replay whose cache already states the pose square keeps the backend bytes', () => {
+  // The ordinary attach: the body stands where the backend last said it did, and the
+  // frame replayed is the backend's own, byte for byte.
+  const snapshot = viewSnapshot()
+  const cached = snapshot.generic.at(-1)
+  const atCached = { x: 10 * 16 + 4.5, y: 64, z: 10 * 16 + 3.5, yaw: 0, pitch: 0 }
+  const { frames } = synthAttach({ snapshot, pose: atCached, teleportId: 0 })
+  const centre = frames.find(frame => frame.name === 'update_view_position')
+
+  assert.equal(centre.buffer, cached.buffer, 'the statement is the backend\'s, not a re-encoding of it')
+  assert.deepEqual(centreOf(frames), { kind: 'view_centre', x: 10, z: 10 })
+})
+
+test('#1040 a snapshot with no square declaration replays the same frames whatever the pose', () => {
+  // Nothing on the wire states a square, so there is nothing to reconcile and nothing is
+  // added: a lane whose backend never declares one delivers exactly what it did before.
+  const one = synthAttach({ snapshot: freshSnapshot(), pose: POSE, teleportId: 0 }).frames
+  const other = synthAttach({
+    snapshot: freshSnapshot(),
+    pose: { x: -999.5, y: 64, z: 51.5, yaw: 0, pitch: 0 },
+    teleportId: 0
+  }).frames
+
+  assert.deepEqual(one.map(frame => frame.name), other.map(frame => frame.name))
+  assert.equal(one.some(frame => frame.name === 'update_view_position'), false)
+  assert.equal(other.some(frame => frame.name === 'update_view_position'), false)
+})
+
+test('#1040 a restated centre is the frame the client reads, in both versions', () => {
+  // The replay writes these bytes itself, so the protocol library reads them back for
+  // both versions this tree speaks. `frameHeader` is the reader that says where the two
+  // coordinates are, and a misreading shared with it would pass a test that used it here.
+  const pose = { x: -20.5, y: 64, z: 40.5, yaw: 0, pitch: 0 } // chunk -2, 2
+  for (const version of ['26.1', '26.2']) {
+    const writer = mc.createSerializer({ state: 'play', isServer: true, version })
+    const parser = mc.createDeserializer({ state: 'play', isServer: false, version, noErrorLogging: true })
+    const snapshot = {
+      config: [],
+      prefix: [
+        // A login is a name here: it is what makes the square a play state can be
+        // written into, and this test reads the declaration's bytes, not this frame's.
+        { name: 'login', buffer: Buffer.from('frame:login'), data: {} },
+        {
+          name: 'update_view_position',
+          buffer: writer.createPacketBuffer({ name: 'update_view_position', params: { chunkX: 10, chunkZ: 10 } }),
+          data: { chunkX: 10, chunkZ: 10 }
+        }
+      ],
+      chunks: [], blocks: [], entities: [], inventories: [], latest: [], generic: []
+    }
+    const { frames } = synthAttach({ snapshot, pose, teleportId: 0 })
+    const centre = frames.find(frame => frame.name === 'update_view_position')
+    const parsed = parser.parsePacketBuffer(centre.buffer)
+
+    assert.equal(parsed.data.name, 'update_view_position', version + ': one frame, its own id')
+    assert.equal(parsed.metadata.size, centre.buffer.length, version + ': the frame consumed every byte it wrote')
+    assert.deepEqual(parsed.data.params, { chunkX: -2, chunkZ: 2 }, version + ': the square the chunks are in')
+  }
+})
+
+test('#1040 the parity expectation takes the square from the snapshot\'s own pose', () => {
+  // `state-parity.snapshotFrames` builds the expectation from `replayFrames`, and the cut
+  // the core publishes carries the snapshot and the pose as two fields it spreads
+  // together. One reader, so the expectation cannot meet a stream it disagrees with.
+  const shot = { ...viewSnapshot(), pose: { x: -40.5, y: 64, z: 40.5 } } // chunk -3, 2
+  const frames = replayFrames(shot)
+
+  assert.deepEqual(centreOf(frames), { kind: 'view_centre', x: -3, z: 2 })
 })
 
 test('#1014 the square stays where the sections put it when no play state is open', () => {

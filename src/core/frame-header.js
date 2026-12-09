@@ -1,4 +1,5 @@
-// #1014: the header bytes a per-channel delivery decision reads.
+// #1014: the header bytes a per-channel delivery decision reads, and since #1040 the
+// reader the attach replay agrees with when it restates the centre it states.
 //
 // A client of this leg keeps one square of chunks: the centre and the radius it
 // was last told. The frames that state the square are the only place it is

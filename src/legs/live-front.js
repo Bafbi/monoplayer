@@ -103,6 +103,7 @@ import { normalizeUuid } from '../custody/util.js'
 import { pickTextures } from '../core/skin.js'
 import { isLoopbackHost } from './offline-identity.js'
 import { bumpBounded } from '../core/bounded-counter.js'
+import { viewSquareHolds } from '../core/client-settings.js'
 import { frameHeader } from '../core/frame-header.js'
 import { CLAIM_REFUSAL, createClaims } from '../core/claims.js'
 import { CHANNEL_ROLES, channelIdentity, createChannels, stampIdentity } from '../core/channels.js'
@@ -676,7 +677,9 @@ export function bumpReason (map, reason) {
 // for the same reason: the key is a frame name, the vocabulary is the vendored 26.2
 // tree's (141 clientbound play names, which is what "a frame name" can be), and the cap
 // sits above it so a protocol bump reaches this map as a name rather than as a bucket.
-export const MAX_SPECTATOR_FRAME_NAMES = 256
+// #1040: the cap bounds two maps, the frames a client was not told and the frames a
+// spectator sent that nothing used, so the name is neither role's.
+export const MAX_FRAME_NAMES = 256
 
 // How long ago a moment the leg stamped was, or null when it stamped none. A clock
 // that stepped backwards gives an age of 0, never a negative one: the moment was
@@ -982,7 +985,7 @@ function createFrontLeg ({
   // cannot disagree about how many refusals there were. #616: the disconnect's own
   // number is written by that same helper, so a refusing branch has one place to
   // count and not two numbers it must remember.
-  const metrics = { denied: 0, libraryLoginRefused: 0, libraryLoginRefusedByReason: {}, sessionVerificationRefused: 0, allowed: 0, attaches: 0, pickers: 0, pickerPicks: 0, pickerServerDialogs: 0, pickerVerbs: 0, pickerClaims: 0, pickerRefusals: 0, pickerRefusalsByReason: {}, pickerDisconnects: 0, pickerDisconnectsRefused: 0, claimLandings: 0, claimLanded: 0, claimRestored: 0, policyRefused: 0, stateRefused: 0, configFramesAfterFinish: 0, playFramesDuringRoundOpening: 0, clientboundSocketClosed: 0, reconfigurations: 0, reconfigured: 0, reconfigurationFramesFlushed: 0, reconfigurationFramesDropped: 0, preAuthRefused: 0, channelRefused: 0, spectateLandings: 0, spectatorJoins: 0, spectatorFramesUsed: 0, spectatorFramesDropped: 0, spectatorSettings: 0, spectatorModeWithheld: 0, spectatorScreenWithheld: 0, spectatorViewWithheld: 0, spectatorWithheldByName: {}, spectatorDroppedByName: {} }
+  const metrics = { denied: 0, libraryLoginRefused: 0, libraryLoginRefusedByReason: {}, sessionVerificationRefused: 0, allowed: 0, attaches: 0, pickers: 0, pickerPicks: 0, pickerServerDialogs: 0, pickerVerbs: 0, pickerClaims: 0, pickerRefusals: 0, pickerRefusalsByReason: {}, pickerDisconnects: 0, pickerDisconnectsRefused: 0, claimLandings: 0, claimLanded: 0, claimRestored: 0, policyRefused: 0, stateRefused: 0, configFramesAfterFinish: 0, playFramesDuringRoundOpening: 0, clientboundSocketClosed: 0, reconfigurations: 0, reconfigured: 0, reconfigurationFramesFlushed: 0, reconfigurationFramesDropped: 0, preAuthRefused: 0, channelRefused: 0, spectateLandings: 0, spectatorJoins: 0, spectatorFramesUsed: 0, spectatorFramesDropped: 0, spectatorSettings: 0, spectatorModeWithheld: 0, spectatorScreenWithheld: 0, clientViewWithheld: 0, clientWithheldByName: {}, spectatorDroppedByName: {} }
   const clients = new Map() // Client -> { interceptor, channel, picker, loginAt, endRequested, ended }
   // #269: the channels this leg delivers through (src/core/channels.js). A channel
   // is one connection's delivery of one body: its role, what it has been sent, and
@@ -1542,21 +1545,31 @@ function createFrontLeg ({
   // a frame a writer refused both answer zero: neither reached one, and a caller that
   // counted them apart would be counting the leg's reasons in two places.
   function deliverEach (channel, deliver, { name = null, buffer = null } = {}) {
+    // #1040: the header is read once for every channel this frame goes to, and the square
+    // is recorded only for a channel whose socket took the frame. A statement a client
+    // never read is not one it keeps, and a leg that recorded it would judge the next
+    // chunk by a square its client does not hold, which withholds a frame the client would
+    // have kept.
+    const header = frameHeader(name, buffer)
     if (channel !== null) {
       const client = clientOfChannel(channel)
       if (client === null) return 0
-      if (bodyFrameWithheld({ role: channels.of(channel)?.role ?? null, channel, name, buffer, single: true })) return 0
-      return deliver(client) ? 1 : 0
+      if (bodyFrameWithheld({ role: channels.of(channel)?.role ?? null, channel, name, header, single: true })) return 0
+      if (!deliver(client)) return 0
+      noteSquare(channel, header)
+      return 1
     }
     let sent = 0
     for (const target of deliveryTargets()) {
-      if (bodyFrameWithheld({ role: target.channel.role, channel: target.channel.id, name, buffer })) continue
-      if (deliver(target.client)) sent++
+      if (bodyFrameWithheld({ role: target.channel.role, channel: target.channel.id, name, header })) continue
+      if (!deliver(target.client)) continue
+      noteSquare(target.channel.id, header)
+      sent++
     }
     return sent
   }
 
-  // #1014: what a spectator may be shown, in one table, one reason each.
+  // #1014, #1040: what a channel may be shown, in one table, one reason each.
   //
   //   mode        the body's own game mode and abilities, which belong to whoever is
   //               driving it (#259). A spectator already carries the body's own copy
@@ -1574,7 +1587,7 @@ function createFrontLeg ({
   //               line and no terrain. The cache holds them on purpose: its ring is
   //               the server's square plus one, so a body that moved leaves rows
   //               behind, and a replay is the one thing that sends them.
-  const SPECTATOR_FRAME_REASONS = Object.freeze({
+  const CHANNEL_FRAME_REASONS = Object.freeze({
     game_state_change: 'mode',
     abilities: 'mode',
     open_window: 'screen',
@@ -1589,12 +1602,39 @@ function createFrontLeg ({
     unload_chunk: 'view_range'
   })
 
-  // The square each channel was last told to keep. It comes from the only frames
-  // that state it: the play login's own view distance, which is the server's cap, and
-  // an `update_view_distance` after it. Both are written to the client, so a leg that
-  // records them judges a chunk by the square the client itself holds rather than by
-  // a second opinion. A channel whose square is not known withholds no chunk: a frame
-  // nobody can place is a frame this leg must not decide about.
+  // #1040: what each reason is, in one row: the counter it lands in, and whether the
+  // role decides it.
+  //
+  // `mode` and `screen` are facts about a spectator: the body's own mode belongs to
+  // whoever drives it (#259), and a screen is a container only a client with a
+  // serverbound path can answer (#269). `view_range` is not the role's. Every client
+  // keeps one square of chunks, the driver's included, and it drops a chunk outside
+  // that square with the same line, so the square is judged for every channel by the
+  // square that channel was told. A driver's attach used to receive the rows the cache
+  // keeps on purpose (its ring is the server's square plus one), and the client that
+  // needed terrain got bytes it discarded instead (#1040).
+  //
+  // A reason with no row here is a reason nothing counts. The lookup throws instead of
+  // falling through to a counter, because the fall-through is how a fourth reason comes
+  // to be counted as a view withhold.
+  const WITHHELD_REASONS = Object.freeze({
+    mode: { counter: 'spectatorModeWithheld', roleOnly: true },
+    screen: { counter: 'spectatorScreenWithheld', roleOnly: true },
+    view_range: { counter: 'clientViewWithheld', roleOnly: false }
+  })
+
+  // The square each channel was last told to keep, whatever its role. It comes from
+  // the only frames that state it: the play login's own view distance, which is the
+  // server's cap, and an `update_view_position`/`update_view_distance` after it. All
+  // are written to the client, so a leg that records them judges a chunk by the square
+  // the client itself holds rather than by a second opinion. A channel whose square is
+  // not known withholds no chunk: a frame nobody can place is a frame this leg must not
+  // decide about.
+  //
+  // #1040: a square is recorded from a frame the socket took, never from one this leg
+  // offered it (`deliverEach` calls this after `deliver` answered yes). A client that
+  // never read a declaration does not keep the square in it, and a leg that believed it
+  // had would withhold the chunk that client was standing in.
   const viewSquares = new Map() // channel id -> { x, z, radius }
 
   function noteSquare (channelId, header) {
@@ -1606,33 +1646,32 @@ function createFrontLeg ({
 
   // True when the client would drop this chunk frame. A square with no centre or no
   // radius answers nothing, and neither does a frame whose header this leg cannot
-  // read.
+  // read. Whether a chunk is inside a square is `viewSquareHolds`'s answer, so the
+  // replay that states the square and the leg that judges by it read one rule.
   function chunkOutsideSquare (channelId, header) {
     const square = typeof channelId === 'string' ? viewSquares.get(channelId) : undefined
     if (square === undefined || square.x === null || square.z === null || square.radius === null) return false
     if (header === null || header.kind !== 'chunk') return false
-    return Math.max(Math.abs(header.x - square.x), Math.abs(header.z - square.z)) > square.radius
+    return !viewSquareHolds({ x: square.x, z: square.z, radius: square.radius }, header.x, header.z)
   }
 
   // The one decision. It answers for one frame and one channel, and it counts every
   // frame it withholds, by reason and by name, so a run can see what a client was not
   // told and which frame it was.
-  function bodyFrameWithheld ({ role = null, channel = null, name = null, buffer = null, single = false } = {}) {
-    if (role !== CHANNEL_ROLES.SPECTATOR) return false
-    const header = frameHeader(name, buffer)
-    noteSquare(channel, header)
-    const reason = typeof name === 'string' ? SPECTATOR_FRAME_REASONS[name] ?? null : null
+  function bodyFrameWithheld ({ role = null, channel = null, name = null, header = null, single = false } = {}) {
+    const reason = typeof name === 'string' ? CHANNEL_FRAME_REASONS[name] ?? null : null
     if (reason === null) return false
+    const rule = WITHHELD_REASONS[reason]
+    if (rule === undefined) throw new TypeError('frame reason with no counter: ' + reason)
+    if (rule.roleOnly && role !== CHANNEL_ROLES.SPECTATOR) return false
     // A write that names one channel is the lane deciding for that client: it is how
     // the core tells a spectator what it is (#259). The body's own mode frames reach a
     // spectator only that way; a screen and a chunk outside the square are withheld on
     // both paths, because the replay writes them one channel at a time.
     if (reason === 'mode' && single) return false
     if (reason === 'view_range' && !chunkOutsideSquare(channel, header)) return false
-    if (reason === 'mode') metrics.spectatorModeWithheld++
-    else if (reason === 'screen') metrics.spectatorScreenWithheld++
-    else metrics.spectatorViewWithheld++
-    bumpBounded(metrics.spectatorWithheldByName, name, MAX_SPECTATOR_FRAME_NAMES)
+    metrics[rule.counter]++
+    bumpBounded(metrics.clientWithheldByName, name, MAX_FRAME_NAMES)
     return true
   }
 
@@ -2762,7 +2801,7 @@ function createFrontLeg ({
         }
         if (!used) {
           metrics.spectatorFramesDropped++
-          bumpBounded(metrics.spectatorDroppedByName, meta.name, MAX_SPECTATOR_FRAME_NAMES)
+          bumpBounded(metrics.spectatorDroppedByName, meta.name, MAX_FRAME_NAMES)
         }
         record(client, used ? 'spectatorFrameUsed' : 'spectatorFrameDropped', {
           username: client.username ?? null,

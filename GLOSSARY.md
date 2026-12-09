@@ -25,7 +25,7 @@ An attaching player who watches a body without control. They receive the body's 
 _Avoid_: viewer, watcher, observer, audience
 
 **Channel**:
-One attaching player's delivery of one body: whether they are its driver or a spectator, what they have been sent, and their own client settings. A body's frames go to every channel on that body, and the channel is what keeps two clients on one body apart. A spectator's channel receives the body's stream and sends nothing to the server: its frames stop at the front, before the backend leg. The frame that says where that client is is read there, for the draw that body's other channels are given (#636); every other frame it sends is dropped (#1022).
+One attaching player's delivery of one body: whether they are its driver or a spectator, what they have been sent, their own client settings, and the view square its client was last told. A body's frames go to every channel on that body, except the ones that channel's own client cannot act on or would discard (#1014, #1040), and the channel is what keeps two clients on one body apart. A spectator's channel receives the body's stream and sends nothing to the server: its frames stop at the front, before the backend leg. The frame that says where that client is is read there, for the draw that body's other channels are given (#636); every other frame it sends is dropped (#1022).
 _Avoid_: connection, socket, session, slot, seat
 
 **Picker**:
@@ -271,7 +271,7 @@ The protocol phase after configuration, where a body's world and its players exi
 _Avoid_: world state, in-game
 
 **Attach stream**:
-The ordered clientbound frames Monoplayer sends to one player: configuration replay, join prefix, one synthesized position, then the rest of the body's cached state, with a held player entry in front of each player body the replay carries. A driver and the body's spectators receive the same stream, except for the frames that say what their own client is. A spectator is told its game mode and abilities last, and the body's own mode frames never reach it. It survives a body's reconnect.
+The ordered clientbound frames Monoplayer sends to one player: configuration replay, join prefix, one synthesized position, then the rest of the body's cached state, with a held player entry in front of each player body the replay carries. A driver and the body's spectators receive the same stream, except for the frames that say what their own client is and the chunks outside the square that client was told to keep. A spectator is told its game mode and abilities last, and the body's own mode frames never reach it. It survives a body's reconnect.
 _Avoid_: replay, join packet, attach payload
 
 **Synthesized position**:

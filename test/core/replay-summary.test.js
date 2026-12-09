@@ -39,6 +39,22 @@ const move = (entityId, seq) => ({ ...entry('rel_entity_move', { entityId }), se
 const replayed = (snapshot, options = {}) => synthAttach({ snapshot, pose: POSE, ...options }).counts.replayed
 const domainTotal = summary => REPLAY_DOMAINS.reduce((sum, domain) => sum + summary.domains[domain], 0)
 
+test('#1040 a declaration the replay restates is still counted where it lives', () => {
+  // #1040: the replay states the pose's chunk instead of the cached centre, and the frame
+  // it writes is a copy of the cache's entry, so membership in the replay cannot be
+  // identity. The centre is the `latest` domain's (one frame per name), and that domain's
+  // count is what the attach record reports.
+  const centre = { ...entry('update_view_position', { chunkX: 10, chunkZ: 10 }), seq: 7 }
+  const shot = snapshot({ latest: [centre], pose: { x: -20.5, y: 64, z: 40.5 } }) // chunk -2, 2
+  const summary = replaySummary(shot)
+
+  assert.equal(summary.domains.latest, 1, 'the restated frame is one frame, where it was cached')
+  assert.equal(domainTotal(summary), replayed(shot), 'and the domains still sum to the replay')
+  const stated = synthAttach({ snapshot: shot, pose: shot.pose, teleportId: 0 })
+    .frames.find(frame => frame.name === 'update_view_position')
+  assert.notEqual(stated.buffer, centre.buffer, 'the replay wrote its own bytes, so a copy is the case')
+})
+
 test('a body with a spawn beside it does not count as missing one', () => {
   const summary = replaySummary(snapshot({ entities: [spawn(99), metadata(99)] }))
 

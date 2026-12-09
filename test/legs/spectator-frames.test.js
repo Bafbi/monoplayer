@@ -134,7 +134,7 @@ test('#1014 a screen the body opens is withheld from a spectator, and counted', 
     // Every withheld frame is counted, and the names are readable: the run that
     // filed #1014 had no number to read at all.
     assert.equal(leg.metrics.spectatorScreenWithheld, 3)
-    assert.deepEqual(leg.metrics.spectatorWithheldByName, { open_book: 2, close_window: 1 })
+    assert.deepEqual(leg.metrics.clientWithheldByName, { open_book: 2, close_window: 1 })
     assert.deepEqual(clientErrors, [])
   })
 })
@@ -154,8 +154,8 @@ test('#1014 a chunk outside the view square the client was told is withheld, and
     await settleUntil(() => received.filter(name => name === 'update_light').length >= 1, 'the chunk in the square')
 
     assert.equal(received.filter(name => name === 'update_light').length, 1, 'only the chunk inside the square is sent')
-    assert.equal(leg.metrics.spectatorViewWithheld, 1)
-    assert.deepEqual(leg.metrics.spectatorWithheldByName, { update_light: 1 })
+    assert.equal(leg.metrics.clientViewWithheld, 1)
+    assert.deepEqual(leg.metrics.clientWithheldByName, { update_light: 1 })
     assert.deepEqual(clientErrors, [])
   })
 })
@@ -197,8 +197,8 @@ test('#1014 a chunk written to one channel is judged by that channel\'s square t
     await settleUntil(() => received.includes('update_light'), 'the chunk inside the square')
 
     assert.equal(received.includes('map_chunk'), false, 'a map_chunk far outside the square is withheld')
-    assert.equal(leg.metrics.spectatorViewWithheld, 1)
-    assert.deepEqual(leg.metrics.spectatorWithheldByName, { map_chunk: 1 })
+    assert.equal(leg.metrics.clientViewWithheld, 1)
+    assert.deepEqual(leg.metrics.clientWithheldByName, { map_chunk: 1 })
     assert.deepEqual(clientErrors, [])
   })
 })
