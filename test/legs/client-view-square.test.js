@@ -17,6 +17,9 @@ import mc from 'minecraft-protocol'
 
 import { createOfflineFrontLeg } from '../../src/legs/live-front.js'
 import { offlineUuid } from '../../src/legs/offline-identity.js'
+import { replayFrames } from '../../src/core/join-synth.js'
+import { createStateCache } from '../../src/core/state-cache.js'
+import { chunkBoundFor } from '../../src/core/client-settings.js'
 import { settleUntil } from '../support/settle.js'
 
 const VERSION = '26.1'
@@ -45,6 +48,10 @@ const LIGHT = {
   skyLight: [],
   blockLight: []
 }
+
+const chunkFrame = (x, z) => playFrame('map_chunk', {
+  x, z, heightmaps: [], chunkData: Buffer.alloc(0), blockEntities: [], ...LIGHT
+})
 
 // One leg, one client, attached as the body's driver, and the frames the client
 // received in play.
@@ -160,6 +167,50 @@ test('#1040 a driver channel that was told no square withholds no chunk', async 
 
     assert.equal(leg.metrics.clientViewWithheld, 0)
     assert.deepEqual(leg.metrics.clientWithheldByName, {})
+    assert.deepEqual(clientErrors, [])
+  })
+})
+
+// #1132: the square a client is judged by is the one the replay stated, not the narrower one
+// its newest statement describes.
+//
+// The leg withholds a chunk by the last square the channel was told, so the number the replay
+// writes is the number every later frame is judged by. A session whose login sized the cache's
+// bound for 12, holding terrain out to chunk 6, and whose newest `update_view_distance` states 4,
+// is the shape #1132 is about: the terrain the replay hands over is inside the wider square.
+//
+// The replay is the real one, built by `replayFrames` from a real cache, and the frames go out
+// through the leg's own write path, so what the client receives is the consequence of the number
+// the replay stated.
+test('#1132 the leg withholds by the radius the replay stated, so the terrain inside it arrives', async () => {
+  await withDrivingClient(async ({ leg, received, clientErrors }) => {
+    const cache = createStateCache({ maxChunks: 4 })
+    cache.raiseChunkBound(chunkBoundFor(12))
+    cache.push('play', 'login', Buffer.from('frame:login'), { entityId: 42, viewDistance: 12 })
+    cache.push('play', 'chunk_batch_finished', Buffer.from('frame:batch'))
+    cache.push('play', 'update_view_position', playFrame('update_view_position', { chunkX: 3, chunkZ: 3 }),
+      { chunkX: 3, chunkZ: 3 })
+    cache.push('play', 'update_view_distance', playFrame('update_view_distance', { viewDistance: 4 }),
+      { viewDistance: 4 })
+    cache.push('play', 'map_chunk', chunkFrame(6, 0), { x: 6, z: 0 })
+
+    const pose = { x: 2.5, y: 64, z: 3.5, yaw: 0, pitch: 0 } // chunk (0, 0)
+    const declared = new Set(['update_view_position', 'update_view_distance', 'map_chunk'])
+    for (const frame of replayFrames(cache.snapshot(), { pose }).filter(entry => declared.has(entry.name))) {
+      leg.writeRaw(frame.buffer, { state: 'play', name: frame.name })
+    }
+    await settleUntil(() => received.includes('map_chunk'), 'the terrain inside the square the replay stated')
+
+    assert.equal(received.filter(name => name === 'map_chunk').length, 1,
+      'the chunk six away is inside the ring the session was warmed in, so the driver keeps it')
+
+    // The other side of the same number: a live chunk outside the square the replay stated
+    // is still withheld, so the rule has a boundary and not only a direction.
+    leg.writeRaw(chunkFrame(13, 0), { state: 'play', name: 'map_chunk' })
+    await settleUntil(() => leg.metrics.clientViewWithheld === 1, 'the chunk outside the declared square')
+
+    assert.equal(received.filter(name => name === 'map_chunk').length, 1, 'and the one outside it does not arrive')
+    assert.deepEqual(leg.metrics.clientWithheldByName, { map_chunk: 1 })
     assert.deepEqual(clientErrors, [])
   })
 })

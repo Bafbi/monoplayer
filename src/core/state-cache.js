@@ -27,6 +27,7 @@
 // decoded fields and not buffer offsets. The caller owns both.
 
 import { clientboundPolicy } from './clientbound-policy.js'
+import { viewDistanceForBound } from './client-settings.js'
 
 const CHUNK_OP = { domain: 'chunk', op: 'set' }
 const UNLOAD_OP = { domain: 'chunk', op: 'remove' }
@@ -224,6 +225,13 @@ export function createStateCache (overrides = {}) {
     blockBreakFrames: false, // dig animations are transient noise unless asked for
     ...overrides
   }
+
+  // #1132: the largest chunk bound a backend's play login stated for this session, which is the
+  // square this session's chunks were captured in. Two things it is not: `opts.maxChunks`, which
+  // is also the configured ceiling and therefore not a statement about how far a server sends; and
+  // the previous session's number, because `reset()` clears it with the chunks it describes.
+  // `join-synth.restateViewRadius` holds the rule and its reason.
+  let statedBound = 0
 
   const prefix = []
   const config = []
@@ -680,6 +688,12 @@ export function createStateCache (overrides = {}) {
       warm: warm,
       frameSeq: frameSeq,
       chunkFrames: chunkFrames,
+      // #1132: the square this session's chunks were captured in, as the radius a replay states.
+      // The replay reconciles the client's square with the square the cache was asked to hold
+      // rather than with what a backend last said, so the number travels with the cut. Null when
+      // no login has stated a bound, or when the one it stated is too small to hold a square at
+      // all: a cache with no square states none.
+      viewRadius: viewDistanceForBound(statedBound),
       config: [...config],
       prefix: [...prefix],
       chunks: [...chunks.values()],
@@ -735,16 +749,28 @@ export function createStateCache (overrides = {}) {
   // ring must hold the whole view. Raise only: lowering would evict chunks a
   // later attach still needs, and the value is sticky across reset() because
   // the next connection to the same backend needs the same room.
+  //
+  // #1132: never lowering is a fact about the ring's memory, not about the client's square, and
+  // the square a replay states is read from the bound a login named (`statedBound`) rather than
+  // from `opts.maxChunks`. The named bound is therefore recorded whether or not it also raises
+  // the memory, since `opts.maxChunks` is often the larger of the two and a configured ceiling
+  // is not a statement about how far a server sends. It is cleared with the session, so a square
+  // is never carried over the chunks it was measured on. `join-synth.restateViewRadius` holds the
+  // rule, its reason, and what a client sees when the two differ.
   function raiseChunkBound (bound) {
     if (!Number.isInteger(bound) || bound < 1) return opts.maxChunks
     if (bound > opts.maxChunks) opts.maxChunks = bound
+    if (bound > statedBound) statedBound = bound
     return opts.maxChunks
   }
 
   // The inverse of snapshot() (#22): put a captured cache back, entry order
   // and sequence numbers intact. It clears first, so a failed snapshot cannot
   // leave part of the previous session behind. Bounds are not re-applied: the
-  // snapshot came from this cache, so it already fits.
+  // snapshot came from this cache, so it already fits. That covers `viewRadius`
+  // too (#1132): the square travels with the chunks, and `reset()` cleared the one
+  // it described. A restore into another cache is the caller's to reconcile, and
+  // today the only caller restores this cache's own snapshot (src/core/transfer.js).
   function restore (snapshot) {
     if (snapshot === null || typeof snapshot !== 'object') {
       throw new TypeError('restore requires a snapshot from snapshot()')
@@ -827,6 +853,9 @@ export function createStateCache (overrides = {}) {
     warm = false
     frameSeq = 0
     chunkFrames = 0
+    // #1132: the square goes with the chunks it was measured on. A reset is a new session, and its
+    // backend's play login states the square again.
+    statedBound = 0
   }
 
   return { push, snapshot, restore, stats, reset, forceWarm, raiseChunkBound, flushEntities, get warm () { return warm } }

@@ -18,6 +18,7 @@ import {
   brandFrame,
   decodeBrand,
   chunkBoundFor,
+  viewDistanceForBound,
   capFromLogin,
   chunkOfBlock,
   viewSquareHolds,
@@ -71,6 +72,24 @@ test('chunk bound covers the view distance square plus one ring for unload overl
   assert.equal(chunkBoundFor(0), 9)
   assert.equal(chunkBoundFor(-1), null)
   assert.equal(chunkBoundFor('16'), null)
+})
+
+test('#1132 the radius a ring of that many frames was sized for is the inverse of the bound', () => {
+  // The one number the replay reconciles the client's square with (#1132). A ring's bound is
+  // a frame count, and the square it holds is the view distance that count was computed from:
+  // a ring big enough for a square plus its one-ring overlap holds that square.
+  for (const viewDistance of [0, 4, 10, 16, 32]) {
+    assert.equal(viewDistanceForBound(chunkBoundFor(viewDistance)), viewDistance, String(viewDistance))
+  }
+  // A configured bound between two squares is the smaller square: the ring holds at least
+  // that much, and a square it cannot hold is a promise the cache breaks.
+  assert.equal(viewDistanceForBound(chunkBoundFor(10) + 1), 10)
+  assert.equal(viewDistanceForBound(chunkBoundFor(10) - 1), 9)
+  // A ring too small for a square plus its ring states no square at all, and a bound that is
+  // not a frame count states none either.
+  assert.equal(viewDistanceForBound(8), null)
+  assert.equal(viewDistanceForBound(0), null)
+  assert.equal(viewDistanceForBound('529'), null)
 })
 
 test('#1040 a chunk is the block rounded down, and a square holds the chunks within its radius', () => {
@@ -278,6 +297,28 @@ test('#18 a human settings change in play is rewritten, never relayed raw', () =
     false,
     'the client frame is rewritten, not forwarded')
   assert.equal(rig.core.metrics.clientSettingsRewritten, 1)
+})
+
+test('#1132 a snapshot states the square the ring was sized for, and a lower raise never lowers it', () => {
+  // The ring's square has one home: the bound the cache holds (#1132). A snapshot taken for a
+  // replay carries it, so the replay reads the ring's own number rather than deriving one.
+  const cache = createStateCache({ maxChunks: 4 })
+  assert.equal(cache.snapshot().viewRadius, null, 'a ring too small to hold a square states none')
+
+  cache.raiseChunkBound(chunkBoundFor(12))
+  assert.equal(cache.snapshot().viewRadius, 12)
+
+  // #1132: never lowering is a fact about the ring, not about the client's square. A backend
+  // that advertises less leaves the ring -- and so the square a replay states -- where it was.
+  cache.raiseChunkBound(chunkBoundFor(4))
+  assert.equal(cache.snapshot().viewRadius, 12, 'the ring keeps the square it grew to')
+  assert.equal(cache.stats().chunkBound, chunkBoundFor(12), 'and the memory it holds')
+
+  // The square describes the chunks it was measured on, so it goes with them: a reset is a new
+  // session, and its own play login states the square again.
+  cache.reset()
+  assert.equal(cache.snapshot().viewRadius, null, 'reset clears the square with the chunks')
+  assert.equal(cache.stats().chunkBound, chunkBoundFor(12), 'while the memory stays raised')
 })
 
 test('#18 the cache raise is sticky across a reconnect and never lowers', () => {

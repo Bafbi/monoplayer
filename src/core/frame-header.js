@@ -79,7 +79,9 @@ export function frameHeader (name, buffer) {
   if (name === 'update_view_distance') {
     const radius = signedVarInt(buffer, body)
     if (radius === null || radius.value < 0) return null
-    return { kind: 'view_radius', radius: radius.value }
+    // `bytes` is how wide the field is, so a writer that restates the radius can refuse a frame it
+    // would truncate rather than drop whatever follows (`join-synth.restateViewRadius`).
+    return { kind: 'view_radius', radius: radius.value, bytes: radius.bytes }
   }
 
   if (name === LOGIN) {

@@ -7,6 +7,7 @@ import { replayFrames, synthAttach, synthBackendPosition, LEG_OWNED } from '../.
 import { createStateCache } from '../../src/core/state-cache.js'
 import { NOT_REPLAYABLE } from '../../src/core/clientbound-policy.js'
 import { frameHeader } from '../../src/core/frame-header.js'
+import { chunkBoundFor, viewSquareHolds } from '../../src/core/client-settings.js'
 
 const VERSION = '26.1'
 
@@ -181,8 +182,10 @@ test('#1014 a replay declares its view square before the chunks it holds', () =>
   // statement it reads, and the one it read at login is a place the body left.
   assert.equal(names.filter(name => name === 'update_view_position').length, 1)
   assert.equal(names.filter(name => name === 'update_view_distance').length, 1)
-  assert.deepEqual(radiusOf(frames), { kind: 'view_radius', radius: 12 },
-    'the radius the client keeps is the newest the cache held')
+  // The ring states no square in this fixture (no backend raised it), so the radius is the
+  // one the cache holds: the ring wins only where it has a square to state (#1132).
+  assert.equal(radiusOf(frames).radius, 12,
+    'a snapshot with no ring square keeps the radius the backend stated')
   // The login still comes first: a play frame written before it is one the client
   // reads through the login table.
   assert.equal(names.indexOf('login') < centre, true)
@@ -268,6 +271,113 @@ test('#1040 the parity expectation takes the square from the snapshot\'s own pos
   const frames = replayFrames(shot)
 
   assert.deepEqual(centreOf(frames), { kind: 'view_centre', x: -3, z: 2 })
+})
+
+// #1132: the radius is reconciled the way the centre is, and with the same kind of fact.
+//
+// `update_view_distance` is ordinary cached state, so the newest one replays, and it is one
+// statement about one square. The chunks the replay hands over are not that statement's alone:
+// the cache's chunk bound is sized from a play login and raised to the largest a session's
+// backends named, so the terrain the cache holds can be wider than the square the newest
+// statement describes. A client that kept the narrower square answers terrain it is given with
+// "Ignoring chunk since it's not in the view range" and stores none of it.
+//
+// The fixture is that shape: one session whose login sized the bound for 12, holding terrain out
+// to chunk 6, whose newest `update_view_distance` states 4. The pose is in chunk (0, 0), so the
+// chunk at (6, 0) is what the two answers disagree about.
+const ringSquareCache = (cachedViewDistance, ringViewDistance) => {
+  const cache = createStateCache({ maxChunks: 4 })
+  cache.raiseChunkBound(chunkBoundFor(ringViewDistance))
+  cache.push('play', 'login', b('login'), { entityId: 42, viewDistance: ringViewDistance })
+  cache.push('play', 'chunk_batch_finished', b('chunk_batch_finished'))
+  cache.push('play', 'update_view_position', squareFrame('update_view_position', { chunkX: 3, chunkZ: 3 }),
+    { chunkX: 3, chunkZ: 3 })
+  cache.push('play', 'update_view_distance', squareFrame('update_view_distance', { viewDistance: cachedViewDistance }),
+    { viewDistance: cachedViewDistance })
+  cache.push('play', 'map_chunk', b('chunk:6,0'), { x: 6, z: 0 })
+  return cache
+}
+
+test('#1132 a replay states the radius the terrain was captured in, not the narrower one it was told', () => {
+  const { frames } = synthAttach({ snapshot: ringSquareCache(4, 12).snapshot(), pose: POSE, teleportId: 0 })
+  const declared = radiusOf(frames)
+
+  assert.equal(declared.radius, 12, 'the wider square wins, because the chunks are inside it')
+  assert.equal(frames.filter(frame => frame.name === 'update_view_distance').length, 1,
+    'one statement, hoisted in front of the chunks like the centre #1040 restates')
+  // The reason the number matters: this is the terrain the replay hands the client, and a
+  // client judges it by the square it was told.
+  assert.equal(viewSquareHolds({ x: 0, z: 0, radius: declared.radius }, 6, 0), true,
+    'the terrain the replay carries is inside the square it states')
+})
+
+test('#1132 a statement larger than the bound is not lowered, because it is where the chunks are', () => {
+  // The other direction, and the reason the rule is the larger of the two numbers rather than the
+  // bound. `update_view_distance` is not what sizes the bound, so a backend can state a square its
+  // own play login never named, and its chunks arrive inside that square. Lowering the statement to
+  // the bound would put terrain the replay is holding outside the square it declares.
+  const { frames } = synthAttach({ snapshot: ringSquareCache(12, 4).snapshot(), pose: POSE, teleportId: 0 })
+
+  assert.equal(radiusOf(frames).radius, 12, 'the larger of the two wins')
+})
+
+test('#1132 the configured ceiling is not a square, so a statement inside it is not lowered', () => {
+  // The regression this rule exists to avoid, at the shape production runs: the cache is created
+  // with the default bound, which is larger than any square a login names, and a backend then states
+  // a square above its own login. Reading the ceiling as a square would lower every one of them.
+  const cache = createStateCache()
+  cache.raiseChunkBound(chunkBoundFor(4))
+  cache.push('play', 'login', b('login'), { entityId: 42, viewDistance: 4 })
+  cache.push('play', 'chunk_batch_finished', b('chunk_batch_finished'))
+  cache.push('play', 'update_view_distance', squareFrame('update_view_distance', { viewDistance: 12 }),
+    { viewDistance: 12 })
+  for (let x = 0; x <= 12; x++) cache.push('play', 'map_chunk', b('chunk:' + x), { x, z: 0 })
+
+  const { frames } = synthAttach({ snapshot: cache.snapshot(), pose: POSE, teleportId: 0 })
+  const radius = radiusOf(frames).radius
+  const chunks = frames.filter(frame => frame.name === 'map_chunk').map(frame => cache.snapshot().chunks
+    .find(entry => entry.buffer.equals(frame.buffer)).data)
+
+  assert.ok(radius >= 12, 'the statement the serving backend made is not lowered to its own login')
+  assert.equal(chunks.filter(chunk => !viewSquareHolds({ x: 0, z: 0, radius }, chunk.x, chunk.z)).length, 0,
+    'so every chunk the replay hands over is inside the square it declares')
+})
+
+test('#1132 a lane whose only square statement is the play login keeps that login\'s radius', () => {
+  // The residual #1132 leaves, pinned as a decision rather than left to an accident. Where the cache
+  // holds no `update_view_distance`, the replay invents none, because the login the replay carries
+  // belongs to the backend serving this client -- a cache is reset before a new backend's play login
+  // -- and the square that login states is the one the live stream fills.
+  const cache = createStateCache()
+  cache.raiseChunkBound(chunkBoundFor(12))
+  cache.reset()
+  // A real session does both on one backend login: the composition root raises the bound from the
+  // same packet it then pushes (`applyBackendViewDistance`).
+  cache.raiseChunkBound(chunkBoundFor(4))
+  cache.push('play', 'login', b('login'), { entityId: 42, viewDistance: 4 })
+  cache.push('play', 'chunk_batch_finished', b('chunk_batch_finished'))
+  cache.push('play', 'map_chunk', b('chunk:0,0'), { x: 0, z: 0 })
+
+  const snapshot = cache.snapshot()
+  const { frames } = synthAttach({ snapshot, pose: POSE, teleportId: 0 })
+
+  // The previous session's square went with its chunks, so the snapshot states this session's.
+  assert.equal(snapshot.viewRadius, 4, 'the square is the one the serving login stated')
+  assert.equal(frames.some(frame => frame.name === 'update_view_distance'), false,
+    'a lane that never sent one is not given one')
+  assert.equal(frames.find(frame => frame.name === 'login').buffer.toString(), 'frame:login',
+    'and the login it does carry is the one serving this client, its radius untouched')
+})
+
+test('#1132 a snapshot with no ring square leaves the cached radius alone', () => {
+  // The ring states no square when it is too small to hold one (a configured bound under a
+  // square plus ring), and then the replay has nothing to reconcile the radius with: the
+  // backend's own statement replays as it was captured, as it did before #1132.
+  const shot = viewSnapshot()
+  shot.viewRadius = null
+  const { frames } = synthAttach({ snapshot: shot, pose: POSE, teleportId: 0 })
+
+  assert.equal(radiusOf(frames).radius, 12, 'the newest cached statement, untouched')
 })
 
 test('#1014 the square stays where the sections put it when no play state is open', () => {
