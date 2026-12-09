@@ -57,8 +57,9 @@ import mc from 'minecraft-protocol'
 const VERSION = '26.1'
 
 // #1126: the square the rung's main fake declares, as the chunk its join pose stands in.
-// One constant because the rig states it and O79 reads it, and a rig whose declaration
-// moved while the check kept the old value would judge the wrong square.
+// One constant because the rig states it and O79 compares the leg's recording of the
+// square against it, and a rig whose declaration moved while the check kept the old
+// value would call the leg's own recording wrong.
 const MAIN_VIEW_CENTRE = Object.freeze({ chunkX: 0, chunkZ: 0 })
 
 // #635: the wait O69 takes before it moves the body. A virtual player's move is coalesced
@@ -945,8 +946,8 @@ export async function runLoopback (argv = process.argv.slice(2)) {
       }
     )
 
-    // --- O79: a chunk inside the square the fake declared arrives, and one outside
-    // it is withheld and counted (#1126) ---
+    // --- O79: a chunk inside the square the leg recorded for its channel arrives, and
+    // one outside it is withheld and counted (#1126, #1153) ---
     // #1014 and #1040: a client keeps one square of chunks, the centre and the radius
     // it was last told, and it answers every chunk frame outside that square with
     // "Ignoring chunk since it's not in the view range" and stores nothing. The leg
@@ -954,9 +955,13 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     // src/legs/live-front.js), so its count is the only place the rule shows. The
     // reasoning is docs/testing-ladder.md's to carry; this is the mechanism.
     //
-    // Two chunks, one on each side of the square the play login's own view distance
-    // states, so the check names the chunk as well as the count: the inside one
-    // carries its own coordinates to the client, and the outside one never reaches it.
+    // #1153: the square is the channel record's own field (`front.channels[].view`,
+    // written by `noteView` in src/core/channels.js), not a copy this rung rebuilds
+    // from its fixture.
+    //
+    // Two chunks, one on each side of that square, so the check names the chunk as
+    // well as the count: the inside one carries its own coordinates to the client,
+    // and the outside one never reaches it.
     const INSIDE_CHUNK = { x: 1, z: -2 }
     const OUTSIDE_CHUNK = { x: 20, z: 20 }
     const chunksBefore = b1.mapChunks.length
@@ -971,20 +976,29 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     const squareChunks = b1.mapChunks.slice(chunksBefore).map(packet => ({ x: packet.x, z: packet.z }))
     const withheldChunks = front.metrics.clientViewWithheld - viewWithheldBefore
     const withheldByName = (front.metrics.clientWithheldByName.map_chunk ?? 0) - withheldByNameBefore
-    // The square the client holds is the centre the fake declared and the radius its
-    // play login stated: the fake states no `update_view_distance`, so the login is the
-    // only statement of a radius. `viewSquareHolds` is the rule the leg decides by, so
-    // the check asks the leg's own question about both chunks instead of naming a
-    // radius. A square the two chunks do not straddle fails here and not at the count.
-    const square = {
+    // The square the fixture declares: the centre its join pose stands in, and the
+    // radius its play login advertises. The fake states no `update_view_distance`, so
+    // its login is the only statement of a radius.
+    const declaredSquare = {
       x: MAIN_VIEW_CENTRE.chunkX,
       z: MAIN_VIEW_CENTRE.chunkZ,
-      radius: b1.login?.viewDistance ?? null
+      radius: fake.join.viewDistance
     }
-    const insideHolds = viewSquareHolds(square, INSIDE_CHUNK.x, INSIDE_CHUNK.z)
-    const outsideHolds = viewSquareHolds(square, OUTSIDE_CHUNK.x, OUTSIDE_CHUNK.z)
+    // The square the leg recorded for the channel it delivered this body to, part by
+    // part: a part no frame stated stays null, and `viewSquareHolds` answers false for
+    // a square with a null part, so a leg that recorded nothing fails here.
+    const squareChannel = (front.channels ?? []).find(channel => channel.role === 'driver') ?? null
+    const recordedSquare = squareChannel?.view ?? { x: null, z: null, radius: null }
+    const recordedMatchesDeclared = recordedSquare.x === declaredSquare.x &&
+      recordedSquare.z === declaredSquare.z &&
+      recordedSquare.radius === declaredSquare.radius
+    const insideHolds = viewSquareHolds(recordedSquare, INSIDE_CHUNK.x, INSIDE_CHUNK.z)
+    const outsideHolds = viewSquareHolds(recordedSquare, OUTSIDE_CHUNK.x, OUTSIDE_CHUNK.z)
     evidence.square = {
-      square,
+      declared: declaredSquare,
+      recorded: recordedSquare,
+      channel: squareChannel?.id ?? null,
+      recordedMatchesDeclared,
       inside: INSIDE_CHUNK,
       outside: OUTSIDE_CHUNK,
       insideHolds,
@@ -995,8 +1009,8 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     }
     check(
       'O79',
-      'one chunk inside the declared square reaches the client, and the one outside it is withheld',
-      insideHolds && !outsideHolds &&
+      'one chunk inside the square the channel recorded reaches the client, and the one outside it is withheld',
+      recordedMatchesDeclared && insideHolds && !outsideHolds &&
         squareChunks.length === 1 &&
         squareChunks[0].x === INSIDE_CHUNK.x && squareChunks[0].z === INSIDE_CHUNK.z &&
         withheldChunks === 1 && withheldByName === 1,
