@@ -1873,9 +1873,10 @@ export function createMonoplayer ({
   // lets it rejoin the warm target.
   function beginKeptMove ({ target, kind, reason }) {
     if (!cfg.transfer.keepConnection || !isAttached()) return { began: false }
-    // #260: an idle transfer is bound to the active body's cache before it begins.
-    // One left bound to a body an earlier move left behind would snapshot the
-    // wrong state.
+    // #260: a transfer is bound to the active body's cache before it begins. One
+    // left bound to a body an earlier move left behind would snapshot the wrong
+    // state. #1248: this is the one entry point for a kept move, so a
+    // reconfiguration binds the active cache too.
     if (moveCanBeReplaced()) move = createTransfer({ session, cache })
     const begun = move.begin({ target, kind, reason })
     if (begun.began !== true) return { began: false, reason: begun.reason }
@@ -2913,11 +2914,12 @@ export function createMonoplayer ({
     return pickSlug(target.host + ':' + target.port)
   }
 
-  // #1116: a move may be replaced only when it holds no snapshot still owed to
-  // the client. claimRestore sets the phase to idle while the held snapshot is
-  // still owed, so the phase alone is not enough.
+  // #1116: a move may be replaced when it holds no snapshot. A restore can set the
+  // phase idle before its snapshot is released, and discard can clear the snapshot
+  // while the phase stays restored. The snapshot decides whether there is state to
+  // keep.
   function moveCanBeReplaced () {
-    return move.phase === 'idle' && move.snapshot === null
+    return move.snapshot === null
   }
 
   function activateBody (body) {
@@ -4345,20 +4347,7 @@ export function createMonoplayer ({
       // backend connection (the protocol library answers the finish and
       // re-enters configuration), and an attached client follows it on the
       // connection it holds. Neither is detached and no leg is ended.
-      const begun = isAttached()
-        ? move.begin({ kind: TRANSFER_KINDS.RECONFIGURE, reason: 'backend_reconfigure' })
-        : { began: false }
-      if (begun.began) {
-        moveKind = TRANSFER_KINDS.RECONFIGURE
-        clientReconfiguring = false
-        targetLoginReady = false
-        restoreReplayPending = false
-        frontPlayReady = false
-        reconfigurationWaitingWorld = false
-        // #87: the same ordering as a followed transfer. The restarted phase is
-        // a configuration round for the client, and it starts on the intent.
-        startClientReconfiguration()
-      }
+      const begun = beginKeptMove({ kind: TRANSFER_KINDS.RECONFIGURE, reason: 'backend_reconfigure' })
       // The restarted phase is a new session state: the old configuration
       // replay and join prefix would otherwise sit beside it.
       cache.reset()

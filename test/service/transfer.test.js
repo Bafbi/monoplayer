@@ -432,12 +432,22 @@ test('#1116 a restore after a failed second hop replays the held snapshot, not t
   assert.equal(rig.core.cache.snapshot().latest.some(frame => frame.name === 'abilities'), false,
     'the live base cache does not hold sky-2 abilities')
 
+  const beforeRestore = rig.frontLeg.frames().slice(mark).filter(frame => frame.name === 'abilities')
+  assert.deepEqual(beforeRestore, [], 'no abilities frame arrives before the restore replay')
+  const restoreMark = rig.frontLeg.frames().length
   rig.frontLeg.clientReconfigured({ name: 'Bafbi', uuid: PLAYER })
-  const replayed = rig.frontLeg.frames().slice(mark).filter(frame => frame.name === 'abilities')
+  const replayed = rig.frontLeg.frames().slice(restoreMark).filter(frame => frame.name === 'abilities')
   assert.deepEqual(replayed.map(frame => frame.buffer.toString()), [BUFFER('sky2-abilities').toString()],
     'the restore replays the held snapshot frame the live cache does not hold')
   assert.deepEqual(attached.snapshot.prefix, attachCut.prefix,
     'the replay result carries the snapshot it replayed')
+
+  // #1248: the next reconfiguration binds the active base cache, not sky-2's.
+  const basePrefix = rig.core.cache.snapshot().prefix.map(frame => frame.name)
+  rig.backendLeg.deliver({ state: 'play', name: 'start_configuration', buffer: BUFFER('start_configuration'), data: {} })
+  assert.equal(rig.core.moveKind, 'reconfigure')
+  assert.deepEqual(rig.core.move.snapshot.prefix.map(frame => frame.name), basePrefix,
+    'the reconfiguration snapshots the active base body')
 })
 
 test('start_configuration re-enters configuration on the same connection', () => {
