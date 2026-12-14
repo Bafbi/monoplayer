@@ -21,6 +21,9 @@ const isObject = value => value !== null && typeof value === 'object'
 // holds.
 export const SAMPLE_LIMITS = Object.freeze([
   'A sample is one moment per interval, not a click. A press shorter than the interval can fall between two records, so an absent press here is not an absent press.',
+  // #1215's field, and its boundary in the same list as the interval sentence above it: the buttons
+  // narrow the gap that sentence names, and they do not end it.
+  'A held button is state and not a press: two presses inside one interval read as one held button or as none. A client with a screen up releases every key when the screen opens, so both flags read false while a hand is on the mouse. The break and place ops set those same keys down themselves, so a press a run scripted reads like a press a person made. A tap shorter than the interval is still missed, so these two flags narrow the gap and do not end it.',
   'A record is one client\'s belief about its own crosshair, and never the server\'s view. Whether the frame a press wrote reached the backend is the front\'s journal, and the two are read side by side.',
   't is the client machine\'s wall clock in ISO-8601 UTC. The proxy\'s packet journal carries epoch milliseconds, so joining the two files converts one side, and a clock that steps backwards reorders the records around the step.',
   'The recorder is armed by a caller and off by default, so a session with no records is a session nobody armed rather than a client that did nothing.'
@@ -69,6 +72,19 @@ export function dimensionName (dimension) {
   return matched === null ? dimension : 'minecraft:' + matched[1]
 }
 
+// Which mouse buttons the client held when it took the sample (#1215), under the two names the
+// record writes. This is the column a session is read for a click the recorder cannot see on its
+// own, and SAMPLE_LIMITS says in the words a report quotes what it still misses. A record older
+// than the field prints the dash every absent field prints, so `-` and `none` are two answers: an
+// old session, and a moment nothing was held.
+export function describeButtons (record) {
+  if (typeof record.attackDown !== 'boolean' || typeof record.useDown !== 'boolean') return 'buttons -'
+  const down = []
+  if (record.attackDown === true) down.push('attack')
+  if (record.useDown === true) down.push('use')
+  return 'buttons ' + (down.length === 0 ? 'none' : down.join('+'))
+}
+
 // What the crosshair was on, in the words a session is scanned with. The three arms are the three
 // causes #1212 exists to tell apart, so each names its own evidence.
 export function describeHit (hit) {
@@ -103,6 +119,7 @@ export function describeSample (record) {
     'hp ' + field(record.health),
     'food ' + field(record.food),
     'held ' + field(record.held),
+    describeButtons(record),
     describeHit(record.hit),
     'near ' + field(record.entitiesNear),
     'fps ' + field(record.fps)

@@ -336,6 +336,23 @@ public final class DriverServer {
 
     private JsonObject status() {
         JsonObject out = new JsonObject();
+        // #1215: the two mouse buttons the client holds at this instant, read on the client thread
+        // everything else here is read on, from the same bindings the client's own attack and use
+        // paths read. The mod already sets and reads mc.options.keyUp for move, so this reads a
+        // surface it writes, and adds no mixin and no dependency.
+        //
+        // A sample is one moment per interval, not a click. A tap shorter than the interval is still
+        // missed, so these two narrow the gap and do not end it. The rest of that boundary has one
+        // home, SAMPLE_LIMITS in src/driver/observation.js, and --limits prints it.
+        //
+        // An event-driven recorder is the only design that sees every press, and it needs a second
+        // mixin. The Safety section of tools/driver/README.md says this mod has one, and that it
+        // only changes the window title, so a second one is its own decision and not a field.
+        //
+        // First in the payload, so no branch can drop them: a record on a pause screen and a record
+        // from a client that never joined a world are the samples that explain the most.
+        out.addProperty("attackDown", mc.options.keyAttack.isDown());
+        out.addProperty("useDown", mc.options.keyUse.isDown());
         Screen current = mc.gui.screen();
         out.addProperty("screen", current == null ? "none" : current.getClass().getName());
         out.addProperty("screenTitle", current == null ? null : current.getTitle().getString());
