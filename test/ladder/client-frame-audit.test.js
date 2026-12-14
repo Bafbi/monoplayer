@@ -22,7 +22,9 @@ import {
   CLIENT_WARNINGS,
   FRAME_RULES,
   auditClientChannels,
-  auditClientFrames
+  auditClientFrames,
+  unplacedFramesFor,
+  valueDomainsFor
 } from '../support/client-frame-audit.js'
 import { playerEntityTypeFor } from '../../src/core/virtual-players.js'
 
@@ -294,7 +296,13 @@ test('#1201 the rules are an observation: dated, versioned, and every line is re
       cited.add(id)
     }
     assert.ok(rule.what.length > 0, rule.id + ' states no rule')
-    assert.ok(rule.frames.length > 0, rule.id + ' walks no frame')
+    // #1203: a rule's frames are a list here or the protocol tree's, and one of the two is what
+    // says which frames it is about. A rule with neither walks nothing and reports nothing.
+    if (rule.frames === null) {
+      assert.equal(typeof rule.asks, 'function', rule.id + ' names no frames and asks for none')
+    } else {
+      assert.ok(rule.frames.length > 0, rule.id + ' walks no frame')
+    }
   }
   assert.deepEqual([...cited].sort(), Object.keys(CLIENT_WARNINGS).sort(),
     'a warning the observation holds and no rule answers is a line nothing reads')
@@ -388,4 +396,102 @@ test('#1204 each channel is read against the version that decoded it', () => {
   assert.deepEqual(audit.findings.map(entry => entry.channel), ['Second'],
     'the body needs a tab-list entry in 26.2 and is a mob in 26.1')
   assert.equal(audit.findings[0].rule, 'player-info-pairing')
+})
+
+// --- #1203: a value the client cannot decode ------------------------------------------------
+//
+// The crafted frame the issue reports: play toClient difficulty id 0x0a, bytes 0a0900. The name
+// is legal, the frame parses whole, the wire checker passes, and a vanilla client throws
+// 'No enum constant' and disconnects. It goes through the real checker first, so a failure here
+// is the audit's and not the checker's.
+test('#1203 a field value the protocol data gives no entry is a finding, and the wire checker is not what found it', async () => {
+  const { createWireChecker } = await import('../../src/core/wire-check.js')
+  const mc = (await import('minecraft-protocol')).default
+
+  const bytes = Buffer.from('0a0900', 'hex')
+  const checker = createWireChecker({ version: VERSION })
+  const checked = checker.check({ state: 'play', name: 'difficulty', buffer: bytes })
+  assert.equal(checked.ok, true, 'the checker takes the frame whole: ' + JSON.stringify(checked))
+  assert.equal(checked.consumed, 3)
+  assert.equal(checked.leftover, 0)
+
+  const deserializer = mc.createDeserializer({ state: 'play', isServer: false, version: VERSION, noErrorLogging: true })
+  const decoded = deserializer.parsePacketBuffer(bytes)
+  assert.deepEqual(decoded.data.params, { difficulty: 9, difficultyLocked: false },
+    'the decoder answers the number the mapping has no name for')
+
+  // The decoded frame, in the shape a listener hands over: the packet's name and its params.
+  const audit = auditClientFrames([login(6), { name: decoded.data.name, data: decoded.data.params }], { version: VERSION })
+  assert.equal(audit.ok, false)
+  assert.equal(audit.findings.length, 1, JSON.stringify(audit.findings))
+  assert.equal(audit.findings[0].rule, 'value-out-of-domain')
+  assert.equal(audit.findings[0].name, 'difficulty')
+  // The frame, the field, the value, and the domain it left.
+  assert.match(audit.findings[0].message, /^value-out-of-domain at frame 1 \(difficulty\): /)
+  assert.match(audit.findings[0].message, /difficulty/)
+  assert.match(audit.findings[0].message, /9/)
+  assert.match(audit.findings[0].message, /peaceful, easy, normal, hard/)
+})
+
+test('#1203 the mapper half of a frame is checked, and a value inside the domain passes', () => {
+  const legal = auditClientFrames([login(6), frame('difficulty', { difficulty: 'hard', difficultyLocked: true })], { version: VERSION })
+  assert.equal(legal.ok, true, legal.message)
+  // The mapped name is what a decode of a legal byte answers, and a raw ordinal is what a
+  // fixture that read the data's keys states: both are the same value to the client.
+  assert.equal(auditClientFrames([login(6), frame('difficulty', { difficulty: 3, difficultyLocked: false })], { version: VERSION }).ok, true)
+
+  const reason = auditClientFrames([login(6), frame('game_state_change', { reason: 14, gameMode: 0 })], { version: VERSION })
+  assert.equal(reason.ok, false)
+  assert.equal(reason.findings[0].name, 'game_state_change')
+  assert.match(reason.findings[0].message, /14/)
+
+  // A field the frame did not carry is not a field with a bad value: an optional field and a
+  // switch arm the frame selected nothing for are both absent from the decoded params.
+  assert.equal(auditClientFrames([login(6)], { version: VERSION }).ok, true)
+})
+
+test('#1203 a switch discriminant is not a domain this table can hold, and the rule does not pretend', () => {
+  // The blind spot as a case (#1203, amended): boss_bar action 1 is REMOVE -- legal, it carries
+  // no fields -- and action 9 carries none either. A client accepts the first and throws on the
+  // second, and the two decode to the same object, so nothing in the table can tell them apart.
+  // A rule that reds both is a rule that reds a frame a vanilla client accepts.
+  const remove = auditClientFrames([login(6), frame('boss_bar', { entityUUID: PUPPET, action: 1 })], { version: VERSION })
+  assert.equal(remove.ok, true, remove.message)
+  const unknownAction = auditClientFrames([login(6), frame('boss_bar', { entityUUID: PUPPET, action: 9 })], { version: VERSION })
+  assert.equal(unknownAction.ok, true, 'this rule cannot see it, and the module says so: ' + unknownAction.message)
+
+  // The same for a mapper's own switch: teams remove names no arm either, and it is a legal
+  // frame once the team exists.
+  assert.equal(
+    auditClientFrames([login(6), teamAdd('funpets_nocol'), frame('teams', { team: 'funpets_nocol', mode: 'remove' })], { version: VERSION }).ok,
+    true
+  )
+})
+
+test('#1203 the domain reader covers every mapper field the play tree states, at each version', async () => {
+  const minecraftData = (await import('minecraft-data')).default
+  for (const version of ['26.1', '26.2']) {
+    const types = minecraftData(version).protocol.play.toClient.types
+    const names = Object.values(types.packet[1][0].type[1].mappings)
+    // Every top-level mapper field the tree states is one the reader holds, so a frame the data
+    // gives a domain to cannot leave the walk silently: a mapper added to the tree fails here.
+    let stated = 0
+    for (const name of names) {
+      const layout = types['packet_' + name] ?? types['packet_common_' + name] ?? types[name]
+      const fields = Array.isArray(layout?.[1]) ? layout[1] : []
+      for (const field of fields) {
+        if (Array.isArray(field.type) && field.type[0] === 'mapper') stated++
+      }
+    }
+    const domains = valueDomainsFor(version)
+    const held = [...domains.values()].reduce((count, entry) => count + entry.mappers.length, 0)
+    assert.equal(held, stated, version + ': every mapper field the tree states is read, and no other')
+    assert.ok(held > 0, version + ': the tree states at least one')
+    // The one frame the tree gives no field list to is the void one. Anything else here is a
+    // layout this reader stopped resolving, which is the silent hole #1203 warns about: the
+    // eight frames both states share keep their layout under `packet_common_` in the protocol's
+    // own types, and an alias like `spawn_position -> RespawnData` is the third spelling.
+    assert.deepEqual(unplacedFramesFor(version), ['bundle_delimiter'],
+      version + ': every frame but the void one has a readable layout')
+  }
 })
