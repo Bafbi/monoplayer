@@ -2,9 +2,9 @@
 // It checks each entry's required fields and the unit rung this slice runs at.
 // It checks that the root-cause class is one this slice declares.
 // It checks that the unit rung runs the referenced test file and its named case.
-// It runs the unit runner with a name filter and reads the executed result.
-// It rejects a skipped case, a skipped parent, an unexecuted declaration,
-// a nested file, and a file outside the rung.
+// It runs the unit runner with a name filter and reads the executed test result.
+// It rejects a skipped case, a skipped parent, an unexecuted declaration, a suite
+// with no executed case, a nested file, and a file outside the rung.
 // An incomplete entry or a missing case fails the gate.
 //
 // The gate runs offline, and CI checks out a shallow clone. The contract
@@ -73,9 +73,10 @@ function escapeRegExp (text) {
 }
 
 function tapResults (stdout) {
+  const lines = stdout.split('\n')
   const results = []
-  for (const line of stdout.split('\n')) {
-    const match = line.match(/^\s*(ok|not ok)\s+\d+\s+-\s+(.*)$/)
+  for (let index = 0; index < lines.length; index++) {
+    const match = lines[index].match(/^\s*(ok|not ok)\s+\d+\s+-\s+(.*)$/)
     if (!match) continue
     let description = match[2]
     let outcome = match[1] === 'ok' ? 'pass' : 'fail'
@@ -84,7 +85,23 @@ function tapResults (stdout) {
       outcome = directive[1] === 'SKIP' ? 'skip' : 'todo'
       description = description.slice(0, directive.index)
     }
-    results.push({ title: description.replace(/\\(.)/g, '$1'), outcome })
+    let kind = null
+    let inDetails = false
+    for (let next = index + 1; next < lines.length; next++) {
+      const trimmed = lines[next].trim()
+      if (!inDetails) {
+        if (trimmed === '---') inDetails = true
+        else break
+        continue
+      }
+      if (trimmed === '...') break
+      const type = trimmed.match(/^type:\s*'?(suite|test)'?$/)
+      if (type) {
+        kind = type[1]
+        break
+      }
+    }
+    results.push({ title: description.replace(/\\(.)/g, '$1'), outcome, kind })
   }
   return results
 }
@@ -102,11 +119,15 @@ function caseProblems (filePath, testName, root) {
   ], { cwd: root, encoding: 'utf8', env })
   if (result.error) return [`could not run test ${testName}: ${result.error.message}`]
   const matches = tapResults(result.stdout ?? '').filter(item => item.title === testName)
-  if (matches.length === 0) return [`does not run test ${testName}`]
-  if (matches.some(item => item.outcome === 'skip' || item.outcome === 'todo')) {
+  const cases = matches.filter(item => item.kind === 'test')
+  if (cases.length === 0) {
+    if (matches.some(item => item.kind === 'suite')) return [`test ${testName} is a suite, not an executed test case`]
+    return [`does not run test ${testName}`]
+  }
+  if (cases.some(item => item.outcome === 'skip' || item.outcome === 'todo')) {
     return [`test ${testName} is skipped`]
   }
-  if (matches.some(item => item.outcome !== 'pass')) return [`test ${testName} fails when run`]
+  if (cases.some(item => item.outcome !== 'pass')) return [`test ${testName} fails when run`]
   return []
 }
 
@@ -165,7 +186,7 @@ test('the contract rejects an incomplete entry and a missing referenced test', (
   assert.equal(RUNGS.has(UNIT_RUNG), true, 'the ladder names the unit rung this slice uses')
 })
 
-test('the contract rejects a skipped case, a skipped parent, and an unexecuted declaration', () => {
+test('the contract rejects a skipped case, a skipped parent, an unexecuted declaration, and a suite with no case', () => {
   const [entry] = readCorpus()
   const root = tempRoot('monoplayer-corpus-fixture-')
   fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ type: 'module' }))
@@ -182,6 +203,10 @@ test('the contract rejects a skipped case, a skipped parent, and an unexecuted d
   write('test/core/skipped-parent.test.js', skippedParent)
   const unexecuted = "import { test } from 'node:test'\nif (false) {\n  test('an unexecuted declaration', () => {})\n}\n"
   write('test/core/unexecuted.test.js', unexecuted)
+  const suiteOnly = "import { describe } from 'node:test'\ndescribe('a suite with no executed case', () => {})\n"
+  write('test/core/suite-only.test.js', suiteOnly)
+  const suiteSkipped = "import { test, describe } from 'node:test'\ndescribe('a suite with only skipped children', () => {\n  test('other child', { skip: true }, () => {})\n})\n"
+  write('test/core/suite-skipped.test.js', suiteSkipped)
   write('test/spike/outside.test.js', "import { test } from 'node:test'\ntest('an outside case', () => {})\n")
   write('test/core/nested/nested.test.js', "import { test } from 'node:test'\ntest('a nested case', () => {})\n")
 
@@ -195,6 +220,10 @@ test('the contract rejects a skipped case, a skipped parent, and an unexecuted d
   assert.match(entryProblems(parentSkipped, { root }).join(' '), /does not run test/, 'a case under describe.skip is rejected')
   const unexecutedCase = { ...entry, testFile: 'test/core/unexecuted.test.js', testName: 'an unexecuted declaration' }
   assert.match(entryProblems(unexecutedCase, { root }).join(' '), /does not run test/, 'a declaration inside if (false) is rejected')
+  const suiteOnlyCase = { ...entry, testFile: 'test/core/suite-only.test.js', testName: 'a suite with no executed case' }
+  assert.match(entryProblems(suiteOnlyCase, { root }).join(' '), /is a suite, not an executed test case/, 'a same-named empty suite is rejected')
+  const suiteSkippedCase = { ...entry, testFile: 'test/core/suite-skipped.test.js', testName: 'a suite with only skipped children' }
+  assert.match(entryProblems(suiteSkippedCase, { root }).join(' '), /is a suite, not an executed test case/, 'a suite with only skipped children is rejected')
   const outside = { ...entry, testFile: 'test/spike/outside.test.js', testName: 'an outside case' }
   assert.match(entryProblems(outside, { root }).join(' '), /outside the unit rung/, 'a test/spike case is rejected')
   const nested = { ...entry, testFile: 'test/core/nested/nested.test.js', testName: 'a nested case' }
