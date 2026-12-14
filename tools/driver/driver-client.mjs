@@ -37,6 +37,23 @@ if (op === 'interact') {
     request.id = id
   }
 }
+if (op === 'watch') {
+  // An absent action is the state the recorder holds, the one of the three that changes nothing.
+  request.action = args[0] ?? 'status'
+  if (!['start', 'stop', 'status'].includes(request.action)) {
+    console.error('usage: driver-client.mjs watch [start <ms>|stop|status]   (the passive observation recorder)')
+    process.exit(2)
+  }
+  // Number('one') is NaN, which JSON writes as null, and the mod reads a null ms as its default
+  // interval, so a typo would arm a session at an interval the caller never asked for.
+  if (args.length >= 2) {
+    if (!Number.isFinite(Number(args[1]))) {
+      console.error('usage: driver-client.mjs watch start <ms>   (the interval between samples)')
+      process.exit(2)
+    }
+    request.ms = Number(args[1])
+  }
+}
 if (op === 'perspective') request.mode = args[0] ?? 'third_back'
 if (op === 'move') request.ms = Number(args[0] || 1000)
 if (op === 'look') {

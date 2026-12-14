@@ -2,6 +2,7 @@ package eu.monoplayer.driver;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
+import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.mojang.blaze3d.pipeline.RenderTarget;
@@ -32,7 +33,9 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.PlayerSkin;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.EntityHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 import com.mojang.authlib.GameProfile;
@@ -40,6 +43,7 @@ import com.mojang.authlib.properties.Property;
 import io.netty.buffer.Unpooled;
 
 import java.io.BufferedReader;
+import java.io.BufferedWriter;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -50,14 +54,20 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardOpenOption;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Loopback JSON driver for the driver lane. This is test instrumentation: it reads
@@ -72,6 +82,27 @@ public final class DriverServer {
     private static final double DEFAULT_ENTITY_RADIUS = 64.0;
     private static final int MAX_ENTITY_ROWS = 1000;
 
+    // --- the observation recorder (#1212) ---
+    // The owner's own words: "having it on observation mode where it's not for controlling but
+    // debugging, and I could send observation log when I do my testing to review with the service
+    // log". So the recorder reads the game and writes a file. It presses nothing, it takes no
+    // argument but an interval, and nothing arms it but a caller.
+
+    // The mod owns the path, under the instance's own directory the way screenshot writes, so a
+    // loopback client never chooses where this process puts bytes. One name, because the tool and
+    // the page both name the file.
+    private static final String OBSERVATION_FILE = "monoplayer-observation.jsonl";
+    // One sample per second reads a human's session at a size a person can scan, and it is what a
+    // caller who names no interval gets.
+    private static final long DEFAULT_WATCH_INTERVAL_MS = 1000L;
+    // A sample is one read of the client's own state, so an interval under a client tick buys
+    // nothing: a caller that asks for one is refused rather than silently given another.
+    private static final long MIN_WATCH_INTERVAL_MS = 50L;
+    // One record is about 600 bytes, so an hour at the default interval is about 2 MiB: an order
+    // below the journal's own shard cap, and this cap buys about 30 hours. A human who forgets to
+    // disarm must not fill the instance's disk.
+    private static final long MAX_OBSERVATION_BYTES = 64L * 1024 * 1024;
+
     private final Minecraft mc = Minecraft.getInstance();
     private final ServerSocket server;
     private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(1, r -> {
@@ -79,6 +110,25 @@ public final class DriverServer {
         t.setDaemon(true);
         return t;
     });
+
+    // The recorder's own thread, and not the timer above: a sample waits on the client thread, and
+    // the timer must not wait behind one. A move keeps forward held until its own task runs, so a
+    // sample scheduled ahead of it would hold a key a caller never asked to keep.
+    private ScheduledExecutorService watchPool;
+    private Future<?> watchTask;
+    private BufferedWriter watchWriter;
+    // One sample in flight. The client thread can be a frame behind, and a queue of samples taken
+    // before it caught up would report a world that has already moved on.
+    private final AtomicBoolean watchSampling = new AtomicBoolean(false);
+    private File watchFile;
+    private Long watchIntervalMs;
+    private String watchStartedAt;
+    private String watchStoppedAt;
+    // Why the recorder disarmed itself, when a caller did not: the byte cap, or a write that threw.
+    private String watchStopped;
+    private int watchSamples;
+    private String watchFirstT;
+    private String watchLastT;
 
     public DriverServer(int port) throws IOException {
         this.server = new ServerSocket();
@@ -211,6 +261,20 @@ public final class DriverServer {
                 JsonObject result = mc.submit(() -> interact(id)).get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
                 return interactAnswer(result);
             }
+            // #1212: arm, disarm, or read the passive observation recorder. It presses nothing and
+            // writes one JSON record per sample, so it is an instrument and not a controller.
+            case "watch": {
+                String action = request.has("action") ? request.get("action").getAsString() : "status";
+                return switch (action) {
+                    case "start" -> ok(mc.submit(() -> watchStart(watchInterval(request)))
+                        .get(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+                    case "stop" -> ok(mc.submit(this::watchStop).get(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+                    case "status" -> ok(mc.submit(this::watchInfo).get(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+                    // Refused rather than read as status: a caller who mistyped the action would
+                    // otherwise arm nothing and be told what it never asked for.
+                    default -> error("watch takes action start, stop or status, got " + action);
+                };
+            }
             case "screenshot":
                 return ok(takeScreenshot());
             // Research instrumentation (#99): what skin the client resolved for
@@ -254,6 +318,9 @@ public final class DriverServer {
                 mc.execute(() -> mc.disconnectFromWorld(Component.literal("monoplayer-driver")));
                 return ok(new JsonObject());
             case "quit": {
+                // Disarm first: quit stops the client and exits, and a buffered record would be a
+                // sample the session lost.
+                watchStop();
                 JsonObject result = new JsonObject();
                 result.addProperty("quitting", true);
                 scheduler.schedule(() -> {
@@ -287,6 +354,9 @@ public final class DriverServer {
         if (mc.player != null) {
             out.addProperty("name", mc.player.getName().getString());
             out.addProperty("health", mc.player.getHealth());
+            // #1212: the hunger bar the player sees. A click that eats a held item reads as a
+            // click that did nothing without it.
+            out.addProperty("food", mc.player.getFoodData().getFoodLevel());
             out.addProperty("yaw", mc.player.getYRot());
             out.addProperty("pitch", mc.player.getXRot());
             out.addProperty("selectedSlot", mc.player.getInventory().getSelectedSlot());
@@ -305,7 +375,293 @@ public final class DriverServer {
         if (mc.levelRenderer != null) {
             out.addProperty("renderedSections", mc.levelRenderer.visibleSections().size());
         }
+        // #1212: what the crosshair is on, which no other field here answers. A left click
+        // reaches the server as an attack frame and a right click produces no frame at all,
+        // so the question is what the client believed was under the crosshair at that moment.
+        out.add("hit", hitInfo());
         return out;
+    }
+
+    /**
+     * What the client's crosshair is aimed at right now: {@code Minecraft.hitResult}, the hit
+     * result the crosshair is drawn from and the one the client's own use button reads.
+     *
+     * <p>#1212: this is the field that separates the three ways a click on a body can do
+     * nothing. A screen took the click, and {@code screen} in the same record is not
+     * {@code none}. The click landed on nothing, and {@code kind} is {@code miss} while the
+     * player watched a body. Or the click landed on a body, {@code kind} is {@code entity}, and
+     * the front's own records say whether the frame that produced went anywhere.
+     *
+     * <p>{@code point} is where the ray stopped, the point the client's use button would hand a
+     * frame. An entity row's {@code distance} is the client's eye to the nearest point of that
+     * body's box, the measurement the reach predicate compares, and {@code inReach} is that
+     * predicate's answer: a body it refuses is one the client's use button would not press. That
+     * distance is not the feet-to-body {@code distance} the {@code entities} op reports.
+     *
+     * <p>Read-only, and it takes no argument: the crosshair is the client's own, so there is
+     * nothing for a caller to name.
+     */
+    private JsonObject hitInfo() {
+        JsonObject out = new JsonObject();
+        HitResult hit = mc.hitResult;
+        // A miss arrives as a BlockHitResult whose type is MISS (BlockHitResult.miss), so the
+        // type decides and never the class: an instanceof check alone would call the sky a block.
+        if (hit == null || hit.getType() == HitResult.Type.MISS) {
+            out.addProperty("kind", "miss");
+            out.add("point", hit == null ? JsonNull.INSTANCE : pointRow(hit.getLocation()));
+            return out;
+        }
+        out.add("point", pointRow(hit.getLocation()));
+        if (hit instanceof EntityHitResult aimed) {
+            out.addProperty("kind", "entity");
+            Entity entity = aimed.getEntity();
+            JsonObject row = new JsonObject();
+            row.addProperty("id", entity.getId());
+            row.addProperty("type", BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString());
+            row.addProperty("name", entity.getName().getString());
+            // A hit result can stand while there is no player: Minecraft.pick returns early
+            // with no level or no player and leaves the last world's value in place, so the two
+            // fields the reach predicate answers are null rather than measured against nobody.
+            if (mc.player == null) {
+                row.add("distance", JsonNull.INSTANCE);
+                row.add("inReach", JsonNull.INSTANCE);
+            } else {
+                row.addProperty("distance",
+                    Math.sqrt(entity.getBoundingBox().distanceToSqr(mc.player.getEyePosition())));
+                row.addProperty("inReach", mc.player.isWithinEntityInteractionRange(entity, 0.0));
+            }
+            out.add("entity", row);
+        } else {
+            out.addProperty("kind", "block");
+            BlockHitResult block = (BlockHitResult) hit;
+            JsonObject row = new JsonObject();
+            row.add("pos", blockRow(block.getBlockPos()));
+            // The face the ray entered the block through, under the name the protocol uses
+            // ("up", "north"), because the server side of the frame names a face the same way.
+            row.addProperty("face", block.getDirection().getName());
+            out.add("block", row);
+        }
+        return out;
+    }
+
+    // One point, the shape every payload in this mod writes it in.
+    private static JsonObject pointRow(Vec3 point) {
+        JsonObject row = new JsonObject();
+        row.addProperty("x", point.x);
+        row.addProperty("y", point.y);
+        row.addProperty("z", point.z);
+        return row;
+    }
+
+    // One block position, as integers: the coordinates the server side of a frame carries.
+    private static JsonObject blockRow(BlockPos pos) {
+        JsonObject row = new JsonObject();
+        row.addProperty("x", pos.getX());
+        row.addProperty("y", pos.getY());
+        row.addProperty("z", pos.getZ());
+        return row;
+    }
+
+
+    /**
+     * Arm the passive recorder: one JSON record per {@code ms} milliseconds, appended to
+     * {@code monoplayer-observation.jsonl} under the instance's own directory.
+     *
+     * <p>It reads the game and writes a file. It presses nothing, and it is not armed by default:
+     * the owner asked to arm it while they test, not to carry a log every session.
+     *
+     * <p>The samples are taken on the client thread, the only thread that may read this state, and
+     * the timer thread never waits for one. Two are never in flight at once, so a stalled client
+     * frame costs samples rather than writing a queue of records about a world that has moved on.
+     */
+    private JsonObject watchStart(long ms) {
+        if (watchTask != null && !watchTask.isDone()) {
+            throw new IllegalStateException("watch is already armed at " + watchIntervalMs + " ms; watch stop first");
+        }
+        watchFile = new File(mc.gameDirectory, OBSERVATION_FILE);
+        try {
+            // APPEND, because a second arm continues the log: a session the owner has not sent yet
+            // is not this call's to truncate.
+            watchWriter = Files.newBufferedWriter(watchFile.toPath(), StandardCharsets.UTF_8,
+                StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        } catch (IOException e) {
+            watchWriter = null;
+            throw new IllegalStateException("the observation file cannot be written: " + e.getMessage());
+        }
+        watchIntervalMs = ms;
+        watchStartedAt = Instant.now().toString();
+        watchStoppedAt = null;
+        watchStopped = null;
+        watchSamples = 0;
+        watchFirstT = null;
+        watchLastT = null;
+        watchPool = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread thread = new Thread(r, "monoplayer-driver-watch");
+            thread.setDaemon(true);
+            return thread;
+        });
+        // Immediately, and then every interval: a session that armed the recorder because something
+        // was about to happen needs the state at that moment and not one interval later.
+        watchTask = watchPool.scheduleAtFixedRate(this::watchTick, 0L, ms, TimeUnit.MILLISECONDS);
+        return watchInfo();
+    }
+
+    /**
+     * Disarm the recorder and answer with what that session wrote. Idempotent: a caller that
+     * disarms twice is asking for the state it promises, and a recorder that was never armed
+     * answers the same shape with nothing written.
+     */
+    private JsonObject watchStop() {
+        if (watchTask != null) {
+            watchTask.cancel(false);
+            watchTask = null;
+        }
+        if (watchPool != null) {
+            watchPool.shutdownNow();
+            watchPool = null;
+        }
+        if (watchWriter != null) {
+            try {
+                watchWriter.close();
+            } catch (IOException e) {
+                System.err.println("[monoplayer-driver] the observation file did not close cleanly: " + e.getMessage());
+            }
+            watchWriter = null;
+        }
+        if (watchStartedAt != null && watchStoppedAt == null) {
+            watchStoppedAt = Instant.now().toString();
+        }
+        return watchInfo();
+    }
+
+    /**
+     * What the recorder holds right now: whether it is armed, where its file is, the interval it
+     * was armed at, the session's clock, how many records it wrote and how large the file is.
+     *
+     * <p>One answer shape for all three actions, so a caller reads the same fields whether it
+     * armed, disarmed or asked. The file is named even when the recorder was never armed, because
+     * a caller's next question is where the log would be.
+     */
+    private JsonObject watchInfo() {
+        File file = watchFile == null ? new File(mc.gameDirectory, OBSERVATION_FILE) : watchFile;
+        JsonObject out = new JsonObject();
+        out.addProperty("armed", watchTask != null && !watchTask.isDone());
+        out.addProperty("file", file.getAbsolutePath());
+        out.addProperty("intervalMs", watchIntervalMs);
+        out.addProperty("startedAt", watchStartedAt);
+        out.addProperty("stoppedAt", watchStoppedAt);
+        // Why the recorder disarmed itself, when a caller did not. Null is the ordinary case.
+        out.addProperty("stopped", watchStopped);
+        out.addProperty("samples", watchSamples);
+        // The bytes on disk, which is the whole file and not this session's share of it.
+        out.addProperty("bytes", file.isFile() ? file.length() : 0L);
+        out.addProperty("firstT", watchFirstT);
+        out.addProperty("lastT", watchLastT);
+        return out;
+    }
+
+    // The interval a caller asked for, refused rather than clamped: a recorder silently given
+    // another interval would answer about a session nobody asked for. The floor is one client tick.
+    private static long watchInterval(JsonObject request) {
+        if (!request.has("ms") || request.get("ms").isJsonNull()) {
+            return DEFAULT_WATCH_INTERVAL_MS;
+        }
+        JsonElement value = request.get("ms");
+        if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isNumber()) {
+            throw new IllegalArgumentException("watch takes ms as a number of milliseconds, got " + value);
+        }
+        long ms = value.getAsLong();
+        if (ms < MIN_WATCH_INTERVAL_MS) {
+            throw new IllegalArgumentException("watch takes ms of at least " + MIN_WATCH_INTERVAL_MS
+                + " milliseconds, one client tick, got " + ms);
+        }
+        return ms;
+    }
+
+    // One tick of the recorder's thread. The state is read on the client thread and nowhere else.
+    private void watchTick() {
+        if (!watchSampling.compareAndSet(false, true)) {
+            return;
+        }
+        mc.execute(() -> {
+            try {
+                watchAppend(watchRecord(Instant.now().toString()));
+            } catch (Exception e) {
+                // A recorder that threw would disarm the session it exists for, so the failure is
+                // reported on stderr and the next sample is taken.
+                System.err.println("[monoplayer-driver] watch sample failed: " + e.getMessage());
+            } finally {
+                watchSampling.set(false);
+            }
+        });
+    }
+
+    /**
+     * One record of the observation log: the wall clock, then the whole {@code status} payload,
+     * then the one count a session is read with.
+     *
+     * <p>It is the status payload and not a second field list, because two lists over one client
+     * state drift and nothing notices: this op's own sibling refactored two walks over one level
+     * for that reason (#1210). So the record carries the screen, the world, the player, the held
+     * item, the hunger bar and the crosshair, and a reader who has read {@code status} has read
+     * this.
+     */
+    private JsonObject watchRecord(String t) {
+        JsonObject record = new JsonObject();
+        // ISO-8601 UTC, the clock every log line in this repo writes (new Date().toISOString() in
+        // src/service/ and src/ladder/), so a record lines up with the proxy's journal by its own
+        // t rather than by where it sits in a file. The journal's own record carries epoch
+        // milliseconds, so whoever joins the two files converts one side.
+        record.addProperty("t", t);
+        for (Map.Entry<String, JsonElement> field : status().entrySet()) {
+            record.add(field.getKey(), field.getValue());
+        }
+        record.addProperty("entitiesNear",
+            mc.level == null || mc.player == null ? null : nearCount(DEFAULT_ENTITY_RADIUS));
+        return record;
+    }
+
+    // How many bodies the client's level holds within radius blocks of the player it controls. A
+    // count, and not the sorted rows an entities read answers with: the record wants one number.
+    private int nearCount(double radius) {
+        double limit = radius * radius;
+        Vec3 center = mc.player.position();
+        int near = 0;
+        for (Entity entity : mc.level.entitiesForRendering()) {
+            if (entity.distanceToSqr(center) <= limit) {
+                near++;
+            }
+        }
+        return near;
+    }
+
+    // One record, one line, flushed. Nothing closes this file for the recorder: quit stops the
+    // client and exits, and tools/nath.sh kill sends a signal, so a buffered record is a sample the
+    // session loses. A write that throws disarms the recorder rather than spinning on a file it
+    // cannot write.
+    private void watchAppend(JsonObject record) {
+        if (watchWriter == null) {
+            return;
+        }
+        try {
+            if (watchFile.length() >= MAX_OBSERVATION_BYTES) {
+                watchStopped = "bytes";
+                watchStop();
+                return;
+            }
+            watchWriter.write(record.toString());
+            watchWriter.newLine();
+            watchWriter.flush();
+        } catch (IOException e) {
+            watchStopped = "io";
+            watchStop();
+            return;
+        }
+        watchSamples++;
+        if (watchFirstT == null) {
+            watchFirstT = record.get("t").getAsString();
+        }
+        watchLastT = record.get("t").getAsString();
     }
 
     private String remoteAddress() {
