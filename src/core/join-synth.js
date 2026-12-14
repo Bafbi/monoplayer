@@ -24,6 +24,8 @@
 // the client resolves the id, finds nothing, and logs "Skipping Entity with id". The
 // bodies a stream creates are the login's own and every spawn it carries, which is the
 // same rule as the batch's — a frame whose record the stream never made is not replayed.
+// The set of frames that means is stated beside the set, with the frames it leaves out and
+// why, because "every frame about a body" is a wider claim than this module makes.
 //
 // Never replayed, by cache and (defensively) here: frames the clientbound
 // policy marks not replayable — per-leg mechanics, live-only chat, and blocked
@@ -425,14 +427,18 @@ export const ENTITY_GENERIC_FRAMES = new Set([
   'set_passengers'
 ])
 
-// #1204: the frames about one body, which a client applies to a body it holds and drops
-// otherwise. This is `ENTITY_GENERIC_FRAMES` — the entity frames the cache files away from the
-// entity ring, and the reason they replay beside it — plus the entity ring's own frames that
-// name one body.
+// #1204: the body frames this replay withholds when the stream never creates their body. This is
+// `ENTITY_GENERIC_FRAMES` — the entity frames the cache files away from the entity ring, and the
+// reason they replay beside it — plus the entity ring's own frames that name one body.
 //
-// What is not here is the frames that name a list: `entity_destroy` carries ids, and a client
-// removes the ones it has and says nothing about the others. A rule about a list would be a
-// rule about a line the client never writes, so the list is left alone.
+// What is deliberately not here, so the claim above is not wider than the list:
+//   - a frame that names a list, `entity_destroy`. A client removes the ids it has and says
+//     nothing about the others, so withholding a list would be a rule about a line nobody writes.
+//   - the one-shot events a client plays on a body it holds — `entity_effect`,
+//     `remove_entity_effect`, `entity_sound_effect`, `hurt_animation`, `entity_status`,
+//     `damage_event`, `face_player`. A client with no body returns from each without a line, so
+//     nothing observed says a client refuses them, and the audit's rules do not name them either.
+//     A rule here would be this module's belief and not the client's.
 const ENTITY_SUBJECT_FRAMES = new Set([
   ...ENTITY_GENERIC_FRAMES,
   'animation',
@@ -470,9 +476,10 @@ const LOGIN_FRAME = 'login'
 // parity expectation gets the same square the stream was given: the cut the core
 // publishes carries the snapshot and the pose as two fields, and the rungs spread the pose
 // onto the snapshot they hand `state-parity`.
-export function replayFrames (snapshot, { includeConfig = true, pose = undefined } = {}) {
+export function replayFrames (snapshot, { includeConfig = true, pose = undefined, withheld = null } = {}) {
   if (!snapshot || typeof snapshot !== 'object') throw new TypeError('snapshot is required')
   if (typeof includeConfig !== 'boolean') throw new TypeError('includeConfig must be a boolean')
+  if (withheld !== null && !Array.isArray(withheld)) throw new TypeError('withheld must be an array when it is given')
 
   const squarePose = pose === undefined ? (snapshot.pose ?? null) : pose
 
@@ -499,7 +506,7 @@ export function replayFrames (snapshot, { includeConfig = true, pose = undefined
   }
   return placePlayerEntries(
     declareViewSquare(
-      withholdUnclosedBatchStarts(withholdUnspawnedBodies(frames)),
+      withholdUnclosedBatchStarts(withholdUnspawnedBodies(frames, withheld)),
       squarePose,
       snapshot.viewRadius ?? null
     ),
@@ -520,7 +527,10 @@ export function replayFrames (snapshot, { includeConfig = true, pose = undefined
 // every spawn the stream carries, read in the stream's order, so a frame that arrives before
 // its body's spawn is withheld and one after it is kept. A frame whose id cannot be read is
 // kept: a frame nobody can attribute is not evidence of a missing body.
-function withholdUnspawnedBodies (frames) {
+// `withheld` is the caller's array, when it has one: `replay-summary` counts the frames this
+// pass takes, and a reader of that count should not have to infer it from the absence of a frame
+// in a second module's output.
+function withholdUnspawnedBodies (frames, withheld = null) {
   const created = new Set()
   const kept = []
   for (const frame of frames) {
@@ -531,7 +541,10 @@ function withholdUnspawnedBodies (frames) {
       kept.push(frame)
       continue
     }
-    if (ENTITY_SUBJECT_FRAMES.has(name) && id !== null && !created.has(id)) continue
+    if (ENTITY_SUBJECT_FRAMES.has(name) && id !== null && !created.has(id)) {
+      if (withheld !== null) withheld.push(frame)
+      continue
+    }
     kept.push(frame)
   }
   return kept

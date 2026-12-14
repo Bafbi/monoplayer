@@ -431,7 +431,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
   // #1204: every client this run opens is one channel, recorded by one listener at its
   // creation, so the audit at the end (O82) reads every stream the run handed a client and
   // not the first one. A listener at each of the fifty creation sites is the other shape, and
-  // it is how the fifty-first client gets added with nobody auditing it: `createBot` below is
+  // it is how the fifty-first client gets added with nobody auditing it: `openClient` below is
   // this file's only way to make one, so a new call site is recorded without remembering to.
   //
   // A lane opens its client through its own `bot()` (loopback-lane.js), so the run records it
@@ -442,9 +442,14 @@ export async function runLoopback (argv = process.argv.slice(2)) {
   const channels = []
   const channelOf = new Map()
   function recordChannel (client, options = {}) {
+    // The label is the username the front knows the client by, and it is what a finding names the
+    // client with. It is read here, at the creation, so a call site that forgot one fails where it
+    // is, and not a minute later inside the audit at the end of the run.
+    if (typeof options.username !== 'string' || options.username === '') {
+      throw new TypeError('every client this rung opens needs a username: it is the label a finding names it by')
+    }
     const channel = {
-      // The label a failure names: the username the front knows the client by.
-      label: options.username ?? '',
+      label: options.username,
       // The version that decoded this stream. A picker client speaks a different version
       // from the rung's own, so one version for the run would read another tree's fields.
       version: options.version ?? VERSION,
@@ -458,7 +463,8 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     channelOf.set(client, channel)
     return client
   }
-  function createBot (options) {
+  // A client this rung opens: the bot factory's client, recorded as one channel.
+  function openClient (options) {
     return recordChannel(connectClient(options), options)
   }
   function laneClient (lane, options) {
@@ -710,7 +716,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     // A human whose client information differs from the vanilla defaults: the
     // server's view must show these fields, and must not take the client's
     // own render distance for the chunk send (#18).
-    bot1 = createBot({
+    bot1 = openClient({
       port: evidence.frontPort,
       username: 'Attach',
       clientSettings: {
@@ -1280,7 +1286,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     commandsBackend = commands.backend
     commandsCore = commands.core
     if (!commands.readiness.warm) throw new Error('the commands-mode rig did not warm')
-    bot9 = createBot({
+    bot9 = openClient({
       port: commands.port,
       username: 'Second'
     })
@@ -1341,7 +1347,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     )
 
     // --- non-whitelisted attach is denied before play ---
-    stranger = createBot({ port: evidence.frontPort, username: 'Stranger' })
+    stranger = openClient({ port: evidence.frontPort, username: 'Stranger' })
     await withTimeout(stranger.ended, 10_000, 'stranger end')
     const strangerPlayNames = stranger.playNames()
     const deniedLog = logs.some(entry =>
@@ -1421,7 +1427,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     const headlessStatuses = fake.received.resourcePackResponses.slice(heldPackStatuses)
 
     // --- O13-O14: reattach replays the new pose + cached block ---
-    bot2 = createBot({ port: evidence.frontPort, username: 'Second' })
+    bot2 = openClient({ port: evidence.frontPort, username: 'Second' })
     await bot2.ready()
     const b2 = bot2.received
     await bot2.waitFor(
@@ -1470,7 +1476,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     const attachesBeforeRival = core.metrics.attaches
     const attachCountBeforeRival = core.session.attachCount
     const deniedBeforeRival = front.metrics.denied
-    rivalBot = createBot({ port: evidence.frontPort, username: 'Rival' })
+    rivalBot = openClient({ port: evidence.frontPort, username: 'Rival' })
     await withTimeout(rivalBot.ended, 10_000, 'the rival ended')
     const rivalConfiguration = rivalBot.received.byState.configuration ?? []
     // The sentence the rival was actually given, off the disconnect frame it received
@@ -1666,7 +1672,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     // before the fresh attach claims the slot.
     await withTimeout(bot2.ended, 10_000, 'bot2 end after backend fault')
 
-    bot3 = createBot({ port: evidence.frontPort, username: 'Attach' })
+    bot3 = openClient({ port: evidence.frontPort, username: 'Attach' })
     await bot3.ready()
     const b3 = bot3.received
     const play3 = bot3.playNames()
@@ -1841,7 +1847,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     )
 
     await waitFor(() => front.channels.length === 0, 'the front\'s channels cleared after the kick')
-    bot4 = createBot({ port: evidence.frontPort, username: 'Attach' })
+    bot4 = openClient({ port: evidence.frontPort, username: 'Attach' })
     await bot4.ready()
     const b4 = bot4.received
     check(
@@ -2015,7 +2021,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     if (!seamless.readiness.warm) throw new Error('the kept-connection rig did not warm')
     // #73: the library accepts the code of conduct on its own; O43 needs a
     // client that leaves the gate to the puppet, so this one does not answer.
-    bot5 = createBot({
+    bot5 = openClient({
       port: seamless.port,
       username: 'Attach',
       answerCodeOfConduct: false
@@ -2344,7 +2350,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     // a detach is the trigger, and there has to be something to detach.
     gatedFake = await createFakeBackend({ port: 0, logStream: null, codeOfConduct: true })
     gatedProxy = await createHandshakeProxy({ targetPort: gatedFake.port, log })
-    bot6 = createBot({
+    bot6 = openClient({
       port: seamless.port,
       username: 'Second',
       answerCodeOfConduct: false
@@ -2410,7 +2416,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     )
 
     // --- O44: a play dialog the last client left stays held (#20) ---
-    bot7 = createBot({ port: seamless.port, username: 'Attach' })
+    bot7 = openClient({ port: seamless.port, username: 'Attach' })
     await bot7.ready()
     const b7 = bot7.received
     const PLAY_ID = 'monoplayer:left_behind'
@@ -2423,7 +2429,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     const clicksBefore = gatedFake.received.customClickActions.length
     const answersBefore = seamlessCore.metrics.controlDialogsAnsweredOnDetach
     const resentBefore = seamlessCore.metrics.controlDialogsResent
-    bot8 = createBot({ port: seamless.port, username: 'Second' })
+    bot8 = openClient({ port: seamless.port, username: 'Second' })
     await bot8.ready()
     const b8 = bot8.received
     await bot8.waitFor(() => b8.dialogs.length === 1, 'the held play dialog re-sent to the reattaching client')
@@ -2482,7 +2488,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     await waitFor(() => capFront.metrics.preAuthInWindow === 1, 'the idle socket inside the pre-auth window')
 
     const capMark = logs.length
-    capRefusedBot = createBot({ port: capPort, username: 'Attach' })
+    capRefusedBot = openClient({ port: capPort, username: 'Attach' })
     await withTimeout(capRefusedBot.ended, 10_000, 'the over-cap connection ended')
     const refusedFrames = capRefusedBot.received.names.slice()
     const refusedLogs = logs.slice(capMark)
@@ -2493,7 +2499,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     // at all, which is what keeps an established session outside the cap.
     capSocket.destroy()
     await waitFor(() => capFront.metrics.preAuthInWindow === 0, 'the released pre-auth slot')
-    capBot = createBot({ port: capPort, username: 'Attach' })
+    capBot = openClient({ port: capPort, username: 'Attach' })
     // This client stops at the whitelist's accept: the rig has no backend, so
     // its configuration round never finishes. That is where the window ends,
     // which is the point.
@@ -2583,14 +2589,14 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     // A stranger whose UUID is not on the list is refused, not expired: the
     // denial is that connection's decision, so the deadline is disarmed and the
     // expiry line stays the silent socket's alone.
-    deadlineStranger = createBot({ port: deadlinePort, username: 'Stranger' })
+    deadlineStranger = openClient({ port: deadlinePort, username: 'Stranger' })
     await withTimeout(deadlineStranger.ended, 10_000, 'the refused stranger ended')
     await waitFor(() => deadlineFront.metrics.preAuthInWindow === 0, 'the slot the refusal freed')
 
     // A real attach on the same rig, and then past the deadline. The window ends
     // at the whitelist's accept, so the timer has to be disarmed there: a slow
     // login that reached the accept is never cut by a bound it already met.
-    deadlineBot = createBot({ port: deadlinePort, username: 'Attach' })
+    deadlineBot = openClient({ port: deadlinePort, username: 'Attach' })
     await waitFor(() => deadlineFront.metrics.allowed === 1, 'the connection past the whitelist')
     const expiredAfterAccept = deadlineFront.metrics.preAuthExpired
     await new Promise(resolve => setTimeout(resolve, deadlineMs + 250))
@@ -2682,7 +2688,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     const attachRecords = from => attach.events(from).filter(entry => entry.event === 'attach')
 
     const ordinaryMark = logs.length
-    attachBot1 = createBot({ port: attachPort, username: 'Attach' })
+    attachBot1 = openClient({ port: attachPort, username: 'Attach' })
     await attachBot1.ready()
     await waitFor(() => attachRecords(ordinaryMark).length === 1, 'the ordinary attach record')
     const ordinaryAttach = attachRecords(ordinaryMark)[0]
@@ -2708,7 +2714,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
       'the orphan metadata frame in the cache')
 
     const orphanMark = logs.length
-    attachBot2 = createBot({ port: attachPort, username: 'Attach' })
+    attachBot2 = openClient({ port: attachPort, username: 'Attach' })
     await attachBot2.ready()
     await waitFor(() => attachRecords(orphanMark).length === 1, 'the second attach record')
     const orphanAttach = attachRecords(orphanMark)[0]
@@ -2746,7 +2752,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
 
     check(
       'O50',
-      'the attach record counts what the attach stream carried, and the metadata frame for a body it never spawns is counted as withheld and does not reach the client',
+      'the attach record counts the attach stream, and the metadata frame for a body it never spawns is counted as withheld and does not reach the client',
       describesTheAttachRecord(ordinaryAttach) &&
         describesTheAttachRecord(orphanAttach) &&
         ordinaryAttach.entities.withoutSpawn === 0 &&
@@ -2816,7 +2822,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
       )
 
       const entitySnapshot = entityCore.cache.snapshot()
-      entityBot = createBot({ port: entityPort, username: 'Attach' })
+      entityBot = openClient({ port: entityPort, username: 'Attach' })
       await entityBot.ready()
       await entityBot.waitFor(
         () => entityAttaches.length === 1 &&
@@ -3144,7 +3150,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     // The login the whitelist refuses. A real socket: it reaches the review, and
     // the file does not hold this UUID.
     const deniedMark = logs.length
-    controlBot1 = createBot({ port: controlPort, username: 'Second' })
+    controlBot1 = openClient({ port: controlPort, username: 'Second' })
     await withTimeout(controlBot1.ended, 10_000, 'the refused login ended')
     const deniedEvents = control.events(deniedMark)
       .filter(entry => entry.event === 'attachDenied')
@@ -3155,7 +3161,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     writeControlWhitelist([firstUuid, lateUuid])
     const reloaded = controlDocument.attachWhitelist()
 
-    controlBot2 = createBot({ port: controlPort, username: 'Second' })
+    controlBot2 = openClient({ port: controlPort, username: 'Second' })
     // Bounded, and recorded rather than thrown: if the second login fails on a
     // loaded machine, the report has to say which gate refused it. A throw here
     // would end the run with a reason nobody can read.
@@ -3403,11 +3409,11 @@ export async function runLoopback (argv = process.argv.slice(2)) {
       server: pickerServerName
     }
 
-    pickerBot = createBot({ port: picker.port, username: 'Attach', version: pickerVersion })
+    pickerBot = openClient({ port: picker.port, username: 'Attach', version: pickerVersion })
     await pickerBot.waitFor(() => pickerBot.received.dialogs.length === 1, 'the picker dialog at the client', 15_000)
     // A second client reads the picker at the same time: the picker is not an
     // attach, so it takes no slot and the first client does not hold one.
-    pickerBot2 = createBot({ port: picker.port, username: 'Second', version: pickerVersion })
+    pickerBot2 = openClient({ port: picker.port, username: 'Second', version: pickerVersion })
     await pickerBot2.waitFor(() => pickerBot2.received.dialogs.length === 1, 'the picker dialog at the second client', 15_000)
 
     // What the client actually read, out of the frame it received: the id the
@@ -3646,7 +3652,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     // sentence naming the driver, and the client is disconnected with it rather than
     // left in a dialog nobody will read. O64 is the half where a body is unclaimed and
     // does end.
-    pickerBot3 = createBot({ port: picker.port, username: 'Third', version: pickerVersion })
+    pickerBot3 = openClient({ port: picker.port, username: 'Third', version: pickerVersion })
     await pickerBot3.waitFor(() => pickerBot3.received.dialogs.length === 1, 'the picker at the third client', 15_000)
     const thirdPick = chooseDialogAction(pickerBot3.received.dialogs[0], 'first')
     if (thirdPick !== null) pickerBot3.answerDialog(thirdPick.id, null, 'configuration')
@@ -3730,7 +3736,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     // the row whose port answers nothing, so the claimant is back at the picker
     // holding a body that never came up, and the rival is refused by the claim and
     // not by a session. The landing is O58's.
-    pickerBot4 = createBot({ port: picker.port, username: 'Fourth', version: pickerVersion })
+    pickerBot4 = openClient({ port: picker.port, username: 'Fourth', version: pickerVersion })
     await pickerBot4.waitFor(
       () => pickerBot4.received.dialogs.length === 1,
       'the picker at a fourth client while a claim stands',
@@ -3843,7 +3849,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     // implementation, so this body sends a chunk batch with nothing in it. The
     // landing's terrain and the client's acceptance are rung 4's and #268's.
     const pickerBodyLoginsBeforeLanding = pickerBodyFake.received.logins
-    pickerBot5 = createBot({ port: picker.port, username: 'Pilot', version: pickerVersion })
+    pickerBot5 = openClient({ port: picker.port, username: 'Pilot', version: pickerVersion })
     await pickerBot5.waitFor(
       () => pickerBot5.received.dialogs.length === 1,
       'the picker at the client that will claim a body it can reach',
@@ -4181,7 +4187,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     // the serverbound rewrite, and the spectator's reaches nothing. What a spectator
     // is shown, who may spectate, and what the picker offers stay #259's: the verb is
     // still refused in words, and this assertion reads that refusal too.
-    pickerBot6 = createBot({ port: picker.port, username: 'Watcher', version: pickerVersion })
+    pickerBot6 = openClient({ port: picker.port, username: 'Watcher', version: pickerVersion })
     await pickerBot6.waitFor(
       () => pickerBot6.received.dialogs.length === 1,
       'the picker at the client that will watch the body',
@@ -4308,7 +4314,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     // driven body's own dialog and reads its Spectate button, and this assertion
     // stops there. O62 clicks it and proves what the click does, so the seam above
     // and the verb below stay two facts with two numbers.
-    pickerBot8 = createBot({ port: picker.port, username: 'Looker', version: pickerVersion })
+    pickerBot8 = openClient({ port: picker.port, username: 'Looker', version: pickerVersion })
     await pickerBot8.waitFor(
       () => pickerBot8.received.dialogs.length === 1,
       'the picker at the client that will ask to spectate',
@@ -4475,7 +4481,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     // lane that serves a body still serves the picker, because the second client's
     // answer is a claim on that body and the claim is what refuses it. No attach slot
     // denies it first, and it never reaches the core's attach.
-    pickerBot7 = createBot({ port: picker.port, username: 'Rival', version: pickerVersion })
+    pickerBot7 = openClient({ port: picker.port, username: 'Rival', version: pickerVersion })
     await pickerBot7.waitFor(
       () => pickerBot7.received.dialogs.length === 1,
       'the picker at the rival, while the body is driven',
@@ -4578,7 +4584,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     // The client is offered the seed's list: not an empty dialog, and not the backend
     // this lane is configured with.
     fs.writeFileSync(pickerLiveFile, '{"version":1,"servers":[{"host":\n')
-    pickerBot9 = createBot({ port: picker.port, username: 'Seeded', version: pickerVersion })
+    pickerBot9 = openClient({ port: picker.port, username: 'Seeded', version: pickerVersion })
     await pickerBot9.waitFor(
       () => pickerBot9.received.dialogs.length === 1,
       'the picker at a client while the live list cannot be parsed',
@@ -4589,7 +4595,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     // The edit the panel makes: the row of a server a body is running on is removed.
     // It stops being offered, and the body is not touched.
     writeAllowedServers(pickerLiveFile, [pickerServerName])
-    pickerBot10 = createBot({ port: picker.port, username: 'Late', version: pickerVersion })
+    pickerBot10 = openClient({ port: picker.port, username: 'Late', version: pickerVersion })
     await pickerBot10.waitFor(
       () => pickerBot10.received.dialogs.length === 1,
       'the picker at a client after a server was removed from the list',
@@ -4791,7 +4797,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     const backendReceivedAfter = backendReceived()
     // The row a player reads before choosing. A fresh client reads the list while the
     // body is driven and watched, so the label carries both facts.
-    pickerBot11 = createBot({ port: picker.port, username: 'Reader', version: pickerVersion })
+    pickerBot11 = openClient({ port: picker.port, username: 'Reader', version: pickerVersion })
     await pickerBot11.waitFor(
       () => pickerBot11.received.dialogs.length === 1,
       'the picker at the client that reads the watched row',
@@ -4996,7 +5002,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     const driverMode = { gameModes: [], abilities: [] }
     pickerBot5.client.on('game_state_change', packet => driverMode.gameModes.push(packet))
     pickerBot5.client.on('abilities', packet => driverMode.abilities.push(packet))
-    pickerBot21 = createBot({ port: picker.port, username: 'Onlooker', version: pickerVersion })
+    pickerBot21 = openClient({ port: picker.port, username: 'Onlooker', version: pickerVersion })
     await pickerBot21.waitFor(
       () => pickerBot21.received.dialogs.length === 1,
       'the picker at the client that reads the mode frames',
@@ -5082,7 +5088,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     const forwardedBeforeNeighbour = pickerCore.metrics.serverboundForwarded
     const usedBeforeNeighbour = pickerFront.metrics.spectatorFramesUsed
     const droppedBeforeNeighbour = pickerFront.metrics.spectatorFramesDropped
-    pickerBot22 = createBot({ port: picker.port, username: 'Nearby', version: pickerVersion })
+    pickerBot22 = openClient({ port: picker.port, username: 'Nearby', version: pickerVersion })
     await pickerBot22.waitFor(
       () => pickerBot22.received.dialogs.length === 1,
       'the picker at the client that will be drawn for the driver',
@@ -5263,7 +5269,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     funnelFront.setSpectateBody(({ server }) => ({ watching: true, body: server }))
     const funnelBound = await funnelFront.listen()
     const funnelPort = funnelBound.port ?? funnelFront.port
-    funnelBot = createBot({ port: funnelPort, username: funnelName, version: pickerVersion })
+    funnelBot = openClient({ port: funnelPort, username: funnelName, version: pickerVersion })
     await funnelBot.waitFor(
       () => funnelBot.received.dialogs.length === 1,
       'the picker dialog at the client O72 lands',
@@ -5414,7 +5420,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     const loginsAfterDriverLeft = pickerBodyFake.received.logins
     const attachesBeforeJoin = pickerFront.metrics.attaches
     const coreAttachesBeforeJoin = pickerCore.metrics.attaches
-    pickerBot12 = createBot({ port: picker.port, username: 'LateWatch', version: pickerVersion })
+    pickerBot12 = openClient({ port: picker.port, username: 'LateWatch', version: pickerVersion })
     await pickerBot12.waitFor(
       () => pickerBot12.received.dialogs.length === 1,
       'the picker at the client that joins a body nobody drives',
@@ -5557,7 +5563,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     // move into one frame per MOVE_INTERVAL_MS, and a rig's clock is the wall clock
     // (src/ladder/rig.js). So this waits one window before it moves the body, rather than
     // racing a bound it cannot see.
-    pickerBot20 = createBot({ port: picker.port, username: 'Sightline', version: pickerVersion })
+    pickerBot20 = openClient({ port: picker.port, username: 'Sightline', version: pickerVersion })
     await pickerBot20.waitFor(
       () => pickerBot20.received.dialogs.length === 1,
       'the picker at the client that will look at the puppet',
@@ -5674,7 +5680,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     // Nothing here dials. The body's session outlived its driver, so claiming it again
     // is a landing on the cache it already has, and the fake counts the one login it
     // has had since O58.
-    pickerBot13 = createBot({ port: picker.port, username: 'Owner', version: pickerVersion })
+    pickerBot13 = openClient({ port: picker.port, username: 'Owner', version: pickerVersion })
     await pickerBot13.waitFor(
       () => pickerBot13.received.dialogs.length === 1,
       'the picker at the client that claims the standing body',
@@ -5731,7 +5737,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
       20_000
     )
 
-    pickerBot15 = createBot({ port: picker.port, username: 'Dropper', version: pickerVersion })
+    pickerBot15 = openClient({ port: picker.port, username: 'Dropper', version: pickerVersion })
     await pickerBot15.waitFor(
       () => pickerBot15.received.dialogs.length === 1,
       'the picker at the client that ends the body',
@@ -5776,7 +5782,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
       'the channels the ended body took with it',
       15_000
     )
-    pickerBot16 = createBot({ port: picker.port, username: 'After', version: pickerVersion })
+    pickerBot16 = openClient({ port: picker.port, username: 'After', version: pickerVersion })
     await pickerBot16.waitFor(
       () => pickerBot16.received.dialogs.length === 1,
       'the picker at a client that joins after the body ended',
@@ -5798,7 +5804,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     // player ended ever returns. This is the assertion's one dial, and it is the
     // guard's proof rather than a retry's: the login moves because a client asked,
     // not because a timer fired.
-    pickerBot17 = createBot({ port: picker.port, username: 'Back', version: pickerVersion })
+    pickerBot17 = openClient({ port: picker.port, username: 'Back', version: pickerVersion })
     await pickerBot17.waitFor(
       () => pickerBot17.received.dialogs.length === 1,
       'the picker at the client that claims the ended body',
@@ -5955,7 +5961,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
       'the body standing with nobody driving it, before the fault',
       20_000
     )
-    pickerBot18 = createBot({ port: picker.port, username: 'Fault', version: pickerVersion })
+    pickerBot18 = openClient({ port: picker.port, username: 'Fault', version: pickerVersion })
     await pickerBot18.waitFor(
       () => pickerBot18.received.dialogs.length === 1,
       'the picker at the client that watches the unclaimed body fault',
@@ -6093,7 +6099,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     )
     const ownUuid = offlineUuid('OwnSkin')
     const ownSaw = { entries: [] }
-    pickerBot23 = createBot({ port: picker.port, username: 'OwnSkin', version: pickerVersion })
+    pickerBot23 = openClient({ port: picker.port, username: 'OwnSkin', version: pickerVersion })
     await pickerBot23.waitFor(
       () => pickerBot23.received.dialogs.length === 1,
       'the picker at the client whose own player this row reads',
@@ -6206,7 +6212,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     const sightedUuid = offlineUuid('Sighted')
     const bystanderUuid = offlineUuid('Bystander')
     const watchedSkins = { entries: [] }
-    pickerBot24 = createBot({ port: picker.port, username: 'Sighted', version: pickerVersion })
+    pickerBot24 = openClient({ port: picker.port, username: 'Sighted', version: pickerVersion })
     await pickerBot24.waitFor(
       () => pickerBot24.received.dialogs.length === 1,
       'the picker at the spectator whose socket is read for the other one',
@@ -6223,7 +6229,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
       'the body at the first of the two spectators',
       30_000
     )
-    pickerBot25 = createBot({ port: picker.port, username: 'Bystander', version: pickerVersion })
+    pickerBot25 = openClient({ port: picker.port, username: 'Bystander', version: pickerVersion })
     await pickerBot25.waitFor(
       () => pickerBot25.received.dialogs.length === 1,
       'the picker at the second spectator',
@@ -6349,7 +6355,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     )
     const offeredBeforeOffer = pickerCore.metrics.resourcePacksOffered
     const resentBeforeOffer = pickerCore.metrics.resourcePacksResent
-    pickerBot27 = createBot({ port: picker.port, username: 'Offered', version: pickerVersion })
+    pickerBot27 = openClient({ port: picker.port, username: 'Offered', version: pickerVersion })
     await pickerBot27.waitFor(
       () => pickerBot27.received.dialogs.length === 1,
       'the picker at the client that lands on the held pack',
@@ -6431,7 +6437,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     fs.writeFileSync(pickerLiveFile, '{"version":1,"servers":[' + '\n')
     fs.writeFileSync(pickerSeedFile, 'not json' + '\n')
     const emptyMark = logs.length
-    pickerBot19 = createBot({ port: picker.port, username: 'Empty', version: pickerVersion })
+    pickerBot19 = openClient({ port: picker.port, username: 'Empty', version: pickerVersion })
     await pickerBot19.waitFor(
       () => pickerBot19.received.names.some(frame => frame.state === 'configuration' && frame.name === 'disconnect'),
       'the refusal a lane that offers nothing gives a joining client',
@@ -6499,7 +6505,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     const refusalsBefore = pickerFront.metrics.pickerRefusals
     const emptyBefore = pickerFront.metrics.pickerRefusalsByReason.empty_offer ?? 0
     const countMark = logs.length
-    pickerBot26 = createBot({ port: picker.port, username: 'EmptyCount', version: pickerVersion })
+    pickerBot26 = openClient({ port: picker.port, username: 'EmptyCount', version: pickerVersion })
     await pickerBot26.waitFor(
       () => pickerBot26.received.ended !== null,
       'the client a lane with no list refuses, for the count',

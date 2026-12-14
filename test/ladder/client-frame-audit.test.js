@@ -358,14 +358,20 @@ test('#1204 a channel that received nothing is a fact about the run, not a pass'
 })
 
 test('#1204 each channel is read against the version that decoded it', () => {
-  // 26.1 and 26.2 name the same frames here, so the case is that two channels are
-  // both read: a walk that took one version for every channel would still pass a
-  // stream of login frames, and the loops below name the version each one states.
+  // One stream, two versions, and a rule that answers differently: a player body's entity type is
+  // a number the two trees disagree about, so the same frame is a player's spawn in 26.2 and a
+  // mob's in 26.1. A walk that read one version for every channel would report both bodies or
+  // neither, and this case fails either way.
+  const playerIn262 = playerEntityTypeFor('26.2')
+  assert.notEqual(playerIn262, playerEntityTypeFor('26.1'), 'the two trees state different ids for a player body')
+  const frames = [login(6), spawn(7, PUPPET, playerIn262)]
+
   const audit = auditClientChannels([
-    { label: 'Attach', version: '26.1', frames: clean() },
-    { label: 'Second', version: '26.2', frames: clean() }
+    { label: 'Attach', version: '26.1', frames },
+    { label: 'Second', version: '26.2', frames }
   ])
-  assert.equal(audit.ok, true, audit.message)
-  assert.equal(audit.channels, 2)
-  assert.match(audit.message, /2 channels, 40 frames, and no rule broken/)
+  assert.equal(audit.ok, false)
+  assert.deepEqual(audit.findings.map(entry => entry.channel), ['Second'],
+    'the body needs a tab-list entry in 26.2 and is a mob in 26.1')
+  assert.equal(audit.findings[0].rule, 'player-info-pairing')
 })

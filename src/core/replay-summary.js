@@ -91,11 +91,10 @@ const TAB_LIST_FRAME = 'player_info'
 // entity domain alone would report 0 for a pre-warm attach whatever it held.
 //
 // Since #1204 it counts the frames the replay withheld, not the frames it sent: the
-// replay drops a body frame whose body the stream never creates (join-synth,
-// `withholdUnspawnedBodies`), so the count is read from the snapshot and compared with
-// what the replay carried. A metadata frame the snapshot holds and the stream does not
-// carry is one the withhold took, and no other pass here drops that name — the batch of
-// `chunk_batch_start`, the square, and the entries at the front all name other frames.
+// replay drops a body frame whose body the stream never creates, and it hands that list
+// back through `replayFrames`'s `withheld`. The count is read from that list and not
+// inferred from what the stream is missing, so a second pass that withheld a frame could
+// not inflate it.
 //
 // A spawn frame with no decoded `entityId` cannot be attributed and is skipped.
 // Every protocol version this product carries decodes `entityId` on both the
@@ -107,8 +106,9 @@ export function replaySummary (snapshot, { includeConfig = true } = {}) {
 
   // The frames the replay carries, read once, so the per-domain counts below cannot
   // describe a stream the replay withheld a frame from (#1096) or a section the caller
-  // left out.
-  const carriedFrames = replayFrames(snapshot, { includeConfig })
+  // left out. #1204: and the frames it withheld, which is what `withoutSpawn` counts.
+  const withheld = []
+  const carriedFrames = replayFrames(snapshot, { includeConfig, withheld })
   const carried = carriedKeys(carriedFrames)
   // #1030: the section whose frames the policy marks not replayable and the replay carries
   // anyway; `synthAttach` exempts the same set.
@@ -143,19 +143,12 @@ export function replaySummary (snapshot, { includeConfig = true } = {}) {
   }
 
   // #1204: the metadata frames the replay withheld. This is the defect the replay removes from
-  // the wire, so it is read from the snapshot and not from the stream: a frame the client
-  // received cannot be one of these any more. A metadata frame the snapshot holds and the stream
-  // does not carry is one `withholdUnspawnedBodies` took — no other pass drops that name — and a
-  // frame whose decoded id is absent cannot be attributed, so it is not counted either.
-  let withoutSpawn = 0
-  for (const domain of REPLAY_DOMAINS) {
-    for (const entry of snapshot[domain] ?? []) {
-      if (entry?.name !== METADATA_FRAME) continue
-      if (carried.has(entry)) continue
-      if (entityIdOf(entry?.data) === null) continue
-      withoutSpawn++
-    }
-  }
+  // the wire, so it is a fact about the snapshot and not about the stream: a frame the client
+  // received cannot be one of these any more. A frame whose decoded id is absent cannot be
+  // attributed and is not counted.
+  const withoutSpawn = withheld
+    .filter(frame => frame?.name === METADATA_FRAME && entityIdOf(frame.data) !== null)
+    .length
 
   let bodies = 0
   for (const uuid of spawnUuid.values()) if (announced.has(uuid)) bodies++

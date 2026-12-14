@@ -1585,10 +1585,10 @@ first dial and its target warms in five seconds.
   warning is about, and by the real landing in `test/legs/spectator-frames.test.js`, which
   audits a landed spectator's real frames and then breaks that stream on purpose.
 
-- `O82` every frame every client the run opened received passes the client's own rules, and no
-  channel was left unread (#1204). `O81` audits one client, the first one, and the run opens
-  more than one: a frame a leg sends to a spectator, to a picker client, or to a holder on a
-  kept connection passed no rule until this walk.
+- `O82` every frame every client the run opened received passes the client's own rules, and
+  every channel that received a frame was read (#1204). `O81` audits one client, the first one,
+  and the run opens more than one: a frame a leg sends to a spectator, to a picker client, or to
+  a holder on a kept connection passed no rule until this walk.
 
   The recording is one listener per client at its creation, inside the rung's own `createBot`,
   so a client is audited by existing: a new call site needs no second edit, and no site can be
@@ -1605,10 +1605,10 @@ first dial and its target warms in five seconds.
 
   A channel that received nothing is a fact about the run and not a pass: the answer names it
   in `empty`, counts it out of `audited`, and a run where nothing arrived is the audit over
-  nothing, which fails. Most of the channels in that list are joins the front refused and picker
-  clients that answered a dialog without ever leaving configuration; the rest of the run's
-  clients had a stream and were read. The walk runs last, because a channel is only complete
-  once the run has stopped writing into it.
+  nothing, which fails. A channel in that list is a join the front refused, or a picker client
+  that answered a dialog and never left configuration; the record names each one, so a reader
+  can see which clients the run got no play stream from. The walk runs last, because a channel is
+  only complete once the run has stopped writing into it.
 
   What it caught on the way in: the entry a landing's virtual body needs. A client drops a
   `spawn_entity` that names a player it holds no `player_info` entry for, and this rig's fake
