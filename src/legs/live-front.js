@@ -1038,7 +1038,7 @@ function createFrontLeg ({
   // number is written by that same helper, so a refusing branch has one place to
   // count and not two numbers it must remember.
   const metrics = { denied: 0, libraryLoginRefused: 0, libraryLoginRefusedByReason: {}, sessionVerificationRefused: 0, allowed: 0, attaches: 0, pickers: 0, pickerPicks: 0, pickerServerDialogs: 0, pickerVerbs: 0, pickerClaims: 0, pickerRefusals: 0, pickerRefusalsByReason: {}, pickerDisconnects: 0, pickerDisconnectsRefused: 0, claimLandings: 0, claimLanded: 0, claimRestored: 0, policyRefused: 0, stateRefused: 0, configFramesAfterFinish: 0, playFramesDuringRoundOpening: 0, clientboundSocketClosed: 0, clientboundMetaMissing: 0, reconfigurations: 0, reconfigured: 0, reconfigurationFramesFlushed: 0, reconfigurationFramesDropped: 0, pickerKeepAlives: 0, preAuthRefused: 0, channelRefused: 0, spectateLandings: 0, spectatorJoins: 0, spectatorFramesUsed: 0, spectatorFramesDropped: 0, spectatorSettings: 0, spectatorModeWithheld: 0, spectatorScreenWithheld: 0, clientViewWithheld: 0, clientWithheldByName: {}, spectatorDroppedByName: {} }
-  const clients = new Map() // Client -> { interceptor, channel, picker, loginAt, endRequested, ended }
+  const clients = new Map() // Client -> { interceptor, channel, picker, loginAt, endRequested, pendingReconfiguration, reconfiguring }
   // #269: the channels this leg delivers through (src/core/channels.js). A channel
   // is one connection's delivery of one body: its role, what it has been sent, and
   // its own client information. The claim decides who may drive a body
@@ -1398,6 +1398,10 @@ function createFrontLeg ({
   // hasJoined (online) or offline UUID assignment (offline) and BEFORE
   // compress + success writes.
   function handleBeforeLogin (client) {
+    // #1121: the library's online hasJoined reply can arrive after the socket ended, and
+    // it calls loginClient without checking client.ended. Return before the review and
+    // before any state so a connection whose one 'end' event already ran leaves no entry.
+    if (client.ended === true) return
     loginReviewed.add(client)
     const username = client.username
     const uuid = client.uuid
@@ -1950,8 +1954,7 @@ function createFrontLeg ({
       // one client therefore leaves the first timer armed with nothing to clear it, and it
       // holds the process for its 30 s. The funnel marks it, and so does `endConfiguration`
       // before the end it takes itself, so a second end from either one is a no-op.
-      endRequested: false,
-      ended: false
+      endRequested: false
     })
     lastInterceptor = interceptor
     return interceptor
@@ -2051,7 +2054,7 @@ function createFrontLeg ({
     // The loop is the picker's while the picker is what holds the client. A claim or a
     // Spectate lands it in a body (`leavePicker`), and from the library's play transition
     // its own loop writes the keep-alives; a connection on its way out has nothing to say.
-    if (ctx === undefined || ctx.picker !== true || ctx.ended === true || ctx.endRequested === true) {
+    if (ctx === undefined || ctx.picker !== true || client.ended === true || ctx.endRequested === true) {
       clearPickerKeepAlive(client)
       return false
     }
@@ -2526,7 +2529,9 @@ function createFrontLeg ({
   // holds nothing, and its claim went with the connection, so there is nothing to
   // answer.
   function settleClaimedBody (client, claim, outcome) {
-    if (clients.get(client)?.ended === true) {
+    // #1121: the clients entry is gone once its socket ended, so the ended fact is the
+    // library's own client.ended, set before the leg's 'end' handler runs.
+    if (client.ended === true) {
       log('pickerClaimAbandoned', {
         username: client.username ?? null,
         body: claim.body,
@@ -2881,7 +2886,9 @@ function createFrontLeg ({
     // write, and a server's — so one guard covers both, and the mark below is what makes a
     // second end from this function a no-op as well.
     const ctx = clients.get(client)
-    if (ctx?.endRequested === true) return
+    // #1121: after the 'end' handler deleted the entry, the library's own ended flag is
+    // the guard that still refuses a second end and its un-clearable close timer (#749).
+    if (ctx?.endRequested === true || client.ended === true) return
     if (ctx) ctx.endRequested = true
     try {
       client.end('picker: ' + reason)
@@ -3122,10 +3129,6 @@ function createFrontLeg ({
       if (ctx) {
         ctx.pendingReconfiguration = null
         ctx.reconfiguring = false
-        // #258: a landing that is still dialling when the client leaves writes to
-        // nothing. The claim ends with the connection (#267), so the mark is all
-        // the answer a late dial needs.
-        ctx.ended = true
       }
       // #267: the claim is held by the connection that made it, so it ends with the
       // connection. A client that never claimed releases nothing.
@@ -3166,6 +3169,15 @@ function createFrontLeg ({
           channels: channels.size
         })
       }
+      // #1121: the connection's entry leaves with its socket. While this handler ran, ctx
+      // supplied the round clearing above and clients.has(client) decided the
+      // frontClientEnd record. After it, a late reader asks the library's own client.ended,
+      // as settleClaimedBody and endConfiguration do. spectate no longer finds a closed
+      // connection. The other clients.get readers run on a live socket packet or write
+      // path, where a missing entry reads as the cleared state, and the picker keep-alive
+      // has had its timer cleared above. The channel entry is removed by closeChannel, and
+      // the square lives on the channel record (#1014, #1127).
+      clients.delete(client)
     })
     client.on('error', err => {
       record(client, 'frontClientError', { error: String(err.message).slice(0, 200) })
@@ -3590,6 +3602,10 @@ function createFrontLeg ({
       }
     },
     get listening () { return Boolean(server) },
+    // #1121: the size of the per-connection clients map, which never holds an entry
+    // after that connection's 'end' handler has run. A test asks for this reading; no
+    // core reads it.
+    get clientCount () { return clients.size },
     // #269: the channels this leg holds, one record per connection delivered a
     // body: its role, what it has been sent, its own client information, and the square of
     // chunks its client was last told to keep (#1127). A lane that never lands a client

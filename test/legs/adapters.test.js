@@ -681,7 +681,7 @@ const SCRIPT_HOOK = 'a script hook of the double, which drives it from a test. s
 // What both real front legs read of themselves, one list because one factory builds both.
 // `channels` is not here: the core reads it, so it has its own line below.
 const FRONT_READINGS = readings(
-  ['listening', 'driver', 'claims', 'metrics', 'checkStoreFile', 'port', 'wireStats', 'lastConfigMode'],
+  ['listening', 'clientCount', 'driver', 'claims', 'metrics', 'checkStoreFile', 'port', 'wireStats', 'lastConfigMode'],
   'a reading of the lane\'s own state: the socket it listens on, the claims on it and the counters beside it. A lane, a rung or a test asks for one, and no core reaches for any'
 )
 
