@@ -1398,6 +1398,10 @@ function createFrontLeg ({
   // hasJoined (online) or offline UUID assignment (offline) and BEFORE
   // compress + success writes.
   function handleBeforeLogin (client) {
+    // #1121: the library's online hasJoined reply can arrive after the socket ended, and
+    // it calls loginClient without checking client.ended. Return before the review and
+    // before any state so a connection whose one 'end' event already ran leaves no entry.
+    if (client.ended === true) return
     loginReviewed.add(client)
     const username = client.username
     const uuid = client.uuid

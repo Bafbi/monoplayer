@@ -13,18 +13,22 @@
 // settleClaimedBody.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import os from 'node:os'
+import path from 'node:path'
 import mc from 'minecraft-protocol'
 
-import { createOfflineFrontLeg } from '../../src/legs/live-front.js'
+import { createLiveFrontLeg, createOfflineFrontLeg } from '../../src/legs/live-front.js'
 import { readConfigurationBaseline } from '../../src/legs/configuration-baseline.js'
 import { offlineUuid } from '../../src/legs/offline-identity.js'
 import { buildCustomClickAction } from '../../src/core/dialog-codec.js'
 import { verbIdFor } from '../../src/core/picker.js'
+import { withSessionserver } from '../support/sessionserver.js'
 import { settleUntil } from '../support/settle.js'
 
 const VERSION = '26.2'
 const NAME = 'Probe'
 const SERVER = 'sky:25565'
+const PLAYER = '0d8ea4d6-0b44-472b-b0d3-bb3db38c2a44'
 const BASELINE = readConfigurationBaseline()
 
 function records (lines, event) {
@@ -125,6 +129,10 @@ test('#1121 a claim dial that resolves after its client ends lands nothing and l
     bot.socket.destroy()
     await settleUntil(() => records(lines, 'frontClientEnd').length === 1, 'the end handler for the dialling client', 15_000)
     assert.equal(leg.clientCount, before, 'the ended client left the map while its dial was pending')
+    const released = records(lines, 'pickerClaimReleased')
+    assert.equal(released.length, 1, 'the claim was released with the connection')
+    assert.equal(released[0].server, SERVER, 'and the line names the server the claim held')
+    assert.deepEqual(leg.claims, [], 'the claim board holds nothing after the end')
 
     resolveDial({ connected: true, warm: true })
     await settleUntil(() => records(lines, 'pickerClaimAbandoned').length === 1, 'the late dial to see the connection ended', 15_000)
@@ -133,4 +141,47 @@ test('#1121 a claim dial that resolves after its client ends lands nothing and l
     assert.deepEqual(leg.channels, [], 'no channel opens on the closed client')
     assert.equal(leg.clientCount, before, 'and the map stays at its pre-connection size')
   }, { connectClaimedBody: () => dial })
+})
+
+test('#1121 an online session reply after the socket ends allocates no entry and serves no picker', async () => {
+  let releaseSession = null
+  const heldAnswer = callback => {
+    releaseSession = () => callback(null, { id: PLAYER.replace(/-/g, ''), name: NAME })
+  }
+  await withSessionserver(heldAnswer, async () => {
+    const lines = []
+    const leg = createLiveFrontLeg({
+      host: '127.0.0.1',
+      port: 0,
+      version: VERSION,
+      attachWhitelistFile: path.join(os.tmpdir(), 'monoplayer-1121-nobody.json'),
+      configurationBaseline: BASELINE,
+      pickerServers: () => ({ source: 'allowed', reason: null, rows: [{ name: SERVER }] }),
+      getSnapshotConfig: () => BASELINE.replayFrames,
+      wireMode: 'off',
+      log: (event, fields) => lines.push({ event, fields })
+    })
+    let bot = null
+    try {
+      const { port } = await leg.listen()
+      leg.setLoginStartHandler(() => ({ allowed: true, picker: true }))
+      bot = mc.createClient({
+        host: '127.0.0.1', port, username: NAME, version: VERSION, auth: 'offline', keepAlive: false
+      })
+      bot.on('error', () => {})
+      await settleUntil(() => releaseSession !== null, 'the sessionserver to hold the login reply', 15_000)
+
+      bot.socket.destroy()
+      await settleUntil(() => leg.preAuthStats().inWindow === 0, 'the ended socket to leave the pre-auth window', 15_000)
+      releaseSession()
+
+      assert.equal(leg.clientCount, 0, 'the late session reply left no clients entry')
+      assert.equal(records(lines, 'pickerServed').length, 0, 'no picker was served to the ended socket')
+      assert.equal(records(lines, 'frontLoginReview').length, 0, 'and the ended login was not reviewed')
+      assert.equal(leg.metrics.allowed, 0, 'and no login was allowed')
+    } finally {
+      try { bot?.socket?.destroy() } catch { /* the client was already gone */ }
+      await leg.close()
+    }
+  })
 })
