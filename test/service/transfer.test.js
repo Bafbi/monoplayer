@@ -432,6 +432,16 @@ test('#1116 a restore after a failed second hop replays the held snapshot, not t
   assert.equal(rig.core.cache.snapshot().latest.some(frame => frame.name === 'abilities'), false,
     'the live base cache does not hold sky-2 abilities')
 
+  // #1116: a reconfiguration arriving before the client answers the restore must wait.
+  const basePrefixBefore = rig.core.cache.snapshot().prefix.map(frame => frame.name)
+  rig.backendLeg.deliver({ state: 'play', name: 'start_configuration', buffer: BUFFER('start_configuration'), data: {} })
+  assert.equal(rig.core.moveKind, null, 'a reconfiguration waits for the restore replay')
+  assert.equal(rig.core.restoring, true, 'the restore replay is still pending')
+  assert.deepEqual(rig.core.cache.snapshot().prefix.map(frame => frame.name), basePrefixBefore,
+    'the restore round does not reset the cache')
+  assert.equal(rig.core.move.snapshot.latest.some(frame => frame.buffer.toString() === BUFFER('sky2-abilities').toString()), true,
+    'the held restore snapshot survives the reconfiguration')
+
   const beforeRestore = rig.frontLeg.frames().slice(mark).filter(frame => frame.name === 'abilities')
   assert.deepEqual(beforeRestore, [], 'no abilities frame arrives before the restore replay')
   const restoreMark = rig.frontLeg.frames().length
@@ -448,6 +458,37 @@ test('#1116 a restore after a failed second hop replays the held snapshot, not t
   assert.equal(rig.core.moveKind, 'reconfigure')
   assert.deepEqual(rig.core.move.snapshot.prefix.map(frame => frame.name), basePrefix,
     'the reconfiguration snapshots the active base body')
+})
+
+// #1248: a start_configuration after a completed followed transfer binds the active
+// body's cache, not the body the transfer left.
+test('#1248 a reconfiguration after a completed followed transfer snapshots the active body', () => {
+  const rig = makeSeamless()
+  warmACore(rig)
+  attach(rig)
+
+  rig.backendLeg.deliver({ state: 'play', ...transfer() })
+  rig.clock.tick(1000)
+  landOnTarget(rig)
+  assert.equal(rig.core.session.state, 'attached')
+  rig.backendLeg.deliver({
+    state: 'play',
+    name: 'abilities',
+    buffer: BUFFER('sky2-abilities'),
+    data: {}
+  })
+  const activePrefix = rig.core.cache.snapshot().prefix.map(frame => frame.name)
+  assert.ok(activePrefix.includes('login'), 'the active body cache holds its join')
+
+  rig.backendLeg.deliver({ state: 'play', name: 'start_configuration', buffer: BUFFER('start_configuration'), data: {} })
+  assert.equal(rig.core.moveKind, 'reconfigure')
+  assert.deepEqual(rig.core.move.snapshot.prefix.map(frame => frame.name), activePrefix,
+    'the reconfiguration snapshots the active body the transfer landed on')
+  assert.equal(
+    rig.core.move.snapshot.latest.some(frame => frame.buffer.toString() === BUFFER('sky2-abilities').toString()),
+    true,
+    'the held snapshot carries the active body abilities'
+  )
 })
 
 test('start_configuration re-enters configuration on the same connection', () => {

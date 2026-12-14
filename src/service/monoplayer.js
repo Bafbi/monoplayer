@@ -4329,6 +4329,14 @@ export function createMonoplayer ({
         log('backendReconfigureIgnored', { reason: 'move_in_flight', kind: moveKind })
         return
       }
+      // #1116: a restore round still owes the client the pre-transfer snapshot.
+      // A reconfiguration here would overwrite it and clear the restore.
+      if (restoreReplayPending) {
+        metrics.clientboundBlocked++
+        bumpName(metrics.clientboundBlockedByName, name)
+        log('backendReconfigureIgnored', { reason: 'restore_pending', kind: moveKind })
+        return
+      }
       blockClientbound('play', name, clientboundPolicy('play', name), data)
       // With the key on, the front serves the restarted phase on the client's
       // own connection. With the key off the puppet leg is ended on purpose,
