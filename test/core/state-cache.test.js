@@ -10,7 +10,11 @@ import {
   LATEST_FRAMES,
   LATEST_ONE_PER_PLAYER,
   LATEST_SELECTORS,
-  OPERATION_SELECTORS
+  OPERATION_SELECTORS,
+  GAME_STATE_DISPOSITION,
+  GAME_STATE_REASONS,
+  REASON_KEYED_FRAME,
+  gameStateReasonKept
 } from '../../src/core/state-cache.js'
 import { DECISION, NOT_REPLAYABLE, clientboundPolicy, mayCrossToFront } from '../../src/core/clientbound-policy.js'
 import { replayFrames } from '../../src/core/join-synth.js'
@@ -425,7 +429,7 @@ const modeAReplayStates = cache => {
   return statements.length === 0 ? null : statements.at(-1).data.gameMode
 }
 
-test('#1213 a chunk-wait frame does not evict the game mode a replay states', () => {
+test('#1213 a chunk-wait frame does not evict the game mode a replay states, and keeps no slot of its own (#1218)', () => {
   const cache = createStateCache()
   cache.push('play', 'chunk_batch_finished', buf('warm'), {})
   cache.push('play', 'game_state_change', buf('adventure'), { reason: MODE_CHANGED, gameMode: ADVENTURE })
@@ -434,42 +438,57 @@ test('#1213 a chunk-wait frame does not evict the game mode a replay states', ()
   cache.push('play', 'game_state_change', buf('chunk-wait'), { reason: CHUNK_WAIT, gameMode: 0 })
   cache.push('play', 'game_state_change', buf('respawn-screen'), { reason: RESPAWN_SCREEN, gameMode: 0 })
 
+  // The respawn screen is state: player.setShowDeathScreen(f == 0) is one boolean the
+  // client keeps, so a replay may state it. The chunk wait is played, so it can neither
+  // evict the mode nor replay at all (#1218). Both reasons are in the case, which is the
+  // point: one must be present and the other must be absent.
   assert.deepEqual(
     modeFrames(cache).map(entry => entry.buffer.toString()),
-    ['cache:adventure', 'cache:chunk-wait', 'cache:respawn-screen'],
-    'one slot per reason: neither transient frame evicts the mode statement'
+    ['cache:adventure', 'cache:respawn-screen'],
+    'the mode and the respawn screen replay, and the chunk wait keeps no slot'
   )
   assert.equal(modeAReplayStates(cache), ADVENTURE, 'and the replay still states adventure')
+  assert.deepEqual(
+    modeFrames(cache).map(entry => entry.data.reason).filter(reason => reason === CHUNK_WAIT),
+    [],
+    'and the played frame in this stream is absent from the replay by name, which is the half of #1218 a reader of this case should see without reading the table'
+  )
 })
 
-test('#1213 the newest statement wins, whichever order the mode and a transient arrive in', () => {
-  // The mode, then the chunk wait. The pair above proves the mode survives; this
-  // proves it survives in its place, so the client reads the real mode and then a
-  // frame that says nothing about it.
+test('#1213 the newest kept statement wins, whichever order the mode and the respawn screen arrive in, with the played frame between them (#1218)', () => {
+  // The mode, then the respawn screen, with the chunk wait between them.
+  //
+  // #1218 moved this pair: the chunk wait keeps no slot, so the order of the mode and
+  // the chunk wait is no longer a thing a replay can show, and a case that kept the two
+  // would pass on an input that had stopped distinguishing anything. The mode and the
+  // respawn screen are two reasons the client keeps, so their order still reaches the
+  // client, and the chunk wait stays in the stream as the frame that must be absent.
   const after = createStateCache()
   after.push('play', 'chunk_batch_finished', buf('warm'), {})
   after.push('play', 'game_state_change', buf('adventure'), { reason: MODE_CHANGED, gameMode: ADVENTURE })
   after.push('play', 'game_state_change', buf('chunk-wait'), { reason: CHUNK_WAIT, gameMode: 0 })
+  after.push('play', 'game_state_change', buf('respawn-screen'), { reason: RESPAWN_SCREEN, gameMode: 0 })
 
   assert.deepEqual(
     modeFrames(after).map(entry => entry.buffer.toString()),
-    ['cache:adventure', 'cache:chunk-wait'],
-    'capture order holds inside the domain: the mode replays where it was captured'
+    ['cache:adventure', 'cache:respawn-screen'],
+    'capture order holds inside the domain: the mode replays where it was captured, and the played frame between them is gone'
   )
   assert.equal(modeAReplayStates(after), ADVENTURE, 'and the newest statement about the mode is still the mode')
 
-  // The same two frames the other way round: the newest of the two replays last.
+  // The same two kept reasons the other way round: the frame captured last replays last.
   const before = createStateCache()
   before.push('play', 'chunk_batch_finished', buf('warm'), {})
+  before.push('play', 'game_state_change', buf('respawn-screen'), { reason: RESPAWN_SCREEN, gameMode: 0 })
   before.push('play', 'game_state_change', buf('chunk-wait'), { reason: CHUNK_WAIT, gameMode: 0 })
   before.push('play', 'game_state_change', buf('adventure'), { reason: MODE_CHANGED, gameMode: ADVENTURE })
 
   assert.deepEqual(
     modeFrames(before).map(entry => entry.buffer.toString()),
-    ['cache:chunk-wait', 'cache:adventure'],
-    'the frame captured last replays last'
+    ['cache:respawn-screen', 'cache:adventure'],
+    'the frame captured last replays last, and the order of the two kept reasons is what the client reads'
   )
-  assert.equal(modeAReplayStates(before), ADVENTURE, 'so the newest mode wins over the transient that preceded it')
+  assert.equal(modeAReplayStates(before), ADVENTURE, 'so the newest mode wins over the kept reason that preceded it')
 
   // And one reason keeps one slot, which is the rule the domain keeps per key: a
   // second mode statement replaces the first rather than queueing behind it.
@@ -1019,7 +1038,13 @@ test('#1213 a selectored name holds one slot per selector value, bounded per nam
   assert.equal(cache.stats().sizes.latest, 4, 'the size is the frames the domain holds, not the names it holds them under')
 })
 
-test('#1213 a frame with no selector value still replays, in one shared slot', () => {
+test('#1218 a frame with no reason keeps no slot: a frame this cache cannot name is not a value the client keeps', () => {
+  // #1213 gave these two frames one shared slot, because a selector field that is
+  // missing looked like an entity frame with no metadata index. It is not the same
+  // shape: that frame names an index and carries no metadata, so the index is what it
+  // is about. This frame carries no reason at all, so nothing here says whether the
+  // client keeps it or plays it, and the fail-closed answer is that a replay does not
+  // state what it cannot read.
   const cache = createStateCache()
   cache.push('play', 'chunk_batch_finished', buf('warm'), {})
   cache.push('play', 'game_state_change', buf('unnamed-1'), {})
@@ -1027,9 +1052,10 @@ test('#1213 a frame with no selector value still replays, in one shared slot', (
 
   assert.deepEqual(
     modeFrames(cache).map(entry => entry.buffer.toString()),
-    ['cache:unnamed-2'],
-    'a frame the leg handed no reason keeps one shared slot, the way an entity frame with no metadata index does'
+    [],
+    'neither frame keeps a slot, and the shared slot they used to hold is gone'
   )
+  assert.equal(cache.stats().metrics.framesDropped, 2, 'both refusals are in the cache\u0027s dropped total, so neither frame is lost in silence')
 })
 
 test('#1213 the order a name without a selector replays in is the one it had before', () => {
@@ -1049,7 +1075,7 @@ test('#1213 the order a name without a selector replays in is the one it had bef
   )
 })
 
-test('#1213 a restore puts every reason back in its own slot', () => {
+test('#1213 a restore puts every kept reason back in its own slot, and no played reason back at all (#1218)', () => {
   // Every claim and every transfer round-trips through snapshot() and restore()
   // (src/core/transfer.js), and the write that used to key by name alone is
   // exactly where two reasons would silently merge. So the restore path is a
@@ -1058,6 +1084,7 @@ test('#1213 a restore puts every reason back in its own slot', () => {
   cache.push('play', 'chunk_batch_finished', buf('warm'), {})
   cache.push('play', 'game_state_change', buf('adventure'), { reason: MODE_CHANGED, gameMode: ADVENTURE })
   cache.push('play', 'game_state_change', buf('chunk-wait'), { reason: CHUNK_WAIT, gameMode: 0 })
+  cache.push('play', 'game_state_change', buf('respawn-screen'), { reason: RESPAWN_SCREEN, gameMode: 0 })
   cache.push('play', 'health', buf('hp'), { health: 20 })
   const before = cache.snapshot()
 
@@ -1066,23 +1093,26 @@ test('#1213 a restore puts every reason back in its own slot', () => {
   cache.restore(before)
 
   const after = cache.snapshot()
+  // Two reasons the client keeps, so the round trip still has two slots to prove, and
+  // the chunk wait between them as the frame that must not come back (#1218).
   assert.deepEqual(
     after.latest.map(entry => entry.buffer.toString()),
-    ['cache:adventure', 'cache:chunk-wait', 'cache:hp'],
-    'both reasons come back in their own slots, in capture order, beside the value another name holds'
+    ['cache:adventure', 'cache:respawn-screen', 'cache:hp'],
+    'both kept reasons come back in their own slots, in capture order, beside the value another name holds, and the played reason does not'
   )
   assert.deepEqual(
     modeFrames(cache).map(entry => entry.buffer.toString()),
-    ['cache:adventure', 'cache:chunk-wait'],
-    'and the replay states the mode it stated before the round trip'
+    ['cache:adventure', 'cache:respawn-screen'],
+    'and the replay states the two kept reasons it stated before the round trip'
   )
   assert.equal(modeAReplayStates(cache), ADVENTURE, 'which is still adventure')
 })
 
-test('#1213 the default slot bound clears every reason the protocol table names', () => {
-  // The bound is a number, so something reads it. The count comes from the
-  // mapper: a protocol bump that widens `reason` past the default fails here
-  // rather than dropping a reason from a replay nobody was watching.
+test('#1213 the default slot bound clears every kept reason the protocol table names (#1218)', () => {
+  // The bound is a number, so something reads it: every reason the mapper names is
+  // offered, and no kept reason is ever evicted at the default. A protocol bump fails in
+  // the declaration case below, which asks the mapper for a row per reason; this case
+  // asks the different question of whether the bound can bite a kept reason at all.
   const protocol = JSON.parse(fs.readFileSync(
     new URL('../../vendor/minecraft-data-26.2/data/pc/26.2/protocol.json', import.meta.url)
   ))
@@ -1093,5 +1123,148 @@ test('#1213 the default slot bound clears every reason the protocol table names'
   for (const reason of reasons) cache.push('play', 'game_state_change', buf(reason), { reason, gameMode: 0 })
 
   assert.equal(cache.stats().metrics.evictions.latest, 0, 'the default bound clears every reason the table names, so no statement of any of them is dropped')
-  assert.equal(cache.stats().sizes.latest, reasons.length, 'and every one of them holds a slot')
+  assert.equal(cache.stats().sizes.latest, KEPT_REASONS.length, 'and the slots are the reasons the client keeps, which is the set the table declares (#1218)')
+  assert.deepEqual(
+    replayedReasons(cache).sort(),
+    [...KEPT_REASONS].sort(),
+    'every kept reason is in the replay and every played one is not, so a bound that dropped a kept reason fails here rather than in a lane'
+  )
 })
+
+// #1218: `game_state_change` reasons split in two, and #1213 keyed the name by the
+// reason without asking which. A reason that states a value belongs in the domain. A
+// reason the client only plays does not: a slot holds it, and a later attach is handed
+// an event that already happened. `GAME_STATE_REASONS` is the declaration. The cases
+// below hold the table as a whole, and the last one holds it to the protocol mapper.
+const KEPT_REASONS = [...GAME_STATE_REASONS]
+  .filter(([, row]) => row.disposition === GAME_STATE_DISPOSITION.KEPT)
+  .map(([reason]) => reason)
+const PLAYED_REASONS = [...GAME_STATE_REASONS]
+  .filter(([, row]) => row.disposition === GAME_STATE_DISPOSITION.PLAYED)
+  .map(([reason]) => reason)
+
+const replayedReasons = cache => modeFrames(cache).map(entry => entry.data.reason ?? null)
+
+test('#1218 every played reason keeps no slot, and every kept reason still replays', () => {
+  const cache = createStateCache()
+  cache.push('play', 'chunk_batch_finished', buf('warm'), {})
+  for (const reason of GAME_STATE_REASONS.keys()) {
+    cache.push('play', 'game_state_change', buf(reason), { reason, gameMode: 0 })
+  }
+
+  assert.deepEqual(
+    replayedReasons(cache).sort(),
+    [...KEPT_REASONS].sort(),
+    'the replay carries the reasons the client keeps and none of the reasons it plays'
+  )
+  assert.equal(cache.stats().metrics.framesDropped, PLAYED_REASONS.length, 'each refusal is in the dropped total, so a played reason that vanished by accident is not mistaken for one the table refused')
+  assert.deepEqual(
+    modeFrames(cache).map(entry => entry.data.reason).filter(reason => reason === 'win_game'),
+    [],
+    'and the title is the frame the ticket was filed for: a later attach is not told it won'
+  )
+})
+
+test('#1218 a stream that won and then states the mode replays the mode and no title', () => {
+  // Both halves in one stream, which is the shape the ticket asks for: a played reason
+  // that would have replayed and a kept reason beside it that must still replay.
+  const cache = createStateCache()
+  cache.push('play', 'chunk_batch_finished', buf('warm'), {})
+  cache.push('play', 'game_state_change', buf('win'), { reason: 'win_game', gameMode: 0 })
+  cache.push('play', 'game_state_change', buf('adventure'), { reason: MODE_CHANGED, gameMode: ADVENTURE })
+
+  assert.deepEqual(
+    modeFrames(cache).map(entry => entry.buffer.toString()),
+    ['cache:adventure'],
+    'the replay states the mode and carries no win title'
+  )
+  assert.equal(modeAReplayStates(cache), ADVENTURE, 'and the mode it states is the one the backend stated')
+})
+
+test('#1218 a reason the table does not name keeps no slot, and a kept reason beside it still does', () => {
+  // The row the ticket cares most about, and the one a case has never failed on: a
+  // protocol bump adds a reason this tree has not read. The default is fail closed, so
+  // the new reason cannot start replaying, and the state reasons beside it do not stop.
+  const cache = createStateCache()
+  cache.push('play', 'chunk_batch_finished', buf('warm'), {})
+  cache.push('play', 'game_state_change', buf('adventure'), { reason: MODE_CHANGED, gameMode: ADVENTURE })
+  cache.push('play', 'game_state_change', buf('a-reason-26-2-does-not-name'), { reason: 'a_reason_26_2_does_not_name', gameMode: 0 })
+  cache.push('play', 'game_state_change', buf('a-byte-past-the-mapper'), { reason: 14, gameMode: 0 })
+  cache.push('play', 'game_state_change', buf('a-frame-with-no-reason'), {})
+
+  assert.deepEqual(
+    replayedReasons(cache),
+    [MODE_CHANGED],
+    'an unnamed reason, a byte past the mapper, and a frame with no reason at all keep no slot'
+  )
+  assert.equal(cache.stats().metrics.framesDropped, 3, 'and each refusal is in the dropped total rather than lost in silence')
+})
+
+test('#1218 the declaration is the protocol table: one row per reason, the mapper\'s own byte, both spellings', () => {
+  const protocol = JSON.parse(fs.readFileSync(
+    new URL('../../vendor/minecraft-data-26.2/data/pc/26.2/protocol.json', import.meta.url)
+  ))
+  const layout = protocol.play.toClient.types.packet_game_state_change[1]
+  const mapper = layout.find(field => field?.name === 'reason').type[1]
+  const named = Object.entries(mapper.mappings)
+
+  assert.equal(GAME_STATE_REASONS.size, named.length, 'one row per reason the mapper names, so a bump that adds a reason adds a row or fails here')
+  assert.equal(LATEST_SELECTORS.has(REASON_KEYED_FRAME), true, 'the table is about the name the selector declaration keys, so the guard in push cannot go quiet because that row moved')
+  for (const [byte, reason] of named) {
+    const row = GAME_STATE_REASONS.get(reason)
+    assert.notEqual(row, undefined, `${reason} has a row`)
+    assert.equal(row.byte, Number(byte), `${reason} carries the mapper's byte, ${byte}`)
+    assert.equal(
+      gameStateReasonKept(reason),
+      row.disposition === GAME_STATE_DISPOSITION.KEPT,
+      `${reason} answers what its row declares`
+    )
+    assert.equal(
+      gameStateReasonKept(Number(byte)),
+      gameStateReasonKept(reason),
+      `${reason} is one reason under its byte too, which is the spelling a fixture and the core's own spectator frame hand`
+    )
+  }
+  // The dispositions themselves, pinned as literals. Every other assertion in these
+  // cases derives its expectation from the declaration, so a flipped row would pass
+  // them: this is the one place a row's answer is written twice, and the second writing
+  // is the case that fails when the first moves.
+  assert.deepEqual(
+    KEPT_REASONS,
+    ['start_raining', 'stop_raining', 'change_game_mode', 'rain_level_change', 'thunder_level_change', 'immediate_respawn', 'limited_crafting'],
+    'the kept rows, in the order the table declares them'
+  )
+  assert.deepEqual(
+    PLAYED_REASONS,
+    ['no_respawn_block_available', 'win_game', 'demo_event', 'play_arrow_hit_sound', 'puffer_fish_sting', 'guardian_elder_effect', 'level_chunks_load_start'],
+    'the played rows, which are the events a later attach must not be shown'
+  )
+  // The core writes its own mode frame with the byte, not the name
+  // (src/core/spectator-mode.js, GAME_MODE_CHANGE_REASON), so the mode answers kept
+  // under 3 as under `change_game_mode`. A played reason answers the same way round.
+  assert.equal(gameStateReasonKept(3), true, 'the mode is state under the byte the core writes')
+  assert.equal(gameStateReasonKept(9), false, 'the sting is played under its byte')
+})
+
+test('#1218 a snapshot cannot put a played reason back', () => {
+  // Every claim and every transfer round-trips through snapshot() and restore(), so the
+  // refusal has to hold on the way in as well as on the way out.
+  const cache = createStateCache()
+  const snapshot = cache.snapshot()
+  snapshot.warm = true
+  snapshot.latest = [
+    { name: 'game_state_change', buffer: buf('win'), data: { reason: 'win_game', gameMode: 0 }, seq: 1 },
+    { name: 'game_state_change', buffer: buf('adventure'), data: { reason: MODE_CHANGED, gameMode: ADVENTURE }, seq: 2 },
+    { name: 'game_state_change', buffer: buf('sting'), data: { reason: 9, gameMode: 0 }, seq: 3 }
+  ]
+
+  cache.restore(snapshot)
+
+  assert.deepEqual(
+    modeFrames(cache).map(entry => entry.buffer.toString()),
+    ['cache:adventure'],
+    'a restore keeps the reasons the table files as state and refuses the ones it files as played, as push does'
+  )
+  assert.equal(modeAReplayStates(cache), ADVENTURE, 'so the mode comes back and no title does')
+})
+

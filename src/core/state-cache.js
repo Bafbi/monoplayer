@@ -14,7 +14,8 @@
 //               metadata index; raw frames, replayed as captured
 //   inventory - latest window frame per windowId
 //   latest    - latest volatile state frame (health, abilities, ...) per name,
-//               and per selector where one name carries several frames (#1213)
+//               and per selector where one name carries several frames (#1213);
+//               a reason the client plays keeps no slot at all (#1218)
 //   generic   - FIFO ring for everything else state-bearing
 //
 // Whether a frame is cacheable comes from clientbound-policy.js. Per-leg
@@ -133,9 +134,145 @@ export const LATEST_ONE_PER_PLAYER = new Map([
 export const LATEST_SELECTORS = new Map([
   ['game_state_change', {
     select: 'reason',
-    reason: 'a mapper of fourteen values, and only change_game_mode states the game mode. The float beside it carries the mode ordinal for that reason, a rain or thunder level for the two level reasons, a flag for limited_crafting, and nothing the client reads for the rest. So the reason identifies the state and the float does not: keying on the float would split one state into as many slots as a backend sends frames'
+    reason: 'a mapper of fourteen values, and only change_game_mode states the game mode. The float beside it carries the mode ordinal for that reason, a rain or thunder level for the two level reasons, a flag for limited_crafting, and nothing the client reads for the rest. So the reason identifies the state and the float does not: keying on the float would split one state into as many slots as a backend sends frames. This row says how a reason the client keeps is keyed. Which of them it keeps is GAME_STATE_REASONS below (#1218)'
   }]
 ])
+
+// #1218: the two answers a `game_state_change` reason can have. The words are the
+// ticket's, so a reader who knows the ticket knows the row.
+export const GAME_STATE_DISPOSITION = Object.freeze({ KEPT: 'kept', PLAYED: 'played' })
+
+// #1218: `game_state_change` is one name whose reasons split in two. #1213 keyed the
+// name by its reason, which is right for a reason that states a value and wrong for one
+// that is an event: a slot holds the frame, and a later attach is handed an event that
+// already happened. A replayed `win_game` is the "You won!" screen, and its button sends
+// a respawn as the puppet. A replayed `demo_event` is the demo prompt.
+//
+// A row is `kept` when the frame writes a value the client holds, so a later frame of
+// the same reason restates it and the newest one is the whole state. It is `played` when
+// the frame does something and stores nothing, so a replay would do it again.
+//
+// The evidence is vanilla's own `ClientPacketListener.handleGameEvent`, one `if` chain
+// over exactly the reasons below, and the rows name the call each reason makes:
+// the two raining setters, `setRainLevel`, `setThunderLevel`, `setLocalMode`,
+// `setShowDeathScreen`, `setDoLimitedCrafting`, and the played side's `WinScreen`,
+// `DemoIntroScreen`, `playSound`, `addParticle`, `displayClientMessage` and
+// `LevelLoadTracker.loadingPacketsReceived`.
+//
+// The rule binds the warm domains and not the join prefix. Before warm every cacheable
+// frame joins the verbatim prefix, which #1213 never keyed, so a played reason that
+// arrives during a join still replays. #1229 owns that hole.
+//
+// Fail closed, twice over. A reason this table does not name keeps no slot, and neither
+// does a frame the leg handed no reason at all: a frame nobody can name is a frame this
+// cache does not understand, and a replay states only what it understands. So a protocol
+// bump cannot start replaying a reason nobody has read, and the audit in
+// test/core/state-cache.test.js fails until that reason has a row.
+//
+// `byte` is the mapper's own value, because a caller may hand the byte rather than the
+// name a leg decodes: `src/core/spectator-mode.js` states `change_game_mode` as 3, and a
+// fixture may do the same. Two spellings of one reason are one row.
+export const GAME_STATE_REASONS = new Map([
+  ['no_respawn_block_available', {
+    byte: 0,
+    disposition: GAME_STATE_DISPOSITION.PLAYED,
+    reason: 'one chat line, `player.displayClientMessage(translatable("block.minecraft.spawn.not_valid"))`, and nothing kept: a later attach would read a spawn failure it never had. The issue reads this row as setting the respawn screen, and the handler sets no screen'
+  }],
+  ['start_raining', {
+    byte: 1,
+    disposition: GAME_STATE_DISPOSITION.KEPT,
+    reason: '`levelData.setRaining(true)` and `level.setRainLevel(0)`: two values a later frame states again, and the weather a client lands in'
+  }],
+  ['stop_raining', {
+    byte: 2,
+    disposition: GAME_STATE_DISPOSITION.KEPT,
+    reason: '`levelData.setRaining(false)` and `level.setRainLevel(1)`: the pair start_raining names, set the other way'
+  }],
+  ['change_game_mode', {
+    byte: 3,
+    disposition: GAME_STATE_DISPOSITION.KEPT,
+    reason: '`gameMode.setLocalMode(GameType.byId(i))`, the mode the client reads for its own controls. #1213 is this row: a chunk wait evicted it and a claiming client landed in its default'
+  }],
+  ['win_game', {
+    byte: 4,
+    disposition: GAME_STATE_DISPOSITION.PLAYED,
+    reason: '`setScreen(new WinScreen(true, ...))`, a screen whose button sends `PERFORM_RESPAWN` as the puppet: a later attach would be told it won, and could then respawn a body it is not playing'
+  }],
+  ['demo_event', {
+    byte: 5,
+    disposition: GAME_STATE_DISPOSITION.PLAYED,
+    reason: '`param 0` opens `DemoIntroScreen` and 101 to 104 add a demo hint to chat and narrate it: the prompt a client attaches into, and a lie about a session that is not a demo'
+  }],
+  ['play_arrow_hit_sound', {
+    byte: 6,
+    disposition: GAME_STATE_DISPOSITION.PLAYED,
+    reason: '`level.playSound(player, ..., ARROW_HIT_PLAYER)`: a sound at the player, and nothing kept'
+  }],
+  ['rain_level_change', {
+    byte: 7,
+    disposition: GAME_STATE_DISPOSITION.KEPT,
+    reason: '`level.setRainLevel(f)`: one float a later frame replaces'
+  }],
+  ['thunder_level_change', {
+    byte: 8,
+    disposition: GAME_STATE_DISPOSITION.KEPT,
+    reason: '`level.setThunderLevel(f)`: the shape rain_level_change has, for thunder'
+  }],
+  ['puffer_fish_sting', {
+    byte: 9,
+    disposition: GAME_STATE_DISPOSITION.PLAYED,
+    reason: '`level.playSound(player, ..., PUFFER_FISH_STING)`: the sting the ticket names'
+  }],
+  ['guardian_elder_effect', {
+    byte: 10,
+    disposition: GAME_STATE_DISPOSITION.PLAYED,
+    reason: '`level.addParticle(ELDER_GUARDIAN, ...)`, and a curse sound when the param is 1: a burst, not a value'
+  }],
+  ['immediate_respawn', {
+    byte: 11,
+    disposition: GAME_STATE_DISPOSITION.KEPT,
+    reason: '`player.setShowDeathScreen(f == 0)`: one boolean on the player, and the newest statement of it wins. So a replay may state it, and the second "arguably" row of the issue is state'
+  }],
+  ['limited_crafting', {
+    byte: 12,
+    disposition: GAME_STATE_DISPOSITION.KEPT,
+    reason: '`player.setDoLimitedCrafting(f == 1)`: one boolean, restated by a later frame'
+  }],
+  ['level_chunks_load_start', {
+    byte: 13,
+    disposition: GAME_STATE_DISPOSITION.PLAYED,
+    reason: '`levelLoadTracker.loadingPacketsReceived()`, a transition on `LevelLoadTracker.ClientState` and not a value: the call is ignored unless the tracker waits for the server, which only `startClientLoad` (login, respawn) enters. A transition is not something a client keeps one of'
+  }]
+])
+
+// The rows by their mapper byte, derived so the two spellings cannot disagree.
+const GAME_STATE_REASONS_BY_BYTE = new Map([...GAME_STATE_REASONS].map(([name, row]) => [row.byte, name]))
+
+// Whether one reason states a value the client keeps, which is the only shape this
+// domain holds a slot for. Everything else answers false: a reason the table does not
+// name, a byte that names none, a missing field, a value that is neither. That false is
+// the fail-closed default the table's own note gives the reason for.
+export function gameStateReasonKept (reason) {
+  let name
+  if (typeof reason === 'string') {
+    // The spelling a leg hands: the mapper decoded to its name.
+    if (GAME_STATE_REASONS.has(reason)) return GAME_STATE_REASONS.get(reason).disposition === GAME_STATE_DISPOSITION.KEPT
+    // A mapper spelled as its byte, as a fixture and the core's own spectator frame may
+    // hand one. One reason is one row under either spelling.
+    if (!/^\d+$/.test(reason)) return false
+    name = GAME_STATE_REASONS_BY_BYTE.get(Number(reason))
+  } else if (Number.isInteger(reason)) {
+    name = GAME_STATE_REASONS_BY_BYTE.get(reason)
+  } else {
+    return false
+  }
+  return name !== undefined && GAME_STATE_REASONS.get(name).disposition === GAME_STATE_DISPOSITION.KEPT
+}
+
+// The name whose selector values are reasons that split this way, and the name the
+// guard in `push` reads. The audit in test/core/state-cache.test.js holds it to
+// LATEST_SELECTORS, so the guard cannot go quiet because the selector row moved.
+export const REASON_KEYED_FRAME = 'game_state_change'
 
 // The names the domain holds, derived from the two declarations so no third list
 // can drift from them.
@@ -279,12 +416,14 @@ export function createStateCache (overrides = {}) {
     maxInventories: 32,
     maxInventorySlots: 512,
     // #1213: how many slots one selector-keyed name may hold before the least
-    // recently written reason is dropped. The bound is per name, never across
-    // names, so a backend that invents reasons cannot evict the health or the
-    // abilities a replay needs. The widest selector the domain holds is
-    // game_state_change's reason, fourteen values in the 26.x table, so 64 clears
-    // any real stream and still catches one that is not state at all. A name with
-    // no selector holds one slot, so this bound can only bite a selectored name.
+    // recently written reason is dropped. The bound is per name, never across names,
+    // so a reason stream cannot evict the health or the abilities a replay needs. The
+    // widest selector the domain holds is game_state_change's reason, and
+    // GAME_STATE_REASONS is the list of which of its values are state (#1218), so 64
+    // clears any real stream. A reason the table does not name never reaches this map at
+    // all, so what the bound catches is a mapper that grows past it, not a backend that
+    // invents reasons. A name with no selector holds one slot, so the bound can only bite
+    // a selectored name.
     maxLatestSlots: 64,
     maxGeneric: 512,
     blockBreakFrames: false, // dig animations are transient noise unless asked for
@@ -353,6 +492,11 @@ export function createStateCache (overrides = {}) {
   const metrics = {
     framesCached: 0,
     framesDropped: 0,
+    // #1218: a frame the reason table refuses lands in framesDropped, which is what the
+    // page's `bodies[].framesDropped` row means ("frames this body's cache discarded
+    // instead of keeping"). The sum that row states stays true: every frame the cache is
+    // offered still falls in framesCached or framesDropped. A counter of its own was
+    // written and removed, because no reader and no guard would have found it (#1231).
     overflows: { prefix: 0, config: 0, chunk: 0, block: 0, entity: 0, entityDepth: 0, entityFrames: 0, generic: 0 },
     evictions: { inventory: 0, latest: 0 },
     entityFlushes: 0,
@@ -583,12 +727,16 @@ export function createStateCache (overrides = {}) {
   // name with no selector is one value per player, and its slot is the name, which
   // is exactly the key the domain used before it had a second one.
   //
-  // A frame whose selector field is missing keeps one shared slot instead of being
-  // dropped, the way an entity frame naming no metadata index does: it still
-  // replays, and the newest frame of that shape wins in it. The value is keyed
-  // as the leg decoded them, so a fake that spells a mapper by its number and a
-  // live leg that spells it by its name occupy two slots. That costs a slot and
-  // never the order, because a replay states the newest of them last.
+  // A frame whose selector field is missing keeps one shared slot, the way an entity
+  // frame naming no metadata index does, and the newest frame of that shape wins in it.
+  // That holds for a name whose selector values are all state. It does not hold for
+  // `game_state_change`, whose selector is a reason: a frame with no reason is refused
+  // in `push` before it reaches this function, because a frame this cache cannot name is
+  // not a value it keeps (#1218).
+  //
+  // The value is keyed as the leg decoded it, so a fake that spells a mapper by its
+  // number and a live leg that spells it by its name occupy two slots. That costs a slot
+  // and never the order, because a replay states the newest of them last.
   function latestSlot (name, data = {}) {
     const row = LATEST_SELECTORS.get(name)
     if (row === undefined) return name
@@ -680,6 +828,21 @@ export function createStateCache (overrides = {}) {
     if (classification.domain === 'drop') {
       metrics.framesDropped++
       return { cached: false, domain: 'drop', warmed: warm }
+    }
+
+    // #1218: a reason the client plays is not a value it keeps, so the warm domain
+    // holds no slot for it and a later attach is not shown the event again. The frame
+    // still crosses live: this answer is the cache's, and the policy's answer about
+    // the name is unchanged. Before warm the frame joins the verbatim join prefix,
+    // which this rule does not reach (the note on GAME_STATE_REASONS says why, and
+    // #1229 owns that hole).
+    //
+    // The answer names the domain the name belongs to rather than `drop`, because the
+    // name is state and this frame is not: nothing is stored, and a caller can still
+    // read what the policy said about the name.
+    if (warm && name === REASON_KEYED_FRAME && !gameStateReasonKept(data?.reason)) {
+      metrics.framesDropped++
+      return { cached: false, domain: 'latest', warmed: warm }
     }
 
     metrics.framesCached++
@@ -961,7 +1124,12 @@ export function createStateCache (overrides = {}) {
     // carries at most one entry per name, which restores into that name's one slot.
     // The bound is not re-applied here, for the reason the entity domain's is not:
     // the snapshot came from this cache, so it already fits.
+    // #1218: a played reason is not state, so a restore refuses one whatever the
+    // snapshot's warm flag says. `push` refuses one only after warm, where volatile state
+    // starts. The prefix is exempt either way: it replays verbatim, and the reason table
+    // binds the warm domains.
     for (const entry of snapshot.latest) {
+      if (entry?.name === REASON_KEYED_FRAME && !gameStateReasonKept(entry.data?.reason)) continue
       keep(entry)
       placeLatest(entry)
     }
