@@ -262,7 +262,6 @@ test('#628 restore pending is its own view, and discard clears every move view',
 
   transfer.startRestoreReplay()
   assert.equal(transfer.restorePending, true)
-  assert.equal(transfer.restoring, true)
   assert.deepEqual(transfer.view, { phase: 'restored', kind: null, restorePending: true })
 
   assert.equal(transfer.claimRestore(), true)
@@ -277,5 +276,20 @@ test('#628 restore pending is its own view, and discard clears every move view',
   assert.equal(transfer.targetLoginReady, false)
   assert.equal(transfer.snapshot, null)
   assert.deepEqual(transfer.view, { phase: 'idle', kind: null, restorePending: false })
+})
+
+test('#628 a finished restore leaves idle phase and still owes the dial its cache reset', () => {
+  const { transfer } = rig()
+  transfer.begin({ target: { host: 'sky-2.excalia.fr', port: 25565 } })
+  transfer.startClientRound()
+  transfer.fail({ reason: 'target_unreachable' })
+  transfer.startRestoreReplay()
+  transfer.clientFinishedConfiguration()
+
+  assert.equal(transfer.discard().dropped, true)
+  assert.equal(transfer.phase, 'idle')
+  assert.equal(transfer.restored, true, 'the restore claim is still owed to the reconnect dial')
+  assert.equal(transfer.claimRestore(), true)
+  assert.equal(transfer.restored, false)
 })
 

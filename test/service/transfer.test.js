@@ -46,12 +46,19 @@ function assertMoveViewsAgree (core) {
   assert.equal(core.clientReconfiguring, move.clientReconfiguring)
   assert.equal(core.targetLoginReady, move.targetLoginReady)
   assert.equal(core.moveKind !== null, move.phase === 'in_flight')
-  if (core.session.transferring) {
-    assert.equal(move.phase, 'in_flight', 'a transferring session is a move in flight')
-    assert.notEqual(move.kind, null, 'and the move has a kind')
+  if (move.phase === 'in_flight') assert.notEqual(move.kind, null, 'an in-flight move has a kind')
+  if (move.phase === 'restored') {
+    assert.equal(move.kind, null, 'a restored move is not in flight')
+    assert.notEqual(move.snapshot, null, 'a restored move holds the snapshot it owes')
   }
+  assert.equal(core.session.transferring, core.session.transferring && move.phase === 'in_flight',
+    'session transferring can only be true while the move is in flight')
   if (core.restoring) assert.notEqual(move.snapshot, null, 'a pending restore still holds its snapshot')
-  assert.deepEqual(core.laneState().bodies[0].move, move.view)
+  assert.deepEqual(core.laneState().bodies[0].move, {
+    phase: move.phase,
+    kind: core.moveKind,
+    restorePending: core.restoring
+  })
 }
 
 // The target answered: its configuration phase, the client's finish, then its
@@ -819,6 +826,10 @@ test('#628 the move views read one coordinator record across the lifecycle', () 
   rig.frontLeg.clientReconfigured({ name: 'Bafbi', uuid: PLAYER })
   assertMoveViewsAgree(rig.core)
   assert.equal(rig.core.restoring, false)
+  assert.equal(rig.core.move.phase, 'idle', 'a finished restore is not still in the restored phase')
+  assert.equal(rig.core.move.restored, true, 'the next dial still owes the cache reset')
+  assert.deepEqual(rig.core.laneState().bodies[0].move,
+    { phase: 'idle', kind: null, restorePending: false })
 })
 
 test('a restore round the client never finishes detaches it at the deadline', () => {

@@ -1,8 +1,7 @@
 // #22/#628: the move coordinator. One record owns the move in flight for both a
-// followed transfer and a same-server reconfiguration: origin, target, restore
-// point (the pre-move snapshot and pose), deadline, attempt id, kind, phase and
-// whether a restore is pending. The session tracks its own state; callers read
-// this record and execute its commands instead of keeping parallel booleans.
+// followed transfer and a same-server reconfiguration. The session tracks its
+// own state; callers read this record and execute its commands instead of
+// keeping parallel booleans.
 //
 // A followed transfer does not detach the human. The front keeps the client's
 // connection, re-enters configuration with the target's configuration, and
@@ -45,11 +44,24 @@ export function createTransfer ({ session, cache } = {}) {
   let phase = 'idle' // idle | in_flight | restored
   let deadline = null
   let restorePending = false
+  let restoreClaimPending = false
   let clientReconfiguring = false
   let clientLeftPlay = false
   let targetLoginReady = false
   let waitingWorld = false
-  let attemptSeq = 0
+
+  // Every move-scoped view is reset from one place. The client round is kept
+  // through fail() because the restore half still reads where the client was.
+  function resetViews ({ keepClient = false } = {}) {
+    deadline = null
+    restorePending = false
+    targetLoginReady = false
+    waitingWorld = false
+    if (!keepClient) {
+      clientReconfiguring = false
+      clientLeftPlay = false
+    }
+  }
 
   // Start following a move. A session with no client cannot transfer (there is
   // no connection to keep), and this returns began: false so the caller uses
@@ -59,14 +71,13 @@ export function createTransfer ({ session, cache } = {}) {
     kind = TRANSFER_KINDS.TRANSFER,
     reason = 'transfer',
     origin = null,
-    attemptId = null
+    attemptId = 0
   } = {}) {
     if (phase === 'in_flight') {
       return { began: false, reason: 'already_in_flight', snapshot: held.snapshot, target: held.target }
     }
     const started = session.transferStart({ target, reason })
     if (started.started !== true) return { began: false, reason: 'no_client', state: session.state }
-    attemptSeq += 1
     // The pre-transfer snapshot is taken here, before the cache reset the
     // move triggers and before any target frame can enter the cache.
     held = {
@@ -75,15 +86,11 @@ export function createTransfer ({ session, cache } = {}) {
       origin,
       target,
       kind,
-      attemptId: attemptId ?? attemptSeq
+      attemptId
     }
     phase = 'in_flight'
-    deadline = null
-    restorePending = false
-    clientReconfiguring = false
-    clientLeftPlay = false
-    targetLoginReady = false
-    waitingWorld = false
+    restoreClaimPending = false
+    resetViews()
     return {
       began: true,
       kind,
@@ -101,12 +108,8 @@ export function createTransfer ({ session, cache } = {}) {
     const outcome = session.transferComplete({ reason })
     held = null
     phase = 'idle'
-    deadline = null
-    restorePending = false
-    clientReconfiguring = false
-    clientLeftPlay = false
-    targetLoginReady = false
-    waitingWorld = false
+    restoreClaimPending = false
+    resetViews()
     return { ...outcome, committed: outcome.completed === true }
   }
 
@@ -121,10 +124,8 @@ export function createTransfer ({ session, cache } = {}) {
     cache.restore(restorePoint.snapshot)
     session.setPose(restorePoint.pose)
     phase = 'restored'
-    deadline = null
-    restorePending = false
-    targetLoginReady = false
-    waitingWorld = false
+    restoreClaimPending = true
+    resetViews({ keepClient: true })
     return {
       failed: outcome.failed === true,
       restored: outcome.restored === true,
@@ -143,7 +144,8 @@ export function createTransfer ({ session, cache } = {}) {
   // on. The caller resets the cache on that dial, and this call makes it once
   // per restore, so a later reconnect does not wipe a warm cache (issue #87).
   function claimRestore () {
-    if (phase !== 'restored') return false
+    if (!restoreClaimPending) return false
+    restoreClaimPending = false
     phase = 'idle'
     return true
   }
@@ -154,13 +156,8 @@ export function createTransfer ({ session, cache } = {}) {
   function discard () {
     const dropped = held !== null
     held = null
-    if (phase === 'in_flight') phase = 'idle'
-    deadline = null
-    restorePending = false
-    clientReconfiguring = false
-    clientLeftPlay = false
-    targetLoginReady = false
-    waitingWorld = false
+    if (phase === 'in_flight' || phase === 'restored') phase = 'idle'
+    resetViews()
     return { dropped }
   }
 
@@ -212,7 +209,7 @@ export function createTransfer ({ session, cache } = {}) {
     markWaitingWorld,
     get phase () { return phase },
     get inFlight () { return phase === 'in_flight' },
-    get restored () { return phase === 'restored' },
+    get restored () { return restoreClaimPending },
     get kind () { return inFlightKind() },
     get target () { return held?.target ?? null },
     get origin () { return held?.origin ?? null },
@@ -220,7 +217,6 @@ export function createTransfer ({ session, cache } = {}) {
     get deadline () { return deadline },
     get attemptId () { return held?.attemptId ?? null },
     get restorePending () { return restorePending },
-    get restoring () { return restorePending },
     get clientReconfiguring () { return clientReconfiguring },
     get clientLeftPlay () { return clientLeftPlay },
     get targetLoginReady () { return targetLoginReady },

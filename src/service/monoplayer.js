@@ -870,9 +870,8 @@ export function createMonoplayer ({
   // handler turns that into a kick with the reconfiguration reason.
   let reconfigureRequested = false
   // #22/#628: the move coordinator. `move` owns the pre-transfer snapshot, the
-  // session transitions and every move-scoped view: kind, phase, restore
-  // pending, the client's configuration round, the target's play login and the
-  // wait for terrain. `attachedName` is the human the replay is built for.
+  // session transitions and every move-scoped view. `attachedName` is the
+  // human the replay is built for.
   let move = createTransfer({ session, cache })
   // #628: the record's attempt id is unique across coordinator replacements, so
   // the service numbers the attempts it starts.
