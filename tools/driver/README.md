@@ -540,9 +540,9 @@ reports by default: a count, not the sorted rows. `hit` is the field [above](#wh
 `attackDown` and `useDown` are the client's own attack and use bindings, read on the same client
 thread as everything else in the record (#1215): a record that says `useDown` with a `hit` of kind
 `entity` and a `screen` of `none`, beside a front journal with no `use_entity`, is a right click the
-client made and the lane did not see. A tap shorter than the interval is still missed, so the two
-fields narrow the gap and do not end it, and `--limits` prints the rest of that boundary, whose one
-home is [src/driver/observation.js](../../src/driver/observation.js).
+client made and the lane did not see, in a session a person played. A tap shorter than the interval
+is still missed, so the two fields narrow the gap and do not end it, and `--limits` prints the rest
+of that boundary, whose one home is [src/driver/observation.js](../../src/driver/observation.js).
 
 **The record is written whether or not there is a world, and whether or not a screen is up.** A
 sample on a pause screen or a disconnect screen is the evidence for the first of the three causes,
