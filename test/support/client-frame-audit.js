@@ -20,9 +20,13 @@
 // an observation and not a derivation, so the version is part of it and a client update
 // that renames a frame or changes a rule is what makes it wrong. That is why every rule
 // names the line it answers (CLIENT_WARNINGS), and why test/ladder/client-frame-audit.test.js
-// holds the two together: a rule with no line, or a line no rule cites, fails there. Nothing
-// here derives a rule from minecraft-data: the data knows a frame's fields, and the client
-// knows which of them it refuses.
+// holds the two together: a rule with no line, or a line no rule cites, fails there.
+//
+// ONE RULE IS DERIVED, and it is the one the issue asked for (#1203): a field whose value the
+// client's own table has no entry for. The data states that table — a `mapper` field carries its
+// mappings, and a decode of a value outside them answers the raw number — so the rule reads the
+// protocol tree that decoded the stream instead of a second copy of it. Every other rule here is
+// an observation of what the client does with a frame it has.
 //
 // WHICH FRAME A LINE IS THE LINE OF. The objective line names the objective, so a frame that
 // names one answers it: a score, a reset, and the objective's own change and remove. The team
@@ -62,6 +66,8 @@
 // Not a test file: `mise run test` runs `test/*/*.test.js`, so nothing here runs on its
 // own. test/ladder/client-frame-audit.test.js cases each rule and
 // test/legs/spectator-frames.test.js runs the audit over a landed channel's real frames.
+import minecraftData from 'minecraft-data'
+
 import { viewSquareHolds } from '../../src/core/client-settings.js'
 import { SPAWN_FRAMES, VIEW_CENTRE_FRAME, VIEW_RADIUS_FRAME, playerUuids } from '../../src/core/join-synth.js'
 import { playerEntityTypeFor } from '../../src/core/virtual-players.js'
@@ -89,7 +95,11 @@ export const CLIENT_WARNINGS = Object.freeze({
   // The one rule half the observation holds no line for: a chunk unload the client cannot place
   // provoked nothing in the log this table was read from, and nothing here claims what the client
   // does with it. What makes it a rule is the stream contradicting itself.
-  unstated: { kind: 'unstated', line: 'an unload for a chunk the stream never sent' }
+  unstated: { kind: 'unstated', line: 'an unload for a chunk the stream never sent' },
+  // #1203: the one entry here that is not a log line. A field value the client's table has no
+  // entry for is not ignored: the client rejects the frame and ends the connection, so its own
+  // words are an exception and not a log line. The report in #1203 is where it was observed.
+  valueDomain: { kind: 'exception', line: 'java.lang.IllegalArgumentException: No enum constant' }
 })
 
 // The frames that name an entity and create none. Read from the frame table rather than
@@ -130,6 +140,115 @@ function chunkOf (data = {}) {
 // One player uuid, through the normalizer the replay and the holder already share: a player
 // spelled with hyphens and without, in either case, is one player (#1030).
 const playerKey = value => playerUuids({ data: [{ uuid: value }] })[0] ?? null
+
+// #1203: the value domains one version's play tree states, read once per version.
+//
+// Two kinds of field select on a value, and the data states a domain for one of them.
+//
+//   A `mapper` field's domain is its `mappings`, and it is exact: a decode of a key answers the
+//   name, and a value outside the keys is answered as the raw number the client has no constant
+//   for. That is `difficulty: 9`: the name is legal, the frame parses whole, the wire checker
+//   passes, and the client throws "No enum constant" and disconnects (#1203).
+//
+//   A `switch` field's arms are NOT its domain. The arms are the values that carry fields, and a
+//   value that carries none is absent from all of them: `boss_bar` action 1 is REMOVE — legal, it
+//   reads nothing — and action 9 reads nothing either, so the two decode to the same object. A
+//   rule holding the discriminant to the arms would red a frame a vanilla client accepts, which is
+//   worse than no rule, and a table of the legal no-payload values is the drift a protocol change
+//   makes wrong. The switches are read and counted so this answer can say how many frames that
+//   leaves, and no rule reads them.
+//
+// WHAT THIS CANNOT SEE, said here rather than pretended:
+//   - a `switch` discriminant, for the reason above;
+//   - a field whose domain the data states as bytes: `map.data`, `hide_message.signature` and
+//     `player_chat.signature` are buffers, and the data gives their length and not what the
+//     client will accept in one;
+//   - a value the client rejects for a reason no table carries: a resource location naming a
+//     sound, block or particle its own registry lacks, or a mapper whose data lags the client;
+//   - a selector nested inside an array element or a named container type — `map_chunk`'s
+//     `heightmaps[].type` is one. This walks a frame's own top-level fields.
+//
+// The tree is the one that decoded the stream, resolved through `minecraft-data` at the version
+// the channel received, and never a second copy of it.
+const DOMAINS = new Map()
+const UNPLACED = new Map()
+
+export function valueDomainsFor (version) {
+  const cached = DOMAINS.get(version)
+  if (cached !== undefined) return cached
+  const data = minecraftData(version)
+  if (data === null || data === undefined) {
+    throw new Error('no protocol data answers ' + version + ', and the audit reads the tree that decoded the stream: run mise run install')
+  }
+  const types = data.protocol.play.toClient.types
+  const common = data.protocol.types ?? {}
+  const domains = new Map()
+  const unplaced = []
+  for (const name of Object.values(types.packet[1][0].type[1].mappings)) {
+    const fields = layoutOf(types, common, name)
+    if (fields === null) {
+      unplaced.push(name)
+      continue
+    }
+    const mappers = []
+    const switches = []
+    for (const field of fields) {
+      if (!Array.isArray(field?.type)) continue
+      const [kind, spec] = field.type
+      if (kind === 'mapper' && typeof field.name === 'string') {
+        mappers.push({
+          field: field.name,
+          // The names a decode answers, and the keys a fixture may state. Both are the same
+          // value to a client, so a stream is in the domain whichever spelling it carries.
+          values: Object.values(spec.mappings),
+          keys: Object.keys(spec.mappings)
+        })
+        continue
+      }
+      if (kind === 'switch' && spec !== null && typeof spec === 'object') {
+        switches.push({ field: field.name ?? null, compareTo: spec.compareTo ?? null, arms: Object.keys(spec.fields ?? {}) })
+      }
+    }
+    if (mappers.length > 0 || switches.length > 0) domains.set(name, { mappers, switches })
+  }
+  DOMAINS.set(version, domains)
+  UNPLACED.set(version, unplaced)
+  return domains
+}
+
+// The frames a version's tree gives no readable layout to. One of them is expected —
+// `bundle_delimiter` is a void frame and has no fields — and the case holds this list to that, so
+// a frame whose layout moved to a spelling this reader does not resolve shows up there instead of
+// leaving a silent hole (#1203).
+export function unplacedFramesFor (version) {
+  valueDomainsFor(version)
+  return UNPLACED.get(version) ?? []
+}
+
+// One frame's field list, from the tree that decoded the stream. A play frame keeps its layout
+// under three spellings, and a reader that knew one of them would carry no rule for a frame and
+// say nothing about it: `packet_<name>` for the frames a state owns, `packet_common_<name>` for
+// the ones both states share (they live in the protocol's own `types` and not the state's, which
+// is the hole #1203 warns about), and a name that is an alias for another type
+// (`spawn_position` is `RespawnData`). `tools/protocol.mjs` resolves the same three.
+function layoutOf (types, common, name) {
+  let layout = types['packet_' + name] ?? types['packet_common_' + name] ??
+    common['packet_common_' + name] ?? types[name] ?? common[name]
+  const seen = new Set()
+  while (typeof layout === 'string' && !seen.has(layout)) {
+    seen.add(layout)
+    layout = types[layout] ?? common[layout]
+  }
+  return Array.isArray(layout) && layout[0] === 'container' ? layout[1] : null
+}
+
+// A domain as a clause a failure can end with. A mapper with more names than this shows the first
+// few and the count, because a particle table is 117 lines nobody reads in a failure.
+const DOMAIN_LIST_LIMIT = 8
+function domainList (values) {
+  const shown = values.slice(0, DOMAIN_LIST_LIMIT).map(value => String(value)).join(', ')
+  return values.length > DOMAIN_LIST_LIMIT ? shown + ', … (' + values.length + ' values)' : shown
+}
 
 // One rule per thing a client refuses. Each row says which warning it answers, which frames
 // it is about, what those frames create for it (`record`), what it requires of them
@@ -289,6 +408,35 @@ export const FRAME_RULES = Object.freeze([
     }
   },
   {
+    id: 'value-out-of-domain',
+    what: "a field whose value the protocol data gives no entry for",
+    warns: ['valueDomain'],
+    // The frames are the tree's, not this file's: `asks` answers for a name at the version that
+    // decoded the stream (see `valueDomainsFor`). A list here would be the second copy of the
+    // protocol table that #1203 says not to keep.
+    frames: null,
+    asks: (name, version) => valueDomainsFor(version).has(name),
+    check (stream, frame, { version }) {
+      const domains = valueDomainsFor(version).get(frame.name)
+      if (domains === undefined) return null
+      const data = frame.data ?? {}
+      for (const entry of domains.mappers) {
+        const value = data[entry.field]
+        // A field the frame did not carry is not a field with a bad value: an optional field and
+        // a switch arm the frame selected nothing for are both absent from the decoded params.
+        if (value === undefined || value === null) continue
+        if (entry.values.includes(value)) continue
+        if (entry.keys.includes(String(value))) continue
+        return {
+          problem: 'the field ' + entry.field + ' carries ' + JSON.stringify(value) + ', and the ' +
+            version + ' protocol data gives it no entry (its domain is ' + domainList(entry.values) + ')',
+          warning: 'valueDomain'
+        }
+      }
+      return null
+    }
+  },
+  {
     id: 'reference-before-creation',
     what: 'an unload or an entity frame for something the stream never created',
     warns: ['skippingEntity', 'unstated'],
@@ -347,6 +495,7 @@ function evidence (id) {
   const { kind, line } = CLIENT_WARNINGS[id]
   if (kind === 'log') return 'the client logs "' + line + '"'
   if (kind === 'screen') return 'the client will not leave the "' + line + '" screen'
+  if (kind === 'exception') return 'the client throws "' + line + '" and disconnects'
   return 'the observation holds no client line for this one (' + line + '), and nothing here claims what the client does with it'
 }
 
@@ -355,6 +504,14 @@ function evidence (id) {
 // the label alone does not say which stream a finding is about.
 function channelName (at, label) {
   return label + ' (channel ' + (at + 1) + ')'
+}
+
+// Whether a rule is about this frame. A rule whose frames are a list in this file says so, and a
+// rule whose frames are the protocol tree's is asked at the version that decoded the stream:
+// `value-out-of-domain` reads the tree, so a list here would be a second copy of it (#1203).
+function ruleAsks (rule, name, version) {
+  if (rule.frames !== null) return rule.frames.includes(name)
+  return rule.asks?.(name, version) === true
 }
 
 function finding (rule, found, index, name) {
@@ -403,12 +560,12 @@ export function auditClientFrames (frames, { version } = {}) {
     // Every check first, against the stream as it was before this frame, and then every record
     // this frame makes. A creation therefore never satisfies its own requirement.
     for (const rule of FRAME_RULES) {
-      if (!rule.frames.includes(name)) continue
+      if (!ruleAsks(rule, name, version)) continue
       const found = rule.check?.(stream, frame, { index, version }) ?? null
       if (found !== null) findings.push(finding(rule, found, index, name))
     }
     for (const rule of FRAME_RULES) {
-      if (!rule.frames.includes(name)) continue
+      if (!ruleAsks(rule, name, version)) continue
       rule.record?.(stream, frame, index)
     }
   }
