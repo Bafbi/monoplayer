@@ -20,6 +20,11 @@
 // live backend never sends the finish, and a replay must not open a screen it cannot
 // dismiss.
 //
+// A frame about one body whose body this stream never creates is withheld too (#1204):
+// the client resolves the id, finds nothing, and logs "Skipping Entity with id". The
+// bodies a stream creates are the login's own and every spawn it carries, which is the
+// same rule as the batch's — a frame whose record the stream never made is not replayed.
+//
 // Never replayed, by cache and (defensively) here: frames the clientbound
 // policy marks not replayable — per-leg mechanics, live-only chat, and blocked
 // connection control (transfer, cookies, dialogs, kick). A replayed transfer
@@ -420,6 +425,27 @@ export const ENTITY_GENERIC_FRAMES = new Set([
   'set_passengers'
 ])
 
+// #1204: the frames about one body, which a client applies to a body it holds and drops
+// otherwise. This is `ENTITY_GENERIC_FRAMES` — the entity frames the cache files away from the
+// entity ring, and the reason they replay beside it — plus the entity ring's own frames that
+// name one body.
+//
+// What is not here is the frames that name a list: `entity_destroy` carries ids, and a client
+// removes the ones it has and says nothing about the others. A rule about a list would be a
+// rule about a line the client never writes, so the list is left alone.
+const ENTITY_SUBJECT_FRAMES = new Set([
+  ...ENTITY_GENERIC_FRAMES,
+  'animation',
+  'attach_entity',
+  'entity_head_rotation',
+  'entity_metadata',
+  'entity_teleport',
+  'entity_velocity'
+])
+
+// The login frame, whose entity is the one body a client has before any spawn arrives.
+const LOGIN_FRAME = 'login'
+
 // Cache entries in replay order.
 //
 // Every section replays where the header documents it, except that the frames in
@@ -472,9 +498,51 @@ export function replayFrames (snapshot, { includeConfig = true, pose = undefined
     frames.push(...(snapshot[section] ?? []))
   }
   return placePlayerEntries(
-    declareViewSquare(withholdUnclosedBatchStarts(frames), squarePose, snapshot.viewRadius ?? null),
+    declareViewSquare(
+      withholdUnclosedBatchStarts(withholdUnspawnedBodies(frames)),
+      squarePose,
+      snapshot.viewRadius ?? null
+    ),
     snapshot[PLAYER_ENTRY_SECTION] ?? []
   )
+}
+
+// #1204: every frame about a body this stream never creates is withheld.
+//
+// The entity ring is bounded (#213), so a session that lived long enough holds a
+// `entity_metadata` for a body whose spawn it no longer has, and a backend can state one for a
+// body this client was never shown. A vanilla client answers either with "Skipping Entity with
+// id" in its own log and drops the frame: nothing is drawn, nothing is stored, and the frame is
+// a line. The batch rule above withholds a frame the client cannot use for the same reason, and
+// this is that rule for a body.
+//
+// The bodies a stream creates are the login's own — the client has it before any spawn — and
+// every spawn the stream carries, read in the stream's order, so a frame that arrives before
+// its body's spawn is withheld and one after it is kept. A frame whose id cannot be read is
+// kept: a frame nobody can attribute is not evidence of a missing body.
+function withholdUnspawnedBodies (frames) {
+  const created = new Set()
+  const kept = []
+  for (const frame of frames) {
+    const name = frame?.name
+    const id = entityIdOf(frame?.data)
+    if (name === LOGIN_FRAME || SPAWN_FRAMES.has(name)) {
+      if (id !== null) created.add(id)
+      kept.push(frame)
+      continue
+    }
+    if (ENTITY_SUBJECT_FRAMES.has(name) && id !== null && !created.has(id)) continue
+    kept.push(frame)
+  }
+  return kept
+}
+
+// An entity id as a comparison key, because a fixture that writes 55 and a decode that writes
+// '55' are one body and not two. Exported for replay-summary, which counts the frames this
+// withhold takes and must agree with it about which body a frame names.
+export function entityIdOf (data) {
+  const id = data?.entityId
+  return id === undefined || id === null ? null : String(id)
 }
 
 // Two lists, each already in capture order, merged into one. A frame without a

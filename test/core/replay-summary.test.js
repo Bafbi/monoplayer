@@ -3,7 +3,7 @@
 // order, the pre-warm prefix, the two spawn spellings, and the tab-list match.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { synthAttach } from '../../src/core/join-synth.js'
+import { replayFrames, synthAttach } from '../../src/core/join-synth.js'
 import { REPLAY_DOMAINS, replaySummary } from '../../src/core/replay-summary.js'
 
 const b = n => Buffer.from(`frame:${n}`)
@@ -62,15 +62,25 @@ test('a body with a spawn beside it does not count as missing one', () => {
 })
 
 test('metadata for an id with no spawn is counted, and names no body', () => {
-  const summary = replaySummary(snapshot({ entities: [spawn(99), metadata(99), metadata(55)] }))
+  const shot = snapshot({ entities: [spawn(99), metadata(99), metadata(55)] })
+  const summary = replaySummary(shot)
 
   assert.deepEqual(summary.entities, { replayed: 1, withoutSpawn: 1 })
+  // #1204: counted and not sent. The replay drops the frame the count names, so the two
+  // readings of one snapshot agree about what the client received.
+  assert.deepEqual(
+    replayFrames(shot)
+      .filter(frame => frame.name === 'entity_metadata')
+      .map(frame => frame.data.entityId),
+    [99],
+    'the body with a spawn keeps its metadata, and the one without loses it'
+  )
 })
 
 test('a spawn that arrives after its metadata does not clear the count', () => {
-  // The order the client sees, not membership of the snapshot, is what answers
-  // the reporter's question: a body spawned after its metadata leaves the
-  // client with metadata for an entity it never saw.
+  // The stream's order, not membership of the snapshot: a metadata frame the replay reaches
+  // before its body's spawn is one it withholds, so the count names it and the client is
+  // never handed it.
   const summary = replaySummary(snapshot({ entities: [metadata(55), spawn(55)] }))
 
   assert.deepEqual(summary.entities, { replayed: 1, withoutSpawn: 1 })
@@ -87,7 +97,7 @@ test('add_entity counts as a spawn, so its metadata is not reported missing one'
 test('a pre-warm snapshot is read through the prefix, not the empty entity domain', () => {
   // Before warm the state cache files every entity frame into prefix, so the
   // entity domain is empty and reading it alone would report 0 whatever the
-  // attach carried.
+  // snapshot held.
   const preWarm = snapshot({
     prefix: [
       entry('login', { entityId: 42 }),

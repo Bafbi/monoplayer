@@ -181,22 +181,28 @@ test('replay equals the stream: entity metadata merge, removal, and the entity b
 
   // More entities than maxEntities: the bound counts entities, and the ones it
   // keeps are the most recently updated.
+  //
+  // Each body is spawned before it is described, which is the stream a backend sends and the
+  // only one the replay can carry: a body frame for a body the stream never creates is withheld
+  // (#1204), so a stream of metadata alone would replay nothing and this would stop being a
+  // case about the bound.
   const limit = 3
-  const many = Array.from({ length: 6 }, (_, index) => ({
-    name: 'entity_metadata',
-    data: { entityId: index + 1, metadata: [{ key: 0, type: 'byte', value: index }] }
-  }))
-  const stream = [...joinPrefix(), ...many]
+  const many = Array.from({ length: 6 }, (_, index) => [
+    { name: 'spawn_entity', data: { entityId: index + 1 } },
+    { name: 'entity_metadata', data: { entityId: index + 1, metadata: [{ key: 0, type: 'byte', value: index }] } }
+  ])
+  const stream = [...joinPrefix(), ...many.flat()]
 
   const cache = buildCache(stream, { maxEntities: limit })
   const snapshot = cache.snapshot()
-  assert.equal(snapshot.entities.length, limit) // independent of maxGeneric
-  assert.deepEqual(snapshot.entities.map(frame => frame.data.entityId), [4, 5, 6])
+  // Two frames per body — its spawn and its metadata — and the bound counts bodies.
+  assert.equal(snapshot.entities.length, limit * 2) // independent of maxGeneric
+  assert.deepEqual([...new Set(snapshot.entities.map(frame => frame.data.entityId))], [4, 5, 6])
 
   assertEquivalent(
     stream,
     { maxEntities: limit },
-    [...joinPrefix(), ...many.slice(-limit)]
+    [...joinPrefix(), ...many.slice(-limit).flat()]
   )
 })
 
@@ -205,8 +211,12 @@ test('replay equals the stream: sync_entity_position then entity_teleport ends a
   // If sync_entity_position falls through to the generic ring, join-synth
   // replays `entity` before `generic`, so the client applies teleport (x=7)
   // then sync (x=5) and ends at 5 while the backend ended at 7.
+  // The body is spawned first: a replay withholds a body frame for a body the stream never
+  // creates (#1204), so a stream of two absolute positions and no spawn replays neither and the
+  // case would stop being about their order.
   const stream = [
     ...joinPrefix(),
+    { name: 'spawn_entity', data: { entityId: 9 } },
     { name: 'sync_entity_position', data: { entityId: 9, x: 5, y: 64, z: 0, yaw: 0, pitch: 0 } },
     { name: 'entity_teleport', data: { entityId: 9, x: 7, y: 64, z: 0, yaw: 0, pitch: 0 } }
   ]
@@ -215,7 +225,7 @@ test('replay equals the stream: sync_entity_position then entity_teleport ends a
 
   assert.deepEqual(
     snapshot.entities.map(frame => frame.name),
-    ['sync_entity_position', 'entity_teleport']
+    ['spawn_entity', 'sync_entity_position', 'entity_teleport']
   )
   assert.deepEqual(snapshot.generic, [])
 
@@ -230,6 +240,7 @@ test('replay equals the stream: a generic frame between two entity frames keeps 
   // the last absolute position captured for the entity still wins.
   const stream = [
     ...joinPrefix(),
+    { name: 'spawn_entity', data: { entityId: 9 } },
     { name: 'sync_entity_position', data: { entityId: 9, x: 5, y: 64, z: 0, yaw: 0, pitch: 0 } },
     { name: 'update_health', data: { health: 12, food: 20, foodSaturation: 5 } },
     { name: 'entity_teleport', data: { entityId: 9, x: 7, y: 64, z: 0, yaw: 0, pitch: 0 } }
@@ -239,7 +250,7 @@ test('replay equals the stream: a generic frame between two entity frames keeps 
 
   assert.deepEqual(
     snapshot.entities.map(frame => frame.name),
-    ['sync_entity_position', 'entity_teleport']
+    ['spawn_entity', 'sync_entity_position', 'entity_teleport']
   )
   assert.deepEqual(snapshot.generic.map(frame => frame.name), ['update_health'])
 
@@ -341,7 +352,10 @@ test('replay equals the stream: 512 generic frames cannot resurrect a removed ef
 test('replay equals the stream: attributes do not survive an id that died and was reused', () => {
   // #222 shape 2. `entity_update_attributes` is generic and `spawn_entity` is
   // entity-domain state, so a section-ordered replay hands the dead body's
-  // attributes to the body that reused its id.
+  // attributes to the body that reused its id. Since #1204 it cannot: the replay withholds a
+  // body frame for a body the stream does not hold at that point, so the dead body's attributes
+  // are not replayed at all and the reused id cannot inherit them. The claim survives its
+  // mechanism, which is why the expectation below names one fewer frame.
   const stream = [
     ...joinPrefix(),
     { name: 'entity_update_attributes', data: { entityId: 9, properties: [{ key: 'generic.max_health', value: 40, modifiers: [] }] } },
@@ -355,7 +369,7 @@ test('replay equals the stream: attributes do not survive an id that died and wa
     replayFrames(buildCache(stream).snapshot()).map(frame => frame.name),
     [
       'login', 'game_state_change', 'chunk_batch_start', 'map_chunk', 'chunk_batch_finished',
-      'entity_update_attributes', 'entity_destroy', 'spawn_entity'
+      'entity_destroy', 'spawn_entity'
     ]
   )
 
@@ -624,6 +638,7 @@ test('replay equals the stream: mixed realistic domains', () => {
     { name: 'map_chunk', data: { x: 1, z: 0 } },
     { name: 'block_change', data: { location: { x: 1, y: 64, z: 0 }, type: 5 } },
     { name: 'multi_block_change', data: { chunkCoordinates: { x: 4, y: 5, z: 6 }, records: [record] } },
+    { name: 'spawn_entity', data: { entityId: 9 } },
     { name: 'entity_metadata', data: { entityId: 9, metadata: [{ key: 0, type: 'byte', value: 1 }] } },
     { name: 'entity_teleport', data: { entityId: 9, x: 8, y: 64, z: 8, yaw: 0, pitch: 0 } },
     windowItems(0, 7, items),
@@ -682,6 +697,7 @@ test('replay order is the documented sections, with the move frames merged into 
     ...joinPrefix(),
     { name: 'map_chunk', data: { x: 1, z: 0 } },
     { name: 'block_change', data: { location: { x: 1, y: 64, z: 0 }, type: 5 } },
+    { name: 'spawn_entity', data: { entityId: 9 } },
     { name: 'entity_metadata', data: { entityId: 9, metadata: [] } },
     { name: 'rel_entity_move', data: { entityId: 9, dX: 4096, dY: 0, dZ: 0 } },
     { name: 'entity_teleport', data: { entityId: 9, x: 1, y: 64, z: 0, yaw: 0, pitch: 0 } },
@@ -705,7 +721,7 @@ test('replay order is the documented sections, with the move frames merged into 
     'map_chunk', // chunks
     'block_change', // blocks
     // entity state, with the relative move frames merged by capture order
-    'entity_metadata', 'rel_entity_move', 'entity_teleport',
+    'spawn_entity', 'entity_metadata', 'rel_entity_move', 'entity_teleport',
     'window_items', // inventories
     'health', // latest
     'update_health', // generic, which keeps its place

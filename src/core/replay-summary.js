@@ -29,7 +29,7 @@
 // was told, in order. The test that the two agree (`domains` sums to what the
 // replay writes) is what keeps them from drifting apart.
 
-import { LEG_OWNED, PLAYER_ENTRY_SECTION, SPAWN_FRAMES, replayFrames } from './join-synth.js'
+import { LEG_OWNED, PLAYER_ENTRY_SECTION, SPAWN_FRAMES, entityIdOf, replayFrames } from './join-synth.js'
 
 // The snapshot sections, spelled as `snapshot()` in state-cache.js spells them.
 // Counting per section does not need the attach stream's order, which
@@ -60,9 +60,13 @@ const TAB_LIST_FRAME = 'player_info'
 //   entities.replayed   distinct entity ids the attach stream gives a spawn.
 //                       This is bodies where `domains` counts frames, and it is
 //                       the number `players.bodies` is a subset of.
-//   entities.withoutSpawn  metadata frames naming an id with no spawn earlier in
-//                       the same attach stream. Non-zero is #213's defect,
-//                       measured.
+//   entities.withoutSpawn  metadata frames the snapshot held for an id with no spawn
+//                       earlier in the same attach stream, which the replay withheld
+//                       (#1204). Non-zero is #213's defect, measured at the join it is
+//                       still visible at: the frame is no longer sent, so no client is
+//                       told about a body it never saw appear. Before #1204 this counted
+//                       frames the stream carried, and the stream carried them to a
+//                       client that logs "Skipping Entity with id" and drops them.
 //   players.info        distinct player UUIDs the replayed `player_info` frames
 //                       announce, which is the tab list this client is told about.
 //                       The frames are the held adds (#1030): #1027 keeps every
@@ -81,12 +85,17 @@ const TAB_LIST_FRAME = 'player_info'
 //                       included, so it is not a player count and a subtraction
 //                       against it does not answer that question.
 //
-// `withoutSpawn` walks the attach stream rather than `snapshot.entities`
-// alone. A state cache that is not warm yet files every entity frame into
-// `prefix`, so the entity domain is empty and the prefix holds both the spawn
-// and the metadata. Reading the entity domain alone would report 0 for a pre-warm
-// attach whatever it carried. Walking the stream is also the only way to answer
-// the reporter's question, which is about what the client was told, in order.
+// `withoutSpawn` walks the sections rather than `snapshot.entities` alone. A state
+// cache that is not warm yet files every entity frame into `prefix`, so the entity
+// domain is empty and the prefix holds both the spawn and the metadata. Reading the
+// entity domain alone would report 0 for a pre-warm attach whatever it held.
+//
+// Since #1204 it counts the frames the replay withheld, not the frames it sent: the
+// replay drops a body frame whose body the stream never creates (join-synth,
+// `withholdUnspawnedBodies`), so the count is read from the snapshot and compared with
+// what the replay carried. A metadata frame the snapshot holds and the stream does not
+// carry is one the withhold took, and no other pass here drops that name — the batch of
+// `chunk_batch_start`, the square, and the entries at the front all name other frames.
 //
 // A spawn frame with no decoded `entityId` cannot be attributed and is skipped.
 // Every protocol version this product carries decodes `entityId` on both the
@@ -114,7 +123,6 @@ export function replaySummary (snapshot, { includeConfig = true } = {}) {
   const spawned = new Set()
   const spawnUuid = new Map()
   const announced = new Set()
-  let withoutSpawn = 0
 
   // One pass, in attach-stream order, over the frames the client will receive.
   for (const frame of carriedFrames) {
@@ -129,13 +137,23 @@ export function replaySummary (snapshot, { includeConfig = true } = {}) {
       if (uuid !== null) spawnUuid.set(id, uuid)
       continue
     }
-    if (name === METADATA_FRAME) {
-      const id = entityIdOf(data)
-      if (id !== null && !spawned.has(id)) withoutSpawn++
-      continue
-    }
     if (name === TAB_LIST_FRAME) {
       trackTabList(announced, data)
+    }
+  }
+
+  // #1204: the metadata frames the replay withheld. This is the defect the replay removes from
+  // the wire, so it is read from the snapshot and not from the stream: a frame the client
+  // received cannot be one of these any more. A metadata frame the snapshot holds and the stream
+  // does not carry is one `withholdUnspawnedBodies` took — no other pass drops that name — and a
+  // frame whose decoded id is absent cannot be attributed, so it is not counted either.
+  let withoutSpawn = 0
+  for (const domain of REPLAY_DOMAINS) {
+    for (const entry of snapshot[domain] ?? []) {
+      if (entry?.name !== METADATA_FRAME) continue
+      if (carried.has(entry)) continue
+      if (entityIdOf(entry?.data) === null) continue
+      withoutSpawn++
     }
   }
 
@@ -185,13 +203,6 @@ function carriedKeys (frames) {
       return Number.isFinite(entry?.seq) ? bySeq.has(entry.seq) : byEntry.has(entry)
     }
   }
-}
-
-// Entity ids are compared as strings so a fixture that writes 55 and a decode
-// that writes '55' are one body, not two.
-function entityIdOf (data) {
-  const id = data?.entityId
-  return id === undefined || id === null ? null : String(id)
 }
 
 function uuidOf (value) {

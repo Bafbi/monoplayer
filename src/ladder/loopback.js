@@ -1366,10 +1366,23 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     // --- a bundled equipment frame cached while detached (replayed at O37) ---
     // The bundle is the trigger, not the cause: whatever put the frame in the
     // cache, the replay writes the same bytes (#82).
+    //
+    // #1204: and the two bodies are spawned first. A backend equips a body it has spawned, and
+    // a replay now withholds a body frame for a body the stream never creates, so an equipment
+    // frame for an id nothing spawned would be one the client never received — the failure this
+    // fixture raised when the audit was widened. The spawns are the fixture's, so the claim
+    // stays what it is: every entry of a bundled frame reaches the next client.
     const DETACHED_BUNDLE = [
       { entityId: 503, slots: [0, 1, 2, 3] },
       { entityId: 504, slots: [0, 1] }
     ]
+    for (const update of DETACHED_BUNDLE) fake.sendSpawnEntity({ entityId: update.entityId, x: 0, y: 64, z: 0 })
+    await waitFor(
+      () => DETACHED_BUNDLE.every(update =>
+        core.cache.snapshot().entities.some(entry =>
+          entry.name === 'spawn_entity' && entry.data?.entityId === update.entityId)),
+      'the two detached bodies in the cache'
+    )
     fake.sendEquipmentBundle({ updates: DETACHED_BUNDLE })
     await waitFor(
       () => core.cache.snapshot().generic.filter(entry => entry.name === 'entity_equipment').length >= 2,
@@ -2700,7 +2713,16 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     await waitFor(() => attachRecords(orphanMark).length === 1, 'the second attach record')
     const orphanAttach = attachRecords(orphanMark)[0]
 
-    evidence.attachRecord = { ordinary: ordinaryAttach ?? null, orphan: orphanAttach ?? null }
+    // #1204: and what the client of the second attach received. The replay withholds a body frame
+    // whose body the stream never spawns, so the orphan metadata frame is in the record and not
+    // on this socket, and this is the count that says so.
+    const orphanClientMetadata = (attachBot2.received.byState.play ?? [])
+      .filter(name => name === 'entity_metadata').length
+    evidence.attachRecord = {
+      ordinary: ordinaryAttach ?? null,
+      orphan: orphanAttach ?? null,
+      orphanClientMetadata
+    }
 
     // Every field the record calls a count is a count, and the domains add up
     // to the frames the attach stream wrote on this snapshot. A field the record
@@ -2724,14 +2746,18 @@ export async function runLoopback (argv = process.argv.slice(2)) {
 
     check(
       'O50',
-      'the attach record counts what the attach stream contained, and a metadata frame with no spawn is visible in it',
+      'the attach record counts what the attach stream carried, and the metadata frame for a body it never spawns is counted as withheld and does not reach the client',
       describesTheAttachRecord(ordinaryAttach) &&
         describesTheAttachRecord(orphanAttach) &&
         ordinaryAttach.entities.withoutSpawn === 0 &&
         ordinaryAttach.entities.replayed >= 1 &&
+        // #1204: the record sees the frame the replay took, so the count is one and the stream
+        // is unchanged: the same bodies, the same entity frames, and no metadata frame at all on
+        // the socket the replay was written to.
         orphanAttach.entities.withoutSpawn === 1 &&
         orphanAttach.entities.replayed === ordinaryAttach.entities.replayed &&
-        orphanAttach.domains.entities > ordinaryAttach.domains.entities,
+        orphanAttach.domains.entities === ordinaryAttach.domains.entities &&
+        orphanClientMetadata === 0,
       evidence.attachRecord
     )
     // --- O51: the entity domain is keyed by entity, not by arrival order (#213) ---

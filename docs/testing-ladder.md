@@ -663,9 +663,16 @@ first dial and its target warms in five seconds.
   `entities.replayed`. One `entity_metadata` for an id nothing spawned then
   enters the state cache, written through the fake's own server because the cache
   cannot tell it apart from a window that evicted the spawn. The next attach
-  reports `entities.withoutSpawn` 1, the same body count, and one more entity
-  frame in `domains.entities`. Every field the record calls a count is an
-  integer, and `domains` adds up to `replayed`, the number the attach stream
+  reports `entities.withoutSpawn` 1, the same body count, the same entity frames
+  in `domains.entities`, and no metadata frame at all on that client's socket.
+
+  Since #1204 the number is what the replay **withheld** and not what it sent: the
+  attach stream drops a body frame whose body it never spawns, because a client
+  answers one with *Skipping Entity with id* and drops it. The count is read from
+  the snapshot and compared with the frames the replay carried, so it still names
+  #213's defect at the join the defect is still visible at, and the client is no
+  longer told about a body it never saw appear. Every field the record calls a count
+  is an integer, and `domains` adds up to `replayed`, the number the attach stream
   wrote on that snapshot. The cut beside this record is the core's `attach` event,
   not this record (#683, see N13).
 - `O51` the entity domain is bounded by entity, not by frame arrival (#213). A
