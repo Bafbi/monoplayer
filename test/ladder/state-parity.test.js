@@ -262,7 +262,10 @@ test('a block value that differs on the client fails only blocks and names the k
 })
 
 test('an entity metadata value that differs on the client fails only entities', () => {
+  // The body is spawned before it is described: a replay carries a body frame only for a body
+  // the stream creates (#1204), and a case about what the client holds needs one the replay sent.
   const snapshot = buildSnapshot(joinedStream(
+    { name: 'spawn_entity', data: { entityId: 9 } },
     { name: 'entity_metadata', data: { entityId: 9, metadata: [{ key: 0, type: 'byte', value: 1 }] } }
   ))
 
@@ -295,6 +298,7 @@ test('an entity metadata value that differs on the client fails only entities', 
 
 test('a dropped remove_entities tombstone fails entities', () => {
   const snapshot = buildSnapshot(joinedStream(
+    { name: 'spawn_entity', data: { entityId: 9 } },
     { name: 'entity_metadata', data: { entityId: 9, metadata: [{ key: 0, type: 'byte', value: 1 }] } },
     { name: 'remove_entities', data: { entityIds: [9] } }
   ))
@@ -322,6 +326,7 @@ test('a dropped remove_entities tombstone fails entities', () => {
 
 test('a dropped entity_destroy tombstone fails entities', () => {
   const snapshot = buildSnapshot(joinedStream(
+    { name: 'spawn_entity', data: { entityId: 9 } },
     { name: 'entity_metadata', data: { entityId: 9, metadata: [{ key: 0, type: 'byte', value: 1 }] } },
     { name: 'entity_destroy', data: { entityIds: [9] } }
   ))
@@ -366,12 +371,16 @@ test('block diffs order by coordinate and classify missing and unexpected keys',
 
 test('entity diffs order by id and classify missing and unexpected ids', () => {
   const snapshot = buildSnapshot(joinedStream(
+    { name: 'spawn_entity', data: { entityId: 10 } },
     { name: 'entity_metadata', data: { entityId: 10, metadata: [{ key: 0, type: 'byte', value: 1 }] } },
+    { name: 'spawn_entity', data: { entityId: 9 } },
     { name: 'entity_metadata', data: { entityId: 9, metadata: [{ key: 0, type: 'byte', value: 1 }] } }
   ))
 
+  // Both of that body's frames leave the client's side: with its spawn kept, the id would be
+  // present on both sides and the case would report a changed body rather than a missing one.
   const clientFrames = snapshotFrames(snapshot)
-    .filter(frame => !(frame.name === 'entity_metadata' && frame.data.entityId === 10))
+    .filter(frame => !((frame.name === 'entity_metadata' || frame.name === 'spawn_entity') && frame.data.entityId === 10))
     .concat({ name: 'entity_metadata', data: { entityId: 8, metadata: [{ key: 0, type: 'byte', value: 1 }] } })
   const report = parityReport({ cacheSnapshot: snapshot, clientFrames })
 
@@ -383,6 +392,7 @@ test('entity diffs order by id and classify missing and unexpected ids', () => {
 
 test('a bigint entity id and field value stay JSON-safe', () => {
   const snapshot = buildSnapshot(joinedStream(
+    { name: 'spawn_entity', data: { entityId: 9n } },
     { name: 'entity_metadata', data: { entityId: 9n, metadata: [{ key: 0, type: 'long', value: 5n }] } }
   ))
 
@@ -581,7 +591,9 @@ test('attachParity ignores live frames captured after the replay', () => {
 
 test('attachParity fails when the replay diverges from the cache', () => {
   const cut = attachCut(joinedStream(
+    { name: 'spawn_entity', data: { entityId: 1 } },
     { name: 'entity_metadata', data: { entityId: 1, metadata: [] } },
+    { name: 'spawn_entity', data: { entityId: 9 } },
     { name: 'entity_teleport', data: { entityId: 9, x: 7, y: 64, z: 0, yaw: 0, pitch: 0 } }
   ))
 

@@ -429,9 +429,12 @@ function renderAttach (attach) {
   // neither of the next two.
   lines.push(group('Entities', [
     row('bodies given a spawn', count(attach.entities?.replayed)),
+    // #1204: the frames this count names are no longer sent. The replay withholds a body frame
+    // whose body the stream never spawns, so the number is a defect the join removed from the
+    // wire and not one a client was told about: the sentence beside it says which.
     row('bodies without a spawn', count(attach.entities?.withoutSpawn) === null
       ? null
-      : attach.entities.withoutSpawn + (attach.entities.withoutSpawn === 0 ? '' : ' (a client was told about a body it never saw appear)'))
+      : attach.entities.withoutSpawn + (attach.entities.withoutSpawn === 0 ? '' : ' (withheld: a frame for a body this stream never spawns, so no client is told about one)'))
   ]))
   // #218's shape is the pair: the tab list this client is handed, and the bodies the stream
   // gave one of its players. A listed player the stream gave no body is a player the client

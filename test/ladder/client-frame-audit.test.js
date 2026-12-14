@@ -8,8 +8,8 @@
 // The frames are the decoded shape a real client hands a listener — `{ name, data }` with
 // `data` the packet's params — so a case states a stream and not a socket. The landing that
 // proves the same rules against a real leg and a real client is
-// test/legs/spectator-frames.test.js's, and the loopback rung walks its own channel's stream
-// as O81.
+// test/legs/spectator-frames.test.js's, the loopback rung walks its first channel's stream as
+// O81, and O82 walks every channel the run opened (`auditClientChannels`, #1204).
 //
 // A red here is a rule that stopped reading its frame, or a rule that reads it too widely:
 // the clean stream below is the second half, and it is the reason a rule may not be widened
@@ -21,6 +21,7 @@ import {
   CLIENT_OBSERVATION,
   CLIENT_WARNINGS,
   FRAME_RULES,
+  auditClientChannels,
   auditClientFrames
 } from '../support/client-frame-audit.js'
 import { playerEntityTypeFor } from '../../src/core/virtual-players.js'
@@ -297,4 +298,94 @@ test('#1201 the rules are an observation: dated, versioned, and every line is re
   }
   assert.deepEqual([...cited].sort(), Object.keys(CLIENT_WARNINGS).sort(),
     'a warning the observation holds and no rule answers is a line nothing reads')
+})
+
+
+// #1204: the run opens about fifty channels, so the walk is over a list of them.
+test('#1204 every channel is audited, and a finding names the client that received the frame', () => {
+  const channels = [
+    { label: 'Attach', version: VERSION, frames: clean() },
+    { label: 'Bystander', version: VERSION, frames: [login(6), centre(0, 0), score('TAB-BelowName')] },
+    { label: 'Onlooker', version: VERSION, frames: [login(6), centre(0, 0), ...clean().slice(1)] }
+  ]
+  const audit = auditClientChannels(channels)
+
+  assert.equal(audit.ok, false, 'one channel broke a rule, so the run did')
+  assert.equal(audit.channels, 3, 'every channel the caller handed is counted')
+  assert.equal(audit.findings.length, 1, JSON.stringify(audit.findings))
+  // Which client, then which frame: a reader with fifty channels needs the first.
+  assert.equal(audit.findings[0].channel, 'Bystander')
+  assert.equal(audit.findings[0].channelIndex, 2)
+  assert.equal(audit.findings[0].name, 'scoreboard_score')
+  assert.match(
+    audit.findings[0].message,
+    /^Bystander \(channel 2\): operation-without-record at frame 2 \(scoreboard_score\): /
+  )
+  assert.match(audit.message, /3 channels/)
+  assert.match(audit.message, /Bystander/)
+})
+
+test('#1204 a channel that received nothing is a fact about the run, not a pass', () => {
+  // A client the front refused, or one that never left configuration, receives no play
+  // frame. It is named in `empty`, counted out of `audited`, and never read as a pass:
+  // the run's own fifty clients are not fifty streams.
+  const audit = auditClientChannels([
+    { label: 'Attach', version: VERSION, frames: clean() },
+    { label: 'Late', version: VERSION, frames: [] }
+  ])
+  assert.equal(audit.ok, true, audit.message)
+  assert.equal(audit.channels, 2)
+  assert.equal(audit.audited, 1, 'the empty channel is not one this audit read')
+  assert.deepEqual(audit.empty, ['Late (channel 2)'], 'the answer names the channel that received nothing')
+  assert.deepEqual(audit.findings, [], 'and it is reported as a fact, not as a broken rule')
+  assert.match(audit.message, /Late \(channel 2\)/)
+  assert.match(audit.message, /not audited/)
+  assert.match(audit.message, /1 channel received nothing/)
+
+  // A list where nothing arrived is the audit over nothing, which is not a green.
+  const allEmpty = auditClientChannels([
+    { label: 'Attach', version: VERSION, frames: [] },
+    { label: 'Second', version: VERSION, frames: [] }
+  ])
+  assert.equal(allEmpty.ok, false)
+  assert.equal(allEmpty.audited, 0)
+  assert.match(allEmpty.message, /an audit over nothing is not a green/)
+
+  // Zero channels is the same fact with nothing to name.
+  const none = auditClientChannels([])
+  assert.equal(none.ok, false)
+  assert.equal(none.channels, 0)
+  assert.match(none.message, /no channel/)
+})
+
+test('#1204 two channels with one username are told apart by the channel the finding names', () => {
+  // Thirteen clients of the offline rung are called Attach, and a frame's position restarts at
+  // every channel: the label alone would leave a reader unable to say which stream broke a rule.
+  const audit = auditClientChannels([
+    { label: 'Attach', version: VERSION, frames: clean() },
+    { label: 'Attach', version: VERSION, frames: [login(6), centre(0, 0), score('TAB-BelowName')] }
+  ])
+  assert.equal(audit.ok, false)
+  assert.deepEqual(audit.findings.map(entry => [entry.channel, entry.channelIndex]), [['Attach', 2]])
+  assert.match(audit.findings[0].message, /^Attach \(channel 2\): /)
+  assert.doesNotMatch(audit.findings[0].message, /^Attach: /)
+})
+
+test('#1204 each channel is read against the version that decoded it', () => {
+  // One stream, two versions, and a rule that answers differently: a player body's entity type is
+  // a number the two trees disagree about, so the same frame is a player's spawn in 26.2 and a
+  // mob's in 26.1. A walk that read one version for every channel would report both bodies or
+  // neither, and this case fails either way.
+  const playerIn262 = playerEntityTypeFor('26.2')
+  assert.notEqual(playerIn262, playerEntityTypeFor('26.1'), 'the two trees state different ids for a player body')
+  const frames = [login(6), spawn(7, PUPPET, playerIn262)]
+
+  const audit = auditClientChannels([
+    { label: 'Attach', version: '26.1', frames },
+    { label: 'Second', version: '26.2', frames }
+  ])
+  assert.equal(audit.ok, false)
+  assert.deepEqual(audit.findings.map(entry => entry.channel), ['Second'],
+    'the body needs a tab-list entry in 26.2 and is a mob in 26.1')
+  assert.equal(audit.findings[0].rule, 'player-info-pairing')
 })

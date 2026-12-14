@@ -454,8 +454,9 @@ function attachFacts (record) {
     // and one key of `entities`, so a key the cache or the summary grew reached the pod log
     // and no page. The groups are kept whole now, which is what the doc guard and
     // `GET /api/puppets/<name>` read; the view draws the fields docs/telemetry.md names,
-    // under its own words. `entities.withoutSpawn` is #213's defect measured: a body the
-    // client was told about and never saw appear, and the view says so beside the number.
+    // under its own words. `entities.withoutSpawn` is #213's defect measured: a body frame the
+    // replay withheld because the stream never spawns that body, so no client is told about one,
+    // and the view says so beside the number (#1204).
     domains: pickCounters(record.domains),
     entities: pickCounters(record.entities),
     players: pickCounters(record.players),

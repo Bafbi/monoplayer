@@ -20,6 +20,13 @@
 // live backend never sends the finish, and a replay must not open a screen it cannot
 // dismiss.
 //
+// A frame about one body whose body this stream never creates is withheld too (#1204):
+// the client resolves the id, finds nothing, and logs "Skipping Entity with id". The
+// bodies a stream creates are the login's own and every spawn it carries, which is the
+// same rule as the batch's — a frame whose record the stream never made is not replayed.
+// The set of frames that means is stated beside the set, with the frames it leaves out and
+// why, because "every frame about a body" is a wider claim than this module makes.
+//
 // Never replayed, by cache and (defensively) here: frames the clientbound
 // policy marks not replayable — per-leg mechanics, live-only chat, and blocked
 // connection control (transfer, cookies, dialogs, kick). A replayed transfer
@@ -420,6 +427,37 @@ export const ENTITY_GENERIC_FRAMES = new Set([
   'set_passengers'
 ])
 
+// #1204: the body frames this replay withholds when the stream never creates their body. It is one
+// list with `ENTITY_REFERENCE_FRAMES` in test/support/client-frame-audit.js, which is the family
+// the client's own line names ("Skipping Entity with id"): the audit asks a frame about a body the
+// stream never made, and this withholds it. The two are spelled twice because no product module can
+// import test/support, and they are the same family.
+//
+// What is deliberately not here, so the claim above is not wider than the list:
+//   - a frame that names a list, `entity_destroy`. A client removes the ids it has and says nothing
+//     about the others, so withholding a list would be a rule about a line nobody writes.
+//   - the frames a client applies without a line when it holds no body: `entity_effect`,
+//     `remove_entity_effect`, `entity_sound_effect`, `hurt_animation`, `entity_status`,
+//     `damage_event`, `face_player`, and `entity_update_attributes`, `entity_equipment`,
+//     `sync_entity_position` from the rings beside this one. Nothing observed says a client refuses
+//     them, so no rule of the audit's names them and this module does not withhold them. #1216 is
+//     the ticket that would take that class, one observation at a time.
+const ENTITY_SUBJECT_FRAMES = new Set([
+  'animation',
+  'attach_entity',
+  'entity_head_rotation',
+  'entity_look',
+  'entity_metadata',
+  'entity_move_look',
+  'entity_teleport',
+  'entity_velocity',
+  'rel_entity_move',
+  'set_passengers'
+])
+
+// The login frame, whose entity is the one body a client has before any spawn arrives.
+const LOGIN_FRAME = 'login'
+
 // Cache entries in replay order.
 //
 // Every section replays where the header documents it, except that the frames in
@@ -444,9 +482,10 @@ export const ENTITY_GENERIC_FRAMES = new Set([
 // parity expectation gets the same square the stream was given: the cut the core
 // publishes carries the snapshot and the pose as two fields, and the rungs spread the pose
 // onto the snapshot they hand `state-parity`.
-export function replayFrames (snapshot, { includeConfig = true, pose = undefined } = {}) {
+export function replayFrames (snapshot, { includeConfig = true, pose = undefined, withheld = null } = {}) {
   if (!snapshot || typeof snapshot !== 'object') throw new TypeError('snapshot is required')
   if (typeof includeConfig !== 'boolean') throw new TypeError('includeConfig must be a boolean')
+  if (withheld !== null && !Array.isArray(withheld)) throw new TypeError('withheld must be an array when it is given')
 
   const squarePose = pose === undefined ? (snapshot.pose ?? null) : pose
 
@@ -472,9 +511,57 @@ export function replayFrames (snapshot, { includeConfig = true, pose = undefined
     frames.push(...(snapshot[section] ?? []))
   }
   return placePlayerEntries(
-    declareViewSquare(withholdUnclosedBatchStarts(frames), squarePose, snapshot.viewRadius ?? null),
+    declareViewSquare(
+      withholdUnclosedBatchStarts(withholdUnspawnedBodies(frames, withheld)),
+      squarePose,
+      snapshot.viewRadius ?? null
+    ),
     snapshot[PLAYER_ENTRY_SECTION] ?? []
   )
+}
+
+// #1204: every frame about a body this stream never creates is withheld.
+//
+// The entity ring is bounded (#213), so a session that lived long enough holds a
+// `entity_metadata` for a body whose spawn it no longer has, and a backend can state one for a
+// body this client was never shown. A vanilla client answers either with "Skipping Entity with
+// id" in its own log and drops the frame: nothing is drawn, nothing is stored, and the frame is
+// a line. The batch rule above withholds a frame the client cannot use for the same reason, and
+// this is that rule for a body.
+//
+// The bodies a stream creates are the login's own — the client has it before any spawn — and
+// every spawn the stream carries, read in the stream's order, so a frame that arrives before
+// its body's spawn is withheld and one after it is kept. A frame whose id cannot be read is
+// kept: a frame nobody can attribute is not evidence of a missing body.
+// `withheld` is the caller's array, when it has one: `replay-summary` counts the frames this
+// pass takes, and a reader of that count should not have to infer it from the absence of a frame
+// in a second module's output.
+function withholdUnspawnedBodies (frames, withheld = null) {
+  const created = new Set()
+  const kept = []
+  for (const frame of frames) {
+    const name = frame?.name
+    const id = entityIdOf(frame?.data)
+    if (name === LOGIN_FRAME || SPAWN_FRAMES.has(name)) {
+      if (id !== null) created.add(id)
+      kept.push(frame)
+      continue
+    }
+    if (ENTITY_SUBJECT_FRAMES.has(name) && id !== null && !created.has(id)) {
+      if (withheld !== null) withheld.push(frame)
+      continue
+    }
+    kept.push(frame)
+  }
+  return kept
+}
+
+// An entity id as a comparison key, because a fixture that writes 55 and a decode that writes
+// '55' are one body and not two. Exported for replay-summary, which counts the frames this
+// withhold takes and must agree with it about which body a frame names.
+export function entityIdOf (data) {
+  const id = data?.entityId
+  return id === undefined || id === null ? null : String(id)
 }
 
 // Two lists, each already in capture order, merged into one. A frame without a

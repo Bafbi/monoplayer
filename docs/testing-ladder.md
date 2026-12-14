@@ -663,9 +663,16 @@ first dial and its target warms in five seconds.
   `entities.replayed`. One `entity_metadata` for an id nothing spawned then
   enters the state cache, written through the fake's own server because the cache
   cannot tell it apart from a window that evicted the spawn. The next attach
-  reports `entities.withoutSpawn` 1, the same body count, and one more entity
-  frame in `domains.entities`. Every field the record calls a count is an
-  integer, and `domains` adds up to `replayed`, the number the attach stream
+  reports `entities.withoutSpawn` 1, the same body count, the same entity frames
+  in `domains.entities`, and no metadata frame at all on that client's socket.
+
+  Since #1204 the number is what the replay **withheld** and not what it sent: the
+  attach stream drops a body frame whose body it never spawns, because a client
+  answers one with *Skipping Entity with id* and drops it. The count is read from
+  the snapshot and compared with the frames the replay carried, so it still names
+  #213's defect at the join the defect is still visible at, and the client is no
+  longer told about a body it never saw appear. Every field the record calls a count
+  is an integer, and `domains` adds up to `replayed`, the number the attach stream
   wrote on that snapshot. The cut beside this record is the core's `attach` event,
   not this record (#683, see N13).
 - `O51` the entity domain is bounded by entity, not by frame arrival (#213). A
@@ -1577,6 +1584,41 @@ first dial and its target warms in five seconds.
   `test/ladder/client-frame-audit.test.js`, which cases each rule against the frame its
   warning is about, and by the real landing in `test/legs/spectator-frames.test.js`, which
   audits a landed spectator's real frames and then breaks that stream on purpose.
+
+- `O82` every frame every client the run opened received passes the client's own rules, and
+  every channel that received a frame was read (#1204). `O81` audits one client, the first one,
+  and the run opens more than one: a frame a leg sends to a spectator, to a picker client, or to
+  a holder on a kept connection passed no rule until this walk.
+
+  The recording is one listener per client at its creation, inside the rung's own `createBot`,
+  so a client is audited by existing: a new call site needs no second edit, and no site can be
+  forgotten. The clients a lane opens are recorded at the call the rung makes for them
+  (`laneClient`), because the lane opens its own.
+
+  A failure names the client, then the frame: `Attach (channel 13): operation-without-record at
+  frame 12 (scoreboard_score): …`. The label is the username the front knows the client by, and
+  the channel is the position the run opened it at: thirteen clients of this rung are called
+  Attach, and a frame's position restarts at every channel, so the label alone would not say
+  which stream a finding is about.
+
+  Each channel is read at the version that decoded it, and not at one version for the run: the
+  picker clients speak 26.2 while the rung's own speak 26.1, and a rule reading the wrong table
+  would be reading another version's fields.
+
+  A channel that received nothing is a fact about the run and not a pass: the answer names it
+  in `empty`, counts it out of `audited`, and a run where nothing arrived is the audit over
+  nothing, which fails. A channel in that list is a join the front refused, or a picker client
+  that answered a dialog and never left configuration; the record names each one, so a reader
+  can see which clients the run got no play stream from. The walk runs last, because a channel is
+  only complete once the run has stopped writing into it.
+
+  What it caught on the way in, two kinds of thing: the entry a landing's virtual body needs,
+  which was a fixture's — a client drops a `spawn_entity` that names a player it holds no
+  `player_info` entry for, and this rig's fake backend never listed the puppet, so the body
+  arrived with no entry before it, and the fixture now states that entry at the first landing
+  (O60's) the way a backend lists its players after its play login — and a frame the product
+  actually sent, an `entity_metadata` for a body the attach stream never spawns, which the
+  replay withholds now (`replayFrames`, and O50 reads the record of the one it took).
 
 ## The client parity rung
 

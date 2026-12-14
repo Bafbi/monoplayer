@@ -685,7 +685,10 @@ test('a body that never spawned is named as the defect it is', async () => {
   try {
     const page = await (await fetch(url + '/')).text()
     assert.match(page, /bodies without a spawn/)
-    assert.match(page, /a client was told about a body it never saw appear/)
+    // #1204: the count is what the replay withheld, so the sentence names the withholding and
+    // no longer claims a client was told about the body.
+    assert.match(page, /withheld: a frame for a body this stream never spawns/)
+    assert.doesNotMatch(page, /a client was told about a body it never saw appear/)
   } finally {
     await close()
   }

@@ -628,3 +628,43 @@ test('#1027 still holds: a player_info frame in a cached section is not replayed
   assert.equal(adds.length, 1, 'only the held add')
   assert.equal(adds[0].buffer, shot.players[0].buffer, 'and it is the holder\'s own bytes, not a rebuilt frame')
 })
+
+// #1204: a body frame for a body the replay never spawns.
+//
+// The live backend sends `entity_metadata` for an entity whose spawn the cache no longer holds
+// (its entity ring is bounded, #213) and for one this session never saw appear. A replay that
+// carries such a frame hands the client a line it can only log — "Skipping Entity with id" —
+// and drops it, which is the class #1201's audit walks and #1204's whole-run walk found on the
+// second attach of the offline rung.
+//
+// The rule is the one every other withholding pass here states: a frame whose record the stream
+// never creates is not replayed. The body the login names is a body the client has, and a body a
+// spawn creates is one too, so only the frames naming neither are withheld.
+test('#1204 the replay withholds a body frame for a body it never spawns', () => {
+  const entry = (name, data = {}) => ({ name, buffer: b(name), data })
+  const snapshot = {
+    config: [],
+    prefix: [entry('login', { entityId: 42 }), entry('spawn_entity', { entityId: 7 })],
+    chunks: [],
+    blocks: [],
+    entities: [
+      entry('entity_metadata', { entityId: 7 }),
+      entry('entity_metadata', { entityId: 55 }),
+      entry('entity_teleport', { entityId: 42 })
+    ],
+    inventories: [],
+    latest: [],
+    generic: [entry('rel_entity_move', { entityId: 99 })]
+  }
+
+  assert.deepEqual(
+    replayFrames(snapshot).map(frame => [frame.name, frame.data?.entityId ?? null]),
+    [
+      ['login', 42],
+      ['spawn_entity', 7],
+      ['entity_metadata', 7],
+      ['entity_teleport', 42]
+    ],
+    'the body the login names and the body a spawn creates keep their frames; the two bodies the stream never created lose theirs'
+  )
+})
