@@ -723,8 +723,8 @@ unclaimed, which is a body a client may watch.
   no claim recorded: the body was driven by a player the claim registry had never
   heard of, and nobody could watch it. A lane without the picker is unchanged, and no
   deployed lane is that since #579: the live lane serves one too.
-- **A row says what a chooser needs (#259, #1209).** The row carries the body's state
-  (claimed, unclaimed, available, or down), the driver's name from the claim, and how
+- **A row says what a chooser needs (#259, #1209, #1223).** The row carries the body's state
+  (claimed, unclaimed, available, down, or connecting), the driver's name from the claim, and how
   many channels on that body are spectators. A row is read at every dialog, so a claim
   made a moment ago is on the next one. A body the lane serves and has up with nobody
   holding it is `unclaimed`, which is the state a spectator can join. A row the lane
@@ -734,6 +734,16 @@ unclaimed, which is a body a client may watch.
   reasons: a claim is recorded on that body and its dial did not land, or this lane holds
   a body that is not this row. It names no driver, because a driver's name is a fact
   about a body that is up.
+- **A row for a body still coming up says `connecting` (#1223).** The body is one this lane
+  has not let go of and has not brought up: a session in `boot`, `configuring`,
+  `transferring` or `reconnecting`, or a dial still in flight. A claim on it is not refused:
+  the lane carries on with that body, so the word tells the player to wait, and the lane's own
+  refusal says the same thing in a sentence (`spectateRefusalText`, `body_not_warm`: "still
+  connecting"). It read `down` before #1223, which spelled the one state a player is told to
+  wait out as the one they are told to give up on: a cold start on the live lane is about 90 s,
+  long enough to read the wrong word and quit. The fact is the session's own, read through
+  `bodyAvailability` so the row and the claim answer it once (`bodyServed` in
+  `src/service/monoplayer.js`).
 - **An unreadable answer is refused, never guessed at (#266).** `readServerAction`
   returns a reason rather than a null: `not_a_click`, `unknown_id`, `malformed` or
   `unknown_verb`. The exit is none of those: it is not a verb and refuses nothing, so
