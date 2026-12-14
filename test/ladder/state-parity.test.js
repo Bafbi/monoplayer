@@ -462,7 +462,7 @@ test('snapshotFrames order matches join-synth.synthAttach, move frames merged in
     'spawn_entity', 'rel_entity_move', 'entity_metadata',
     'window_items', // inventories
     'held_item_slot', // latest
-    'update_health' // generic, which keeps its place
+    'update_health' // latest: the live health name
   ]
   assert.deepEqual(snapshotFrames(snapshot).map(frame => frame.name), expected)
 

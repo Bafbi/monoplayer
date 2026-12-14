@@ -35,15 +35,18 @@
 const POSITION_DELTA_UNITS = 1 / 4096
 const ANGLE_DEGREES = 360 / 256
 
-const LATEST_FRAMES = new Set([
-  'health',
-  'update_health', // 26.1 name; the cache classifies it as generic, state is the same
-  'food',
+// The names whose newest frame is the whole state, mirroring the cache's `latest`
+// domain. `test/core/cache-equivalence.test.js` holds this list to the cache's
+// `LATEST_FRAMES`, so a name added on either side fails there (#1217). The merge
+// below is per name; the cache keys `game_state_change` per kept reason, and
+// src/ladder/state-parity.js (`UNPARITY.latest`) states that difference and says
+// neither shape is compared.
+export const LATEST_FRAMES = new Set([
+  'update_health', // 26.x: the health, food and saturation triple, held in `latest` (#1217)
   'experience',
   'abilities',
   'held_item_slot',
   'game_state_change',
-  'entity_event',
   'advancements'
 ])
 

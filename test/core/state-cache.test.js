@@ -43,7 +43,10 @@ test('classification: chunk/block/entity/inventory/latest/generic domains', () =
   assert.equal(classifyPlay('block_update').domain, 'block')
   assert.equal(classifyPlay('entity_metadata').domain, 'entity')
   assert.equal(classifyPlay('window_items').domain, 'inventory')
-  assert.equal(classifyPlay('health').domain, 'latest')
+  assert.equal(classifyPlay('update_health').domain, 'latest')
+  // #1217: `health` is the fixture spelling, not the live name, so it holds no
+  // latest slot and falls to the generic ring where a fixture's frame belongs.
+  assert.equal(classifyPlay('health').domain, 'generic')
   assert.equal(classifyPlay('sound_effect').domain, 'generic')
   // #1028: the spelling the fakes use follows the family. `bossbar` is the
   // same state as the blocked `boss_bar`, so a fake that still sends it is
@@ -393,12 +396,12 @@ test('inventory replay keeps the full window frame and the slots changed after i
 test('latest domain keeps one newest frame per volatile name', () => {
   const cache = createStateCache()
   cache.push('play', 'chunk_batch_finished', buf('warm'))
-  cache.push('play', 'health', buf('hp20'), { health: 20 })
-  cache.push('play', 'health', buf('hp17'), { health: 17 })
+  cache.push('play', 'update_health', buf('hp20'), { health: 20 })
+  cache.push('play', 'update_health', buf('hp17'), { health: 17 })
   cache.push('play', 'abilities', buf('ab1'), {})
   const latest = cache.snapshot().latest
   assert.equal(latest.length, 2)
-  assert.equal(latest.find(f => f.name === 'health').buffer.toString(), 'cache:hp17')
+  assert.equal(latest.find(f => f.name === 'update_health').buffer.toString(), 'cache:hp17')
   assert.equal(cache.stats().sizes.latest, 2)
 })
 
@@ -601,7 +604,7 @@ test('restore puts a snapshot back exactly, warm and sequence numbers included',
   cache.push('play', 'block_update', buf('block'), { location: { x: 1, y: 0, z: 1 } })
   cache.push('play', 'window_items', buf('window'), { windowId: 0 })
   cache.push('play', 'set_slot', buf('slot'), { windowId: 0, slot: 40 })
-  cache.push('play', 'health', buf('health'), { health: 20 })
+  cache.push('play', 'update_health', buf('health'), { health: 20 })
   cache.push('play', 'sound_effect', buf('sound_effect'), { uuid: 'b1' })
   cache.push('play', 'map_chunk', buf('chunk'), { x: 0, z: 0 })
   cache.push('configuration', 'registry_data', buf('registry'), {})
@@ -623,7 +626,7 @@ test('restore puts a snapshot back exactly, warm and sequence numbers included',
     before.prefix.map(entry => entry.name)
   )
   assert.deepEqual(after.blocks.map(entry => entry.name), ['block_update'])
-  assert.deepEqual(after.latest.map(entry => entry.name), ['health'])
+  assert.deepEqual(after.latest.map(entry => entry.name), ['update_health'])
   assert.deepEqual(after.generic.map(entry => entry.name), ['sound_effect'])
   assert.deepEqual(after.inventories.map(entry => entry.name), ['window_items', 'set_slot'])
   assert.deepEqual(after.chunks.map(entry => entry.data.x), [0])
@@ -1061,9 +1064,9 @@ test('#1218 a frame with no reason keeps no slot: a frame this cache cannot name
 test('#1213 the order a name without a selector replays in is the one it had before', () => {
   const cache = createStateCache()
   cache.push('play', 'chunk_batch_finished', buf('warm'), {})
-  cache.push('play', 'health', buf('hp-20'), { health: 20 })
+  cache.push('play', 'update_health', buf('hp-20'), { health: 20 })
   cache.push('play', 'abilities', buf('abilities'), {})
-  cache.push('play', 'health', buf('hp-17'), { health: 17 })
+  cache.push('play', 'update_health', buf('hp-17'), { health: 17 })
 
   // The domain replayed its keys in write order before #1213, and a key's write is
   // its newest frame. Ordering by the capture sequence each slot carries is that
@@ -1071,7 +1074,7 @@ test('#1213 the order a name without a selector replays in is the one it had bef
   assert.deepEqual(
     cache.snapshot().latest.map(entry => entry.buffer.toString()),
     ['cache:abilities', 'cache:hp-17'],
-    'health was written last, so health replays last, exactly as it did before'
+    'update_health was written last, so it replays last, exactly as it did before'
   )
 })
 
@@ -1085,7 +1088,7 @@ test('#1213 a restore puts every kept reason back in its own slot, and no played
   cache.push('play', 'game_state_change', buf('adventure'), { reason: MODE_CHANGED, gameMode: ADVENTURE })
   cache.push('play', 'game_state_change', buf('chunk-wait'), { reason: CHUNK_WAIT, gameMode: 0 })
   cache.push('play', 'game_state_change', buf('respawn-screen'), { reason: RESPAWN_SCREEN, gameMode: 0 })
-  cache.push('play', 'health', buf('hp'), { health: 20 })
+  cache.push('play', 'update_health', buf('hp'), { health: 20 })
   const before = cache.snapshot()
 
   cache.reset()

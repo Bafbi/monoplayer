@@ -258,6 +258,10 @@ _Avoid_: frame cache, buffer, ring
 One addressable piece of one entity's cached state: a metadata index, one effect, the removal, or one other entity frame that carries a whole value. A slot holds the newest raw frame for its key, so an attach replays each piece once, at its last value, and an entity always replays beside the spawn that gave it a model. An effect's slot takes the newest frame about that effect, so it holds either the add or a removal (#222).
 _Avoid_: entry, cell, field
 
+**Latest slot**:
+One addressable piece of the state cache's `latest` domain. It holds the newest frame for one name, or for one value of a name's selector, such as one `game_state_change` reason. Writing a slot replaces the frame it holds, so a later statement of the same name, or of the same selector value, supersedes the earlier one. A reason the client plays keeps no slot (#1218), and a frame whose selector field is missing shares one slot with the frames of that shape. The bound is per name, so a stream under another name cannot evict it. Which names hold a slot, and which of them a selector divides, are declared in `LATEST_ONE_PER_PLAYER` and `LATEST_SELECTORS` (`src/core/state-cache.js`), each with the reason it is there.
+_Avoid_: cache entry, latest frame, key
+
 **Join prefix**:
 The ordered frames of a join, captured verbatim until warm, that every later attach replays in the same order.
 _Avoid_: login prefix, join sequence

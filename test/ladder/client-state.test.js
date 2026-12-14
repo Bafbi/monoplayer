@@ -190,8 +190,8 @@ test('a delta for an entity with no position on record is ignored', () => {
 
 test('latest keeps the newest frame per name; held_item_slot updates selectedSlot', () => {
   const state = createClientState()
-  applyFrame(state, { name: 'health', data: { health: 20, food: 20, foodSaturation: 5 } })
-  applyFrame(state, { name: 'health', data: { health: 17, food: 18, foodSaturation: 4 } })
+  applyFrame(state, { name: 'update_health', data: { health: 20, food: 20, foodSaturation: 5 } })
+  applyFrame(state, { name: 'update_health', data: { health: 17, food: 18, foodSaturation: 4 } })
   applyFrame(state, { name: 'abilities', data: { flags: 0, flyingSpeed: 0.05, walkingSpeed: 0.1 } })
   applyFrame(state, { name: 'held_item_slot', data: { slot: 3 } })
   applyFrame(state, { name: 'held_item_slot', data: { slot: 4 } })
@@ -199,7 +199,7 @@ test('latest keeps the newest frame per name; held_item_slot updates selectedSlo
   const snapshot = stateSnapshot(state)
   assert.equal(snapshot.latest.length, 3)
   assert.deepEqual(
-    snapshot.latest.find(frame => frame.name === 'health').data,
+    snapshot.latest.find(frame => frame.name === 'update_health').data,
     { health: 17, food: 18, foodSaturation: 4 }
   )
   assert.equal(snapshot.selectedSlot, 4)
@@ -232,9 +232,9 @@ test('applyFrames applies in order', () => {
   const state = applyFrames(createClientState(), [
     windowItems(0, 1, [item(1)]),
     setSlot(0, 1, 0, item(2)),
-    { name: 'health', data: { health: 10 } }
+    { name: 'update_health', data: { health: 10 } }
   ])
   const snapshot = stateSnapshot(state)
   assert.deepEqual(snapshot.windows[0].slots, [{ slot: 0, item: item(2) }])
-  assert.deepEqual(snapshot.latest, [{ name: 'health', data: { health: 10 } }])
+  assert.deepEqual(snapshot.latest, [{ name: 'update_health', data: { health: 10 } }])
 })
