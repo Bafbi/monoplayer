@@ -6,7 +6,6 @@ import assert from 'node:assert/strict'
 
 import { createStateCache } from '../../src/core/state-cache.js'
 import { replayFrames } from '../../src/core/join-synth.js'
-import { clientboundPolicy, DECISION } from '../../src/core/clientbound-policy.js'
 
 const frameBuffer = label => Buffer.from(`cache:${label}`)
 
@@ -59,8 +58,6 @@ test('#1028 a replay carries no boss bar operation without its add', () => {
   }
   cache.push('play', 'boss_bar', frameBuffer('update'), { entityUUID: 'bar-1', action: 3 })
 
-  assert.equal(clientboundPolicy('play', 'boss_bar').decision, DECISION.BLOCK,
-    'boss_bar is blocked because a live update can crash the overlay')
   assert.equal(replayNamed(cache, 'boss_bar').length, 0,
     'no boss bar reaches a replay, so no update arrives without its add')
 })

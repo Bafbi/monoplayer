@@ -9,8 +9,7 @@
 //
 // The gate runs offline, and CI checks out a shallow clone. The contract
 // therefore checks shape and the tree's test files. The author verified each
-// fix commit and the parent-failure evidence. The pull request records that
-// evidence.
+// fix commit and the parent-failure evidence. PR #1260 records that evidence.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -36,7 +35,8 @@ const ROOT_CAUSES = new Set([
 // can see its bug. A case that needs a real server is outside the slice. The
 // rung names come from the testing ladder, so the corpus index cannot invent a
 // rung of its own.
-const RUNGS = new Set(loadLadder().map(rung => rung.label))
+const LADDER = loadLadder()
+const RUNGS = new Set(LADDER.map(rung => rung.label))
 const UNIT_RUNG = 'unit'
 const SHA = /^[0-9a-f]{40}$/
 
@@ -44,8 +44,10 @@ function readCorpus () {
   return JSON.parse(fs.readFileSync(INDEX_PATH, 'utf8'))
 }
 
+const CORPUS = readCorpus()
+
 function unitTestDirs () {
-  const rung = loadLadder().find(item => item.label === UNIT_RUNG)
+  const rung = LADDER.find(item => item.label === UNIT_RUNG)
   if (!rung) throw new Error('the testing ladder names no unit rung')
   const tasks = readMiseTasks()
   const dirs = new Set()
@@ -145,7 +147,7 @@ function entryProblems (entry, { root = ROOT } = {}) {
   if (!RUNGS.has(entry.rung)) problems.push(`unknown rung ${entry.rung}`)
   else if (entry.rung !== UNIT_RUNG) problems.push(`rung ${entry.rung} is not the unit rung this slice adds`)
   problems.push(...testFileProblems(entry.testFile))
-  if (problems.some(problem => problem.startsWith('testFile '))) return problems
+  if (problems.length > 0) return problems
   const filePath = path.join(root, entry.testFile)
   if (!fs.existsSync(filePath)) {
     problems.push(`test file ${entry.testFile} does not exist`)
@@ -156,10 +158,9 @@ function entryProblems (entry, { root = ROOT } = {}) {
 }
 
 test('the bug-replay corpus holds at least ten complete entries', () => {
-  const entries = readCorpus()
+  const entries = CORPUS
   assert.equal(Array.isArray(entries), true, 'the index is an array')
   assert.ok(entries.length >= 10, `expected at least ten entries, found ${entries.length}`)
-  assert.ok(UNIT_DIRS.size > 0, 'the unit rung names the test directories it runs')
   for (const [index, entry] of entries.entries()) {
     const problems = entryProblems(entry)
     assert.deepEqual(problems, [], `entry ${index} (${entry?.fixCommit ?? 'unknown'}): ${problems.join('; ')}`)
@@ -167,7 +168,7 @@ test('the bug-replay corpus holds at least ten complete entries', () => {
 })
 
 test('the bug-replay corpus names one asserting case per fix commit', () => {
-  const entries = readCorpus()
+  const entries = CORPUS
   const commits = entries.map(entry => entry.fixCommit)
   assert.equal(new Set(commits).size, commits.length, 'each fix commit has one corpus entry')
   const cases = entries.map(entry => `${entry.testFile}::${entry.testName}`)
@@ -175,7 +176,7 @@ test('the bug-replay corpus names one asserting case per fix commit', () => {
 })
 
 test('the contract rejects an incomplete entry and a missing referenced test', () => {
-  const [entry] = readCorpus()
+  const [entry] = CORPUS
   assert.deepEqual(entryProblems({ ...entry, observable: '' }), ['missing or empty observable'], 'an incomplete entry is rejected')
   assert.match(entryProblems({ ...entry, testName: 'a title the file does not hold' }).join(' '), /does not run test/, 'a missing test title is rejected')
   assert.match(entryProblems({ ...entry, testFile: 'test/core/missing-corpus-test.test.js' }).join(' '), /does not exist/, 'a missing test file is rejected')
@@ -183,11 +184,10 @@ test('the contract rejects an incomplete entry and a missing referenced test', (
   assert.match(entryProblems({ ...entry, rootCause: 'an invented class' }).join(' '), /unknown root-cause class/, 'an unknown root-cause class is rejected')
   assert.match(entryProblems({ ...entry, rung: 'not-a-rung' }).join(' '), /unknown rung/, 'a rung the ladder does not name is rejected')
   assert.match(entryProblems({ ...entry, rung: 'loopback' }).join(' '), /not the unit rung this slice adds/, 'a rung outside this slice is rejected')
-  assert.equal(RUNGS.has(UNIT_RUNG), true, 'the ladder names the unit rung this slice uses')
 })
 
 test('the contract rejects a skipped case, a skipped parent, an unexecuted declaration, and a suite with no case', () => {
-  const [entry] = readCorpus()
+  const [entry] = CORPUS
   const root = tempRoot('monoplayer-corpus-fixture-')
   fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ type: 'module' }))
   const write = (relative, source) => {

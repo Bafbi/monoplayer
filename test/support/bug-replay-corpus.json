@@ -32,8 +32,8 @@
     "rung": "unit",
     "testFile": "test/core/bug-replay-corpus.test.js",
     "testName": "#1028 a replay carries no boss bar operation without its add",
-    "input": "a cache bounded to four generic frames holding a warm marker, a boss_bar add, five sound_effect frames that evict the add, then a boss_bar update",
-    "observable": "clientboundPolicy blocks boss_bar and the replay contains no boss_bar frame, so no update arrives without its add"
+    "input": "a cache bounded to four generic frames holding a warm marker, a boss_bar add, five sound_effect frames, then a boss_bar update",
+    "observable": "the replay contains no boss_bar frame, so no update arrives without its add"
   },
   {
     "fixCommit": "8222da4ec52e3ea6e38e15b77990190dc4df279e",
