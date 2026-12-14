@@ -613,6 +613,7 @@ test('#597 a claim on a served body reads as one snapshot', async () => {
     body,
     server: CLAIMED_BODY.target,
     state: 'warm',
+    move: { phase: 'idle', kind: null, restorePending: false },
     claim: { body, server: body, holder: 'holder-4', name: 'Pilot', at: 0 },
     spectators: 0,
     warm: true

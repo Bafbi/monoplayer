@@ -869,32 +869,17 @@ export function createMonoplayer ({
   // The default path: a backend start_configuration ends the leg, and the end
   // handler turns that into a kick with the reconfiguration reason.
   let reconfigureRequested = false
-  // #22: the same-connection reconfiguration. `move` owns the pre-transfer
-  // snapshot and the session transitions; `moveKind` names the move while it
-  // is in flight. `clientReconfiguring` says the client is in its own
-  // configuration phase on the connection it kept, `targetLoginReady` that the
-  // new session's play login has landed, and `attachedName` the human the
-  // replay is built for.
+  // #22/#628: the move coordinator. `move` owns the pre-transfer snapshot, the
+  // session transitions and every move-scoped view: kind, phase, restore
+  // pending, the client's configuration round, the target's play login and the
+  // wait for terrain. `attachedName` is the human the replay is built for.
   let move = createTransfer({ session, cache })
-  let moveKind = null
-  // #260: the body a kept move started on. Its snapshot is that body's state, so a
-  // target that fails leaves the snapshot there and the returning dial starts
-  // another body's session.
-  let moveBody = null
-  let clientReconfiguring = false
-  let targetLoginReady = false
-  let restoreReplayPending = false
-  // The client left play for this move at some point. It stays true after the
-  // client finishes the target's configuration, so a failure after that still
-  // restores a configuration round instead of a play state the client no
-  // longer holds.
-  let clientLeftPlay = false
+  // #628: the record's attempt id is unique across coordinator replacements, so
+  // the service numbers the attempts it starts.
+  let moveAttemptId = 0
   // The deadline for a client's configuration round: a server that restarts
   // configuration and sends nothing must not freeze the human forever.
   let reconfigurationTimer = null
-  // #87: the move's completion is waiting for the target's first terrain frame,
-  // so the wait is logged once and not once per play frame.
-  let reconfigurationWaitingWorld = false
   let attachedName = null
   // #99: the human's UUID, which the front verified before it attached. It is
   // the profile the skin frame names, and the attach path is the only place it
@@ -1488,7 +1473,7 @@ export function createMonoplayer ({
     // A client following a move is in the same configuration phase (#22), so a
     // gate the target asks reaches it there.
     if (state === 'configuration') {
-      return attached && (session.state === STATES.CONFIGURING || clientReconfiguring)
+      return attached && (session.state === STATES.CONFIGURING || move.clientReconfiguring)
     }
     return false
   }
@@ -1670,11 +1655,11 @@ export function createMonoplayer ({
   // be skipped when the next connect replaces the client first.
   function teardownBackend ({ reason, kickReason = 'backend_disconnected', retainFront = false } = {}) {
     // #1095: whether the client's session continues onto another server, which is a followed
-    // transfer and not a session ending. The service's own two fields say so, and a move sets
-    // one or both: a follow with no driver on the body has only its target (`pendingTransfer`),
-    // and a follow that keeps the client's connection has its kind as well (`moveKind`). Read
-    // before the branches below, one of which discards the move.
-    const followedTransfer = pendingTransfer !== null || moveKind !== null
+    // transfer and not a session ending. A follow with no driver on the body has only its
+    // target (`pendingTransfer`), and a follow that keeps the client's connection has the
+    // coordinator's kind as well (#628). Read before the branches below, one of which discards
+    // the move.
+    const followedTransfer = pendingTransfer !== null || move.kind !== null
     // Per-connection client identity (#17/#18): the next connection announces
     // its own brand and learns its own view distance. The human's client
     // information survives, because the human is still the one playing.
@@ -1706,14 +1691,10 @@ export function createMonoplayer ({
     // A move that reaches an ordinary teardown has already lost its client:
     // the snapshot is no longer a state anyone holds. A retained teardown is
     // the move itself and keeps it.
-    if (!retainFront && moveKind !== null) {
-      log('moveAbandonedByTeardown', { kind: moveKind, reason })
+    if (!retainFront && move.kind !== null) {
+      const kind = move.kind
+      log('moveAbandonedByTeardown', { kind, reason })
       move.discard()
-      moveKind = null
-      clientReconfiguring = false
-      clientLeftPlay = false
-      targetLoginReady = false
-      restoreReplayPending = false
       clearReconfigurationTimer()
     }
     if (session.state === STATES.RECONNECTING) {
@@ -1727,7 +1708,7 @@ export function createMonoplayer ({
     // under a transfer nobody sent. A retained teardown with no move is still the
     // followed-transfer path it has always been.
     log('cacheReset', {
-      reason: retainFront ? (moveKind ?? 'transfer') : 'backend_down',
+      reason: retainFront ? (move.kind ?? 'transfer') : 'backend_down',
       backendLogins: session.backendLogins
     })
     // #22: a client following a move keeps its connection and the session
@@ -1816,7 +1797,7 @@ export function createMonoplayer ({
     if (!valid) return refuseTransfer('invalid_target', host, port, valid)
     // One move at a time: a second transfer during a reconfiguration would
     // tear down the connection the first move is holding.
-    if (moveKind !== null) return refuseTransfer('in_flight', host, port, true)
+    if (move.kind !== null) return refuseTransfer('in_flight', host, port, true)
     // A client that is still finishing its own configuration cannot start a
     // second one, and the move would write play frames into it. The puppet
     // stays where it is instead.
@@ -1878,17 +1859,11 @@ export function createMonoplayer ({
     // state. #1248: this is the one entry point for a kept move, so a
     // reconfiguration binds the active cache too.
     if (moveCanBeReplaced()) move = createTransfer({ session, cache })
-    const begun = move.begin({ target, kind, reason })
+    const attemptId = moveAttemptId + 1
+    const begun = move.begin({ target, kind, reason, origin: activeBody, attemptId })
     if (begun.began !== true) return { began: false, reason: begun.reason }
-    // #260: the snapshot the move now holds is this body's state.
-    moveBody = activeBody
-    moveKind = kind
-    clientReconfiguring = false
-    clientLeftPlay = false
-    targetLoginReady = false
-    restoreReplayPending = false
+    moveAttemptId = attemptId
     frontPlayReady = false
-    reconfigurationWaitingWorld = false
     // #87: the loading screen starts on the intent, not on the target's first
     // configuration frame. The client enters its own configuration phase now,
     // so it stops dropping serverbound frames into a play session that no
@@ -1924,9 +1899,10 @@ export function createMonoplayer ({
   // target that never answers costs no reconfiguration at all and the client
   // never leaves play.
   function startClientReconfiguration () {
-    if (moveKind === null || clientReconfiguring) return { started: false, reason: 'not_moving' }
+    const kind = move.kind
+    if (kind === null || move.clientReconfiguring) return { started: false, reason: 'not_moving' }
     const started = typeof frontLeg.startReconfiguration === 'function'
-      ? frontLeg.startReconfiguration({ reason: moveKind })
+      ? frontLeg.startReconfiguration({ reason: kind })
       : { started: false, reason: 'leg_unsupported' }
     if (started?.started !== true) {
       // The front cannot re-enter configuration. The move still runs: the
@@ -1935,19 +1911,18 @@ export function createMonoplayer ({
       metrics.reconfigurationRefusals++
       log('reconfigurationRefused', {
         reason: started?.reason ?? 'unknown',
-        kind: moveKind,
+        kind,
         state: session.state
       })
       return { started: false, reason: started?.reason ?? 'unknown' }
     }
-    clientReconfiguring = true
-    clientLeftPlay = true
+    move.startClientRound()
     frontPlayReady = false
     metrics.reconfigurationsStarted++
     armReconfigurationTimer()
-    log('reconfigurationStarted', { kind: moveKind, target: move.target })
-    emit('reconfiguration_started', { kind: moveKind, target: move.target })
-    return { started: true, kind: moveKind }
+    log('reconfigurationStarted', { kind, target: move.target })
+    emit('reconfiguration_started', { kind, target: move.target })
+    return { started: true, kind }
   }
 
   // A configuration round has a deadline. A target that restarts configuration
@@ -1957,25 +1932,33 @@ export function createMonoplayer ({
     clearReconfigurationTimer()
     const timeoutMs = cfg.transfer.reconfigureTimeoutMs
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || typeof clock?.setTimeout !== 'function') return
+    const deadline = (clock?.now?.() ?? Date.now()) + timeoutMs
+    const attemptId = move.attemptId
+    move.setDeadline(deadline)
     reconfigurationTimer = clock.setTimeout(() => {
       reconfigurationTimer = null
-      if (restoreReplayPending) {
+      // #628: a late callback from an earlier move cannot touch the record that
+      // replaced it. The attempt id is the token that tells them apart.
+      if (move.attemptId !== attemptId) return
+      move.setDeadline(null)
+      if (move.restorePending) {
         // The restore round never completed. The client is unrecoverable on
-        // this connection, so it is detached rather than left frozen.
+        // this connection, so it is detached rather than left frozen. The
+        // coordinator releases every move-scoped view with its snapshot (#1258).
         log('reconfigurationRestoreTimeout', { timeoutMs })
-        restoreReplayPending = false
         move.discard()
         try { frontLeg.end('transfer_restore_timeout') } catch { /* already gone */ }
         detachPlayer({ reason: 'transfer_restore_timeout' })
         return
       }
-      log('reconfigurationTimeout', { kind: moveKind, timeoutMs })
+      log('reconfigurationTimeout', { kind: move.kind, timeoutMs })
       failTransfer({ reason: 'reconfigure_timeout' })
     }, timeoutMs)
     reconfigurationTimer?.unref?.()
   }
 
   function clearReconfigurationTimer () {
+    move.setDeadline(null)
     if (reconfigurationTimer === null) return false
     clock?.clearTimeout?.(reconfigurationTimer)
     reconfigurationTimer = null
@@ -1987,7 +1970,7 @@ export function createMonoplayer ({
   // finish, and then (when the client is back in play) its state. Nothing
   // dials the old server for this: the snapshot is the state the client had.
   function restoreClientReconfiguration ({ snapshot } = {}) {
-    if (!clientReconfiguring || !snapshot) return { replayed: 0 }
+    if (!move.clientReconfiguring || !snapshot) return { replayed: 0 }
     let replayed = 0
     let finish = null
     for (const frame of snapshot.config ?? []) {
@@ -2000,7 +1983,7 @@ export function createMonoplayer ({
       if (frontLeg.writeRaw(frame.buffer, { state: 'configuration', name: frame.name }, { path: 'replay' }) !== false) replayed++
     }
     metrics.configFramesReconfigured += replayed
-    restoreReplayPending = true
+    move.startRestoreReplay()
     // The restore round is a configuration round too. If the client never
     // answers its finish, the deadline ends it.
     armReconfigurationTimer()
@@ -2034,8 +2017,7 @@ export function createMonoplayer ({
   // The client is back in play on the restored snapshot. Replay the state the
   // move rolled back to, then say why.
   function completeRestoreReplay () {
-    if (!restoreReplayPending || !attached) return null
-    restoreReplayPending = false
+    if (!move.restorePending || !attached) return null
     frontPlayReady = true
     // Replay from the held snapshot, not the live cache: the cache is reset
     // when the restore's reconnect dials the configured backend, and the client
@@ -2047,7 +2029,6 @@ export function createMonoplayer ({
       snapshot: move.snapshot
     })
     move.discard()
-    clientLeftPlay = false
     log('reconfigurationRestored', { replayed: outcome.replayed, state: session.state })
     emit('reconfiguration_restored', { replayed: outcome.replayed })
     sendTransferRestoredNotice()
@@ -2058,25 +2039,21 @@ export function createMonoplayer ({
   // the moved-to session sent its play login. The replay is the new session's
   // state, then the move is committed.
   function maybeCompleteReconfiguration ({ reason = null } = {}) {
-    if (moveKind === null || targetLoginReady !== true || clientReconfiguring || !attached) return null
+    if (move.kind === null || move.targetLoginReady !== true || move.clientReconfiguring || !attached) return null
     // #87: the target's login can land before a single chunk frame does, and a
     // client released there is handed an empty world. The replay waits for the
     // first frame that carries terrain; the map_chunk branch of backendPlayFrame
     // retries this call for each one. The configuration deadline still bounds
     // the wait.
     if (cache.stats().chunkFrames === 0) {
-      if (!reconfigurationWaitingWorld) {
-        reconfigurationWaitingWorld = true
-        log('reconfigurationWaitingWorld', { kind: moveKind, state: session.state })
+      if (!move.waitingWorld) {
+        move.markWaitingWorld()
+        log('reconfigurationWaitingWorld', { kind: move.kind, state: session.state })
       }
       return null
     }
-    const kind = moveKind
+    const kind = move.kind
     const name = attachedName ?? 'player'
-    moveKind = null
-    targetLoginReady = false
-    clientLeftPlay = false
-    reconfigurationWaitingWorld = false
     clearReconfigurationTimer()
     frontPlayReady = true
     const outcome = replaySnapshot({ name, includeConfig: false, reason: reason ?? kind })
@@ -2096,17 +2073,17 @@ export function createMonoplayer ({
   // The front leg reports the client answered the reconfiguration's finish
   // frame and is in play again (#22).
   function frontReconfigured ({ name = null, uuid = null } = {}) {
-    if (restoreReplayPending) {
-      clientReconfiguring = false
+    if (move.restorePending) {
+      move.clientFinishedConfiguration()
       clearReconfigurationTimer()
       const outcome = completeRestoreReplay()
       return { reconfigured: true, restored: true, replayed: outcome?.replayed ?? 0 }
     }
-    if (moveKind === null) {
+    if (move.kind === null) {
       log('reconfigurationIgnored', { reason: 'no_move_in_flight', name, uuid })
       return { reconfigured: false }
     }
-    clientReconfiguring = false
+    move.clientFinishedConfiguration()
     // The deadline stays armed: it now covers the wait for the target's play
     // login, which is what a client parked in play cannot end by itself.
     const outcome = maybeCompleteReconfiguration()
@@ -2122,18 +2099,18 @@ export function createMonoplayer ({
   // client. The session returns to its client and one reconnect goes back to
   // the configured backend.
   function failTransfer ({ reason = 'transfer_failed' } = {}) {
-    if (moveKind === null) return { restored: false, reason: 'no_move' }
-    const kind = moveKind
+    if (move.kind === null) return { restored: false, reason: 'no_move' }
+    const kind = move.kind
     const outcome = move.fail({ reason })
     if (outcome.failed !== true) return { restored: false, state: session.state }
-    moveKind = null
-    // #260: the target's session ends here, so its body's cache goes with it. The
-    // snapshot went back into the body the move started on. The client is on that
-    // state again, so the session serves that body from now on. A reconfiguration
-    // is one body, so nothing moves.
-    if (activeBody !== moveBody) {
+    // #260/#628: the target's session ends here, so its body's cache goes with
+    // it. The snapshot went back into the body the move started on, named by
+    // the coordinator's origin. The client is on that state again, so the
+    // session serves that body from now on. A reconfiguration is one body, so
+    // nothing moves.
+    if (activeBody !== move.origin) {
       cache.reset()
-      activateBody(moveBody)
+      activateBody(move.origin)
     }
     // #87: the move owns no backend session past this point. The target's leg is
     // ended here so the reconnect back to the configured backend can dial — a
@@ -2146,8 +2123,6 @@ export function createMonoplayer ({
     } catch (error) {
       log('transferRestoreEndFailed', { error: String(error?.message ?? error).slice(0, 200) })
     }
-    targetLoginReady = false
-    reconfigurationWaitingWorld = false
     clearReconfigurationTimer()
     // #98: a pack the failed target pushed is not the server the client is
     // restored onto. The snapshot the client is put back on is a different
@@ -2156,24 +2131,23 @@ export function createMonoplayer ({
     // The reconnect this restore armed is a new backend session: its play
     // login is a real login and must re-send the human's client information.
     awaitingBackendLogin = true
-    if (clientReconfiguring) {
+    if (move.clientReconfiguring) {
       // The client is in configuration: finish the aborted round from the
       // snapshot before a notice can reach it.
       restoreClientReconfiguration({ snapshot: outcome.snapshot })
-    } else if (clientLeftPlay) {
+    } else if (move.clientLeftPlay) {
       // The client already answered the target's finish and holds the target's
       // registries, so its play state is not the previous server's. Open one
       // more configuration round and serve the snapshot through it.
       const started = frontLeg.startReconfiguration?.({ reason: 'transfer_restored' })
       if (started?.started === true) {
-        clientReconfiguring = true
+        move.startClientRound()
         frontPlayReady = false
         restoreClientReconfiguration({ snapshot: outcome.snapshot })
       } else {
         // No leg support for a second round: rebuild the world with the state
         // replay alone and say so.
         log('reconfigurationRestoreRefused', { reason: started?.reason ?? 'unsupported' })
-        clientLeftPlay = false
         frontPlayReady = true
         replaySnapshot({
           name: attachedName ?? 'player',
@@ -2188,7 +2162,6 @@ export function createMonoplayer ({
       // The client never left play: it still shows the previous state, which
       // transfer.fail() just put back in the cache.
       frontPlayReady = true
-      restoreReplayPending = false
       move.discard()
       sendTransferRestoredNotice()
     }
@@ -2197,7 +2170,7 @@ export function createMonoplayer ({
       kind,
       reason,
       state: session.state,
-      clientConfiguration: clientReconfiguring,
+      clientConfiguration: move.clientReconfiguring,
       scheduled: outcome.scheduled === true
     })
     emit('transfer_restored', { kind, reason })
@@ -2932,7 +2905,7 @@ export function createMonoplayer ({
     // reconnect calls claimRestore, which sets the phase to idle while the held
     // snapshot is still owed to the client, so a frame from that reconnect can
     // activate another body. Keep the move while it holds a snapshot.
-    if (moveKind === null && moveCanBeReplaced()) {
+    if (move.kind === null && moveCanBeReplaced()) {
       move = createTransfer({ session, cache })
     }
     log('bodyCache', { body, bodies: bodies.stats().count })
@@ -3378,9 +3351,9 @@ export function createMonoplayer ({
   // body its leg, and #629 gives this row its siblings.
   //
   // `state` is the session's own word, from `STATES` (src/core/session.js). The
-  // move's own phases stay the move's: `moveKind`, the phase of `move`, and
-  // `restoreReplayPending` are separate variables, and restating them here would be
-  // a fifth answer to their question rather than a read of one of them.
+  // move's answer is one field read from the move coordinator record (#628):
+  // its phase, kind and pending restore travel together, so a reader never has
+  // to combine them into a fifth answer.
   //
   // #627: the pre-auth window is the front leg's, and the snapshot reads it there.
   // The leg answers its policy's own `stats()`, in the policy's names, and the core
@@ -3395,6 +3368,8 @@ export function createMonoplayer ({
         // leg answers a copy, so this passes it on rather than narrowing it.
         server: backendLeg?.target ?? null,
         state: session.state,
+        // #628: the coordinator's own view of the move in flight, or its idle view.
+        move: move.view,
         // The claim's own record, or null: a body nobody holds, and a lane whose
         // leg carries no claim board.
         claim: typeof frontLeg?.claimOn === 'function' ? frontLeg.claimOn(body) : null,
@@ -3664,13 +3639,8 @@ export function createMonoplayer ({
     // #22: the client left mid-move. There is nobody left to restore, so the
     // move becomes the ordinary puppet-only transfer and the held snapshot is
     // released.
-    if (moveKind !== null || restoreReplayPending) {
+    if (move.kind !== null || move.restorePending) {
       move.discard()
-      moveKind = null
-      clientReconfiguring = false
-      clientLeftPlay = false
-      targetLoginReady = false
-      restoreReplayPending = false
       clearReconfigurationTimer()
       log('reconfigurationAbandoned', { reason })
     }
@@ -3829,18 +3799,19 @@ export function createMonoplayer ({
     // stage of the move: before its configuration, during it, or after its
     // play login. The client is restored from the pre-transfer snapshot on
     // the connection it kept; it is never kicked for a move it can survive.
-    if (moveKind !== null) {
+    if (move.kind !== null) {
+      const kind = move.kind
       // #87: a dial that never opened a session is not the target dying. The
       // target closed the socket before its first frame — the race a transfer
       // intent from the same account makes — so the move waits for the next
       // dial and the follow budget owns the give-up. Failing here restores a
       // client the target may still accept.
       if (!backendSessionOpen) {
-        log('backendDialClosed', { reason, kind: moveKind, state: session.state })
+        log('backendDialClosed', { reason, kind, state: session.state })
         teardownBackend({ reason, retainFront: true })
         return
       }
-      log('backendEndDuringMove', { reason, kind: moveKind, state: session.state })
+      log('backendEndDuringMove', { reason, kind, state: session.state })
       failTransfer({ reason: `target_lost:${reason}` })
       return
     }
@@ -3900,7 +3871,7 @@ export function createMonoplayer ({
       // #22: the first configuration frame of a followed move is where the
       // client's loading screen starts. The target has accepted the session,
       // so there is a configuration to serve.
-      if (moveKind !== null && !clientReconfiguring) startClientReconfiguration()
+      if (move.kind !== null && !move.clientReconfiguring) startClientReconfiguration()
       announceBrand()
       const policy = clientboundPolicy('configuration', name)
       if (name === 'ping') {
@@ -3946,17 +3917,17 @@ export function createMonoplayer ({
       }
       if (!policy.cache) return
       const pushed = cache.push('configuration', name, buffer, data)
-      const clientInConfiguration = session.state === STATES.CONFIGURING || clientReconfiguring
+      const clientInConfiguration = session.state === STATES.CONFIGURING || move.clientReconfiguring
       if (pushed.cached && policy.relay && clientInConfiguration) {
         if (frontLeg.writeRaw(buffer, { state: 'configuration', name }) !== false) {
           metrics.configFramesRelayed++
-          if (clientReconfiguring) metrics.configFramesReconfigured++
+          if (move.clientReconfiguring) metrics.configFramesReconfigured++
         }
       }
       // #87: the round now covers the dial as well, so a target that is
       // configuring is not a target that stalled. Each frame the target sends
       // re-arms the deadline; one that stops sending still ends the round.
-      if (clientReconfiguring) armReconfigurationTimer()
+      if (move.clientReconfiguring) armReconfigurationTimer()
       return
     }
     if (state !== 'play') {
@@ -4148,7 +4119,7 @@ export function createMonoplayer ({
     // frame that arrives proves the target is alive: re-arm it, as the
     // configuration branch does. A target that stops sending still ends the
     // round.
-    if (moveKind !== null) armReconfigurationTimer()
+    if (move.kind !== null) armReconfigurationTimer()
 
     // #16: an early-attach client gets its replay as soon as the join prefix is
     // warm. The live path warms on the readiness fallback as well as on the
@@ -4249,7 +4220,7 @@ export function createMonoplayer ({
         // #22: the moved-to session's play login. The client's replay waits for
         // the client itself to be back in play on its own connection.
         if (login.fromTransfer === true || login.restored === true) {
-          targetLoginReady = true
+          move.markTargetLogin()
           maybeCompleteReconfiguration()
         }
       }
@@ -4324,12 +4295,12 @@ export function createMonoplayer ({
       // holding the client and the cache, or under a restore round that still
       // owes the client the pre-transfer snapshot (#1116). It is recorded and
       // left alone.
-      if (moveKind !== null || restoreReplayPending) {
+      if (move.kind !== null || move.restorePending) {
         metrics.clientboundBlocked++
         bumpName(metrics.clientboundBlockedByName, name)
         log('backendReconfigureIgnored', {
-          reason: moveKind !== null ? 'move_in_flight' : 'restore_pending',
-          kind: moveKind
+          reason: move.kind !== null ? 'move_in_flight' : 'restore_pending',
+          kind: move.kind
         })
         return
       }
@@ -4530,14 +4501,14 @@ export function createMonoplayer ({
     get pendingDialog () { return pendingDialog },
     get pendingPacks () { return pendingPacks },
     get frontPlayReady () { return frontPlayReady },
-    // #22: the move in flight, the client's own configuration phase, and the
-    // target's play login. The rungs read these instead of inferring them.
+    // #22/#628: the move coordinator's derived views. The rungs read these
+    // instead of inferring them from separate booleans.
     get move () { return move },
-    get moveKind () { return moveKind },
-    get reconfiguring () { return moveKind !== null },
-    get clientReconfiguring () { return clientReconfiguring },
-    get targetLoginReady () { return targetLoginReady },
-    get restoring () { return restoreReplayPending },
+    get moveKind () { return move.kind },
+    get reconfiguring () { return move.kind !== null },
+    get clientReconfiguring () { return move.clientReconfiguring },
+    get targetLoginReady () { return move.targetLoginReady },
+    get restoring () { return move.restorePending },
     get backendSessionOpen () { return backendSessionOpen },
     // #258: the body a claim landed, or null. One body per session: a second
     // body's session is #1048, and its delivery is a channel's (#269).
