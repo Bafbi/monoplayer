@@ -1947,8 +1947,8 @@ function createFrontLeg ({
       interceptor,
       picker: picker !== null,
       loginAt: Date.now(),
-      // #749: whether an end has been asked for on this connection. It is not `ended`,
-      // which the library's `'end'` event sets when the socket is already gone: this is
+      // #749: whether an end has been asked for on this connection. It is not
+      // `client.ended`, which the library sets when the socket is already gone: this is
       // the earlier fact, and the one `endConfiguration` needs, because the library arms
       // a close timer at every `end()` and keeps only the newest handle. A second end on
       // one client therefore leaves the first timer armed with nothing to clear it, and it
@@ -3125,11 +3125,6 @@ function createFrontLeg ({
     client.on('end', reason => {
       // #1205: the picker's keep-alive ends with the connection it was written to.
       clearPickerKeepAlive(client)
-      const ctx = clients.get(client)
-      if (ctx) {
-        ctx.pendingReconfiguration = null
-        ctx.reconfiguring = false
-      }
       // #267: the claim is held by the connection that made it, so it ends with the
       // connection. A client that never claimed releases nothing.
       const released = claims.release(holderIds.get(client))
@@ -3169,14 +3164,12 @@ function createFrontLeg ({
           channels: channels.size
         })
       }
-      // #1121: the connection's entry leaves with its socket. While this handler ran, ctx
-      // supplied the round clearing above and clients.has(client) decided the
-      // frontClientEnd record. After it, a late reader asks the library's own client.ended,
-      // as settleClaimedBody and endConfiguration do. spectate no longer finds a closed
-      // connection. The other clients.get readers run on a live socket packet or write
-      // path, where a missing entry reads as the cleared state, and the picker keep-alive
-      // has had its timer cleared above. The channel entry is removed by closeChannel, and
-      // the square lives on the channel record (#1014, #1127).
+      // #1121: the connection's entry leaves with its socket. While this handler ran,
+      // clients.has(client) decided the frontClientEnd record. After it, a late reader
+      // asks the library's own client.ended, as settleClaimedBody and endConfiguration
+      // do. The other clients.get readers run on a live socket packet or write path,
+      // where a missing entry reads as the cleared state. The channel entry is removed
+      // by closeChannel, and the square lives on the channel record (#1014, #1127).
       clients.delete(client)
     })
     client.on('error', err => {
