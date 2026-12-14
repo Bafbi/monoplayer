@@ -80,8 +80,9 @@ this page repeats none of them:
   every entity frame the policy accepts, except the relative-move frames),
   `inventory` (newest per windowId), `latest` (the volatile values a client
   keeps one of — the names are declared in `LATEST_ONE_PER_PLAYER` and
-  `LATEST_SELECTORS`, each with the reason it is there), `generic` (anything
-  else state-bearing, FIFO).
+  `LATEST_SELECTORS`, and which of `game_state_change`'s reasons are state at
+  all in `GAME_STATE_REASONS`, each with the reason it is there), `generic`
+  (anything else state-bearing, FIFO).
 - The entity domain holds the raw frame per slot, so an attach replays bytes: it
   locates a metadata index, it never rebuilds a frame. One `entity_metadata`
   frame writes one slot per index it carries and is still one entry in
@@ -107,19 +108,42 @@ this page repeats none of them:
   play state and no other module sees it.
 - `latest` keeps one value per player, or one per selector where one name
   carries several unrelated frames (#1213). `game_state_change` is the second
-  kind: one name, fourteen reasons, and only `change_game_mode` states a game
+  kind: one name, many reasons, and only `change_game_mode` states a game
   mode. Keying by name alone let a chunk wait or a rain level evict the mode the
   backend stated, so a claiming client landed in its default until a region change
   made the backend say the mode again.
 - A slot is written rather than appended to, so the newest statement of one reason
   replaces the one before it. The entries leave the cache in capture order, which
   is the order the domain replayed in before it had a second key. A frame whose
-  selector field is missing shares one slot with the frames of that shape rather
-  than being dropped. The slot bound is per name, so a stream of invented reasons
-  spends only the slots its own name holds, and cannot evict the health or the
-  abilities a replay needs. That bound is a backstop, not a size an operator tunes.
-  A backend sends the reasons the protocol table names, which are well under the
-  cap; what the cap catches is a stream that is not state at all.
+  selector field is missing keeps one shared slot for a name whose selector values
+  are all state, the way an entity frame naming no metadata index does. It keeps
+  none for `game_state_change`, whose selector is a reason: a frame this cache cannot
+  name is not a value it keeps (the fail-closed bullet below says why). The slot
+  bound is per name, so a stream of reasons cannot evict the health or the abilities
+  a replay needs. That bound is a backstop, not a size an operator tunes. A backend
+  sends the reasons the protocol table names, which are well under the cap, and a
+  reason the table does not name never reaches the map at all; what the cap catches
+  is a mapper that grows past it.
+- `game_state_change` is one name whose reasons split in two (#1218). A reason
+  that states a value the client keeps is state. A reason that is an event the
+  client plays is not: a slot would hold it, and a later attach would be handed
+  an event that already happened, which is a won game's title, the puffer-fish
+  sting, or the demo prompt. `GAME_STATE_REASONS` (`src/core/state-cache.js`)
+  declares every reason the mapper names as `kept` or `played`,
+  with the vanilla call that decides it, and a played reason keeps no slot here.
+  The answer is "keep no slot" rather than "store it and never replay it",
+  because a slot is the whole shape of the domain: memory spent on a frame no
+  replay may carry. The reason may arrive as the mapper's byte or as the name a
+  leg decodes, and both spellings are one row.
+- The default is fail closed. A reason the table does not name keeps no slot, and
+  neither does a frame the leg handed no `reason` at all: a frame this cache
+  cannot name is a frame it does not understand, and a replay states only what it
+  understands. So a protocol bump cannot start replaying a reason nobody has
+  read. The audit in `test/core/state-cache.test.js` fails until that reason has a
+  row, and the cache refuses it meanwhile.
+- This binds the warm domains and not the join prefix. The prefix replays
+  verbatim, so a played reason that arrives before the cache is warm still
+  reaches a later attach, which #1229 tracks.
 - The operation-selector audit (`KEYED_OPERATION_FRAMES`) cannot see that shape,
   and `reason` is not the only way to miss it: that table answers whether a frame
   may cross at all, and every disposition it declares keeps a name out of

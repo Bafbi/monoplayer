@@ -210,6 +210,11 @@ export const PLAY_CACHE_ONLY = new Set(['login', 'chunk_batch_start'])
 
 // Everything else is ordinary state: cached and relayed. Kept explicit so the
 // coverage test can prove the table is complete.
+//
+// `game_state_change` is ordinary state by name, which is this table's question.
+// Whether a frame is a value the client keeps or an event it plays is a question
+// about one field of one name, and `GAME_STATE_REASONS` in src/core/state-cache.js
+// declares it per reason (#1218): a played reason is relayed and keeps no slot.
 export const PLAY_ORDINARY = new Set([
   'abilities', 'acknowledge_player_digging', 'action_bar',
   'advancements', 'animation', 'attach_entity', 'block_action',
