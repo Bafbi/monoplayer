@@ -13,6 +13,7 @@ import {
   PICK_DIALOG_TYPE,
   PICK_NAMESPACE,
   PICK_QUIT_ID,
+  PICKER_ROW_STATES,
   PICK_VERBS,
   buildPickAnswer,
   claimFailureText,
@@ -728,6 +729,51 @@ test('#1209 a row with no session reads available, and the row a session stands 
     served: { body: null, up: false, holds: 'sky_25565' }
   })
   assert.equal(dialling.state, 'down')
+})
+
+// #1222: the four words have one home, and this holds that home to the words a row can actually say.
+// Both directions: a word declared that no row can say is a word a page may promise and nothing writes;
+// a word a row says that the declaration lacks is one no page is asked about, and the parser that reads a
+// row back cannot name it (tools/driver/picker-read.mjs, held by test/tooling/picker-states.test.js).
+//
+// What is not compared here is which fact gives which word. That mapping is #1209's and #1224's, and the
+// case above holds it row by row; this one reads the set the mapping can produce. The matrix below covers
+// the options `pickerRowForBody` takes today: a sixth option that could produce a new word is not
+// exercised, so a row reachable only through it goes unread, and extending the matrix is the edit that
+// keeps this case whole.
+test('#1222 the declared row states are the words a row can say, and no others', () => {
+  // Every combination the one rule reads, so the set is the rule's own output and not a list written
+  // here. A state added to the declaration is asked for by every surface, and a branch that said a word
+  // the declaration does not hold fails below.
+  const said = new Set()
+  for (const up of [false, true]) {
+    for (const driver of [null, 'Bafbi']) {
+      for (const blocked of [false, true]) {
+        for (const elsewhere of [false, true]) {
+          said.add(pickerRowForBody({ name: 'sky:25565' }, { up, driver, blocked, elsewhere }).state)
+        }
+      }
+    }
+  }
+  assert.deepEqual([...said].sort(), [...PICKER_ROW_STATES].sort(),
+    'pickerRowForBody says ' + [...said].join(', ') + ', and PICKER_ROW_STATES declares ' +
+    PICKER_ROW_STATES.join(', ') + ': a row that can say a word the declaration does not hold is a word ' +
+    'every page and the driver parser are left not knowing, and a declared word no row can say is a state ' +
+    'a page can promise and nothing writes')
+
+  // The rest of the module hands a row out with a word of its own: the two normalisers' default and the
+  // label of a row nothing has measured. Each is a state a surface has to name, so each is read here
+  // rather than left to the fallback. pickerLabel composes "<name> - <word>", so the split reads the word
+  // it hands out.
+  const handed = [
+    pickerRows([{}])[0].state,
+    pickerOfferedRows(() => ({ servers: [{ host: 'sky', port: 25565 }] })).rows[0].state,
+    pickerLabel({ name: 'sky:25565' }).split(' - ')[1]
+  ]
+  assert.deepEqual(handed.filter(word => !PICKER_ROW_STATES.includes(word)), [],
+    'a row is handed out reading ' + handed.join(', ') + ', and PICKER_ROW_STATES declares ' +
+    PICKER_ROW_STATES.join(', ') + ': name the same word there, so a surface is asked for it and the ' +
+    'driver parser can read a row back')
 })
 
 test('#595 a click reads as what it means, or as why it cannot be acted on (#266)', () => {

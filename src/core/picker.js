@@ -94,8 +94,21 @@ function textComponent (text) {
   return { type: 'string', value: String(text) }
 }
 
+// #1222: the four words a row can say, in one place.
+// A row's word is decided by `pickerRowForBody` below. Three pages and the driver's parser state the
+// set again, and test/tooling/picker-states.test.js names each of them in one list. That list is read
+// against this one, in both directions: a word here and missing from a surface is a finding, and a
+// word a surface states and this list does not is a finding too.
+//
+// What the second direction costs: a row the front writes would read a word the parser cannot name,
+// and the run that presses it reports "no button label holds ... with the state ...". That blames the
+// lane, on a run that costs a gate lane and a real client, while nothing about the picker is wrong.
+// test/core/picker.test.js holds this list to the words `pickerRowForBody` can emit. So adding a word
+// is one edit here, one per surface the guard names, and each failure names the surface that lacks it.
+export const PICKER_ROW_STATES = Object.freeze(['claimed', 'unclaimed', 'available', 'down'])
+
 // One button per row. `rows` are { name, state, driver, spectators }, the picker's
-// own vocabulary: a body is claimed, unclaimed, available, or down, a claimed body
+// own vocabulary, declared in PICKER_ROW_STATES above: a claimed body
 // names who is driving it, and a watched body names how many are watching it (#259).
 // The four words are #1209's: `down` says nothing can enter the row now, and a row a
 // claim would dial says `available` rather than naming an unreachability the lane
