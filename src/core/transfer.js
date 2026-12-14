@@ -44,7 +44,7 @@ export function createTransfer ({ session, cache } = {}) {
   let phase = 'idle' // idle | in_flight | restored
   let deadline = null
   let restorePending = false
-  let restoreClaimPending = false
+  let cacheResetOwed = false
   let clientReconfiguring = false
   let clientLeftPlay = false
   let targetLoginReady = false
@@ -89,7 +89,7 @@ export function createTransfer ({ session, cache } = {}) {
       attemptId
     }
     phase = 'in_flight'
-    restoreClaimPending = false
+    cacheResetOwed = false
     resetViews()
     return {
       began: true,
@@ -108,7 +108,7 @@ export function createTransfer ({ session, cache } = {}) {
     const outcome = session.transferComplete({ reason })
     held = null
     phase = 'idle'
-    restoreClaimPending = false
+    cacheResetOwed = false
     resetViews()
     return { ...outcome, committed: outcome.completed === true }
   }
@@ -124,7 +124,7 @@ export function createTransfer ({ session, cache } = {}) {
     cache.restore(restorePoint.snapshot)
     session.setPose(restorePoint.pose)
     phase = 'restored'
-    restoreClaimPending = true
+    cacheResetOwed = true
     resetViews({ keepClient: true })
     return {
       failed: outcome.failed === true,
@@ -144,8 +144,8 @@ export function createTransfer ({ session, cache } = {}) {
   // on. The caller resets the cache on that dial, and this call makes it once
   // per restore, so a later reconnect does not wipe a warm cache (issue #87).
   function claimRestore () {
-    if (!restoreClaimPending) return false
-    restoreClaimPending = false
+    if (!cacheResetOwed) return false
+    cacheResetOwed = false
     phase = 'idle'
     return true
   }
@@ -209,7 +209,7 @@ export function createTransfer ({ session, cache } = {}) {
     markWaitingWorld,
     get phase () { return phase },
     get inFlight () { return phase === 'in_flight' },
-    get restored () { return restoreClaimPending },
+    get restored () { return phase === 'restored' || cacheResetOwed },
     get kind () { return inFlightKind() },
     get target () { return held?.target ?? null },
     get origin () { return held?.origin ?? null },

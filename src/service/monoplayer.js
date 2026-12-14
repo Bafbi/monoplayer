@@ -1936,9 +1936,9 @@ export function createMonoplayer ({
     move.setDeadline(deadline)
     reconfigurationTimer = clock.setTimeout(() => {
       reconfigurationTimer = null
-      // #628: a late callback from an earlier move cannot touch the record that
-      // replaced it. The attempt id is the token that tells them apart.
-      if (move.attemptId !== attemptId) return
+      // #628: a late callback from an earlier move or an earlier arm cannot
+      // touch the record. The attempt id and deadline tell the timers apart.
+      if (move.attemptId !== attemptId || move.deadline !== deadline) return
       move.setDeadline(null)
       if (move.restorePending) {
         // The restore round never completed. The client is unrecoverable on
@@ -2887,9 +2887,9 @@ export function createMonoplayer ({
   }
 
   // #1116: a move may be replaced when it holds no snapshot. A restore can set the
-  // phase idle before its snapshot is released, and discard can clear the snapshot
-  // while the phase stays restored. The snapshot decides whether there is state to
-  // keep.
+  // phase idle before its snapshot is released, and discard clears the snapshot
+  // while the restore's cache reset is still owed. The snapshot decides whether
+  // there is state to keep.
   function moveCanBeReplaced () {
     return move.snapshot === null
   }

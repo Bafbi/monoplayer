@@ -37,28 +37,34 @@ function transfer (host = MOVED_TO.host, port = MOVED_TO.port) {
   return { name: 'transfer', buffer: BUFFER('transfer'), data: { host, port } }
 }
 
-// #628: every move view is a read of the coordinator record, and the lane row
-// carries that record's own answer as one field.
-function assertMoveViewsAgree (core) {
+// #628: pin the move views against an expected tuple written by the test, so
+// the pin is not a comparison of two forwarders for the same getter. The lane
+// row carries the coordinator's answer as one field.
+function assertMoveViews (core, expected) {
+  assert.deepEqual({
+    sessionTransferring: core.session.transferring,
+    phase: core.move.phase,
+    kind: core.moveKind,
+    restoring: core.restoring,
+    clientReconfiguring: core.clientReconfiguring,
+    targetLoginReady: core.targetLoginReady,
+    laneMove: core.laneState().bodies[0].move
+  }, {
+    sessionTransferring: expected.sessionTransferring,
+    phase: expected.phase,
+    kind: expected.kind,
+    restoring: expected.restoring,
+    clientReconfiguring: expected.clientReconfiguring,
+    targetLoginReady: expected.targetLoginReady,
+    laneMove: { phase: expected.phase, kind: expected.kind, restorePending: expected.restoring }
+  })
   const move = core.move
-  assert.equal(core.moveKind, move.kind)
-  assert.equal(core.restoring, move.restorePending)
-  assert.equal(core.clientReconfiguring, move.clientReconfiguring)
-  assert.equal(core.targetLoginReady, move.targetLoginReady)
-  assert.equal(core.moveKind !== null, move.phase === 'in_flight')
   if (move.phase === 'in_flight') assert.notEqual(move.kind, null, 'an in-flight move has a kind')
   if (move.phase === 'restored') {
     assert.equal(move.kind, null, 'a restored move is not in flight')
     assert.notEqual(move.snapshot, null, 'a restored move holds the snapshot it owes')
   }
-  assert.equal(core.session.transferring, core.session.transferring && move.phase === 'in_flight',
-    'session transferring can only be true while the move is in flight')
   if (core.restoring) assert.notEqual(move.snapshot, null, 'a pending restore still holds its snapshot')
-  assert.deepEqual(core.laneState().bodies[0].move, {
-    phase: move.phase,
-    kind: core.moveKind,
-    restorePending: core.restoring
-  })
 }
 
 // The target answered: its configuration phase, the client's finish, then its
@@ -382,11 +388,27 @@ test('a move does not release the client into a target cache with no chunk data'
   assert.equal(rig.core.metrics.reconfigurationsCompleted, 0)
   assert.deepEqual(rig.frontLeg.frames().slice(mark), [], 'nothing is released to the client')
   assert.equal(rig.core.session.detachCount, 0, 'the client keeps its connection while it waits')
+  assertMoveViews(rig.core, {
+    sessionTransferring: false,
+    phase: 'in_flight',
+    kind: 'transfer',
+    restoring: false,
+    clientReconfiguring: false,
+    targetLoginReady: true
+  })
 
   // The first terrain frame releases it, with the state the cache holds.
   rig.backendLeg.deliver({ state: 'play', name: 'map_chunk', data: { x: 0, z: 0 } })
   assert.equal(rig.core.metrics.reconfigurationsCompleted, 1)
   assert.equal(rig.core.moveKind, null)
+  assertMoveViews(rig.core, {
+    sessionTransferring: false,
+    phase: 'idle',
+    kind: null,
+    restoring: false,
+    clientReconfiguring: false,
+    targetLoginReady: false
+  })
   assert.ok(rig.frontLeg.frames().slice(mark).some(frame => frame.name === 'login'),
     'the release replays the target login')
 })
@@ -529,6 +551,14 @@ test('start_configuration re-enters configuration on the same connection', () =>
   // #87: the round starts on the intent here too.
   assert.deepEqual(rig.frontLeg.reconfigurations(), [{ reason: 'reconfigure' }])
   assert.equal(rig.core.metrics.reconfigurationsStarted, 1)
+  assertMoveViews(rig.core, {
+    sessionTransferring: true,
+    phase: 'in_flight',
+    kind: 'reconfigure',
+    restoring: false,
+    clientReconfiguring: true,
+    targetLoginReady: false
+  })
 
   // The restarted phase arrives on the same leg; the client follows it.
   landOnTarget(rig)
@@ -800,14 +830,24 @@ test('#628 the move views read one coordinator record across the lifecycle', () 
   const rig = makeSeamless()
   warmACore(rig)
   attach(rig)
-  assertMoveViewsAgree(rig.core)
-  assert.deepEqual(rig.core.laneState().bodies[0].move,
-    { phase: 'idle', kind: null, restorePending: false })
+  assertMoveViews(rig.core, {
+    sessionTransferring: false,
+    phase: 'idle',
+    kind: null,
+    restoring: false,
+    clientReconfiguring: false,
+    targetLoginReady: false
+  })
 
   rig.backendLeg.deliver({ state: 'play', ...transfer() })
-  assertMoveViewsAgree(rig.core)
-  assert.deepEqual(rig.core.laneState().bodies[0].move,
-    { phase: 'in_flight', kind: 'transfer', restorePending: false })
+  assertMoveViews(rig.core, {
+    sessionTransferring: true,
+    phase: 'in_flight',
+    kind: 'transfer',
+    restoring: false,
+    clientReconfiguring: true,
+    targetLoginReady: false
+  })
   assert.equal(rig.core.move.attemptId, 1, 'the record names the attempt')
   assert.equal(rig.core.move.origin,
     pickSlug(rig.core.config.backend.host + ':' + rig.core.config.backend.port),
@@ -815,21 +855,36 @@ test('#628 the move views read one coordinator record across the lifecycle', () 
 
   rig.clock.tick(1000)
   rig.backendLeg.deliver({ state: 'configuration', name: 'registry_data', data: {} })
-  assertMoveViewsAgree(rig.core)
+  assertMoveViews(rig.core, {
+    sessionTransferring: true,
+    phase: 'in_flight',
+    kind: 'transfer',
+    restoring: false,
+    clientReconfiguring: true,
+    targetLoginReady: false
+  })
   assert.ok(rig.core.move.deadline > rig.clock.now(), 'the record holds the configuration deadline')
 
   rig.backendLeg.deliverEnd({ reason: 'target_lost' })
-  assertMoveViewsAgree(rig.core)
-  assert.deepEqual(rig.core.laneState().bodies[0].move,
-    { phase: 'restored', kind: null, restorePending: true })
+  assertMoveViews(rig.core, {
+    sessionTransferring: false,
+    phase: 'restored',
+    kind: null,
+    restoring: true,
+    clientReconfiguring: true,
+    targetLoginReady: false
+  })
 
   rig.frontLeg.clientReconfigured({ name: 'Bafbi', uuid: PLAYER })
-  assertMoveViewsAgree(rig.core)
-  assert.equal(rig.core.restoring, false)
-  assert.equal(rig.core.move.phase, 'idle', 'a finished restore is not still in the restored phase')
+  assertMoveViews(rig.core, {
+    sessionTransferring: false,
+    phase: 'idle',
+    kind: null,
+    restoring: false,
+    clientReconfiguring: false,
+    targetLoginReady: false
+  })
   assert.equal(rig.core.move.restored, true, 'the next dial still owes the cache reset')
-  assert.deepEqual(rig.core.laneState().bodies[0].move,
-    { phase: 'idle', kind: null, restorePending: false })
 })
 
 test('a restore round the client never finishes detaches it at the deadline', () => {
@@ -855,7 +910,14 @@ test('a restore round the client never finishes detaches it at the deadline', ()
   assert.equal(rig.core.clientReconfiguring, false)
   assert.equal(rig.core.targetLoginReady, false)
   assert.equal(rig.core.move.clientLeftPlay, false)
-  assertMoveViewsAgree(rig.core)
+  assertMoveViews(rig.core, {
+    sessionTransferring: false,
+    phase: 'idle',
+    kind: null,
+    restoring: false,
+    clientReconfiguring: false,
+    targetLoginReady: false
+  })
   assert.match(String(rig.frontLeg.endReasons().at(-1)?.reason), /transfer_restore_timeout/)
 })
 
