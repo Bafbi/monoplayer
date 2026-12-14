@@ -89,11 +89,14 @@ lane it uses, are in [deploy/driver/README.md](../../deploy/driver/README.md).
 
 | Command | What it does |
 |---|---|
-| `status` | screen (class/title/narration), level/player, connected, the server address the client joined, position, dimension, loaded chunks, rendered sections, FPS, held item |
+| `status` | screen (class/title/narration), level/player, connected, the server address the client joined, position, yaw/pitch, health, food, dimension, loaded chunks, rendered sections, FPS, held item, and `hit`: what the crosshair is on, as `entity`, `block` or `miss` |
 | `screen` | current screen class, title, narration, and every widget it draws or hands a click to (label/class/active/visible/x/y/width/height), a container's children included; disconnect screens also report `reason` |
 | `click <label>` | press the first visible button whose label contains `<label>` (case-insensitive); `{"label":".."}` or `{"index":n}` in raw JSON also work by exact label or position. The candidates are the rows `screen` reports, and `n` counts that list's visible buttons |
 | `clickAt <x> <y>` | press whatever the screen gives a click at that point to, the point a `screen` read reported. When nothing there takes a click, it refuses with the rows it read |
 | `interact [id]` | right-click the entity under the crosshair, or the entity `entities` reports with that id. Answers with that entity's row, the point the frame carries, and the frame's name. A press that reached no body refuses, with how many bodies the level held and the nearest one |
+| `watch start [ms]` | arm the passive observation recorder: one JSON record per `ms` milliseconds (default 1000, floor 50). It reads the game and writes a file, and it presses nothing |
+| `watch stop` | disarm it and answer with the file, the interval, the session's clock, the sample count and the file's size. Idempotent |
+| `watch status` | the same answer without arming or disarming anything, and what `watch` with no argument does |
 | `pause` | open the vanilla pause menu (Escape screen) |
 | `move [ms]` | hold vanilla forward for `ms` (default 1000) |
 | `look <yaw> <pitch>` | set player rotation |
@@ -375,6 +378,185 @@ heartbeat's `serverboundDroppedByName` without one line each. So read `frame` as
 that says the client wrote it, and these two records as the half that says where it went. A
 driver's pressed body with a silent backend is a fourth finding and a different ticket: the
 frame was relayed and the server did nothing with it.
+
+## What the crosshair is on (#1212)
+
+`status` answers with `hit`, which is what `mc.hitResult` holds: the hit result the client draws
+the crosshair from and the one its own use button reads. Nothing in this mod answered it until now,
+and that is why a click on the server's NPC and a click on a plugin crate read the same from outside.
+A click the client believes landed on nothing produces no frame at all, and the belief is this field.
+
+`kind` is `entity`, `block`, or `miss`. The entity and block arms carry the row for that target,
+and `point` is where the ray stopped: the point the use button would hand a frame.
+
+```json
+{
+  "kind": "entity",
+  "point": { "x": 1.27, "y": -59.35, "z": 19.22 },
+  "entity": {
+    "id": 27,
+    "type": "minecraft:sheep",
+    "name": "Sheep",
+    "distance": 1.29,
+    "inReach": true
+  }
+}
+```
+
+```json
+{
+  "kind": "block",
+  "point": { "x": 0.51, "y": -59.06, "z": 3.98 },
+  "block": { "pos": { "x": 0, "y": -60, "z": 4 }, "face": "up" }
+}
+```
+
+```json
+{ "kind": "miss", "point": { "x": 0.09, "y": -59.6, "z": 0.42 } }
+```
+
+An entity row's `distance` is the client's eye to the nearest point of that body's box, the
+measurement the client's own reach predicate compares, and `inReach` is that predicate's answer.
+`interact` quotes the same number, and neither is the feet-to-body `distance` an `entities` row
+carries.
+
+Three findings share one record. A `hit` beside a `screen` that is not `none` is a click a screen
+could take first. A `miss` while the player describes a body in front of them is the client not
+having that body under its crosshair. An `entity` with `inReach: true` and no frame in the front's
+journal is a frame that went nowhere after the client wrote it, which is #1210's question rather than
+this one, and the two records that answer it are in [Interacting with an entity](#interacting-with-an-entity-1210).
+
+`mc.hitResult` is not cleared when the world is left: `Minecraft.pick` returns early with no level
+or no player, so this answers with what the last world left behind. `level` and `player` in the same
+payload are how a reader tells that. A miss arrives as a `BlockHitResult` whose type is MISS (the
+client builds it with `BlockHitResult.miss`), so the type decides and never the class.
+
+The op takes no argument and presses nothing: `hit` reads the crosshair, and `interact` is the op
+that presses what it finds. **`interact`'s answer carries a `hit` of its own, and that one is a
+point**: the place the frame it wrote landed. This one is an object with a kind, because the
+question here is what the crosshair was on and not where a press landed.
+
+## Observation mode (#1212)
+
+The owner asked for this in these words: *"having it on observation mode where it's not for
+controlling but debugging, and I could send observation log when I do my testing to review with the
+service log"*. So the recorder reads the game and writes a file. It presses nothing, it takes no
+argument but an interval, and **nothing arms it but a caller**: an unarmed client writes no log.
+
+```bash
+node tools/driver/driver-client.mjs watch start 500   # one record per 500 ms
+node tools/driver/driver-client.mjs watch status
+node tools/driver/driver-client.mjs watch stop
+```
+
+The word is spent twice in this repository: `GLOSSARY.md` calls the attaching player who watches
+without control a watcher, and the product's own rung is `mise run observer:run`. This op is
+neither. It is a recorder in the driver's namespace, it exists to be armed while a person debugs
+their own client, and #1212 named it `watch`.
+
+The mod owns the path, under the instance's own directory beside `minecraft/screenshots/`:
+`minecraft/monoplayer-observation.jsonl`. A caller names the interval and never the file, because
+a loopback client that named a path would choose where this process puts bytes. A `start` after a
+`stop` appends, so a session nobody has sent yet is not truncated. A `start` while the recorder is
+armed is refused.
+
+An interval under 50 ms is refused rather than clamped. A sample is one read of the client's own
+state, so an interval under a client tick buys nothing, and a recorder silently given another one
+would answer about a session nobody asked for.
+
+Every answer of the three actions is the same shape:
+
+```json
+{
+  "armed": true,
+  "file": "/home/bafbi/.local/share/PrismLauncher/instances/Fabulously Optimized(6)/minecraft/monoplayer-observation.jsonl",
+  "intervalMs": 500,
+  "startedAt": "2026-12-14T15:30:58.002Z",
+  "stoppedAt": null,
+  "stopped": null,
+  "samples": 128,
+  "bytes": 77568,
+  "firstT": "2026-12-14T15:30:58.003Z",
+  "lastT": "2026-12-14T15:32:01.502Z"
+}
+```
+
+`armed` is the recorder and not the file: a session that was stopped has a file and is not writing
+to it. `stopped` is why it disarmed itself when a caller did not, `bytes` or `io`, and null is
+the ordinary case. `samples` counts the records this session wrote, and `bytes` is the whole file,
+which is how a second session's answer says the log holds more than it wrote.
+
+### One record per sample
+
+The record is the `status` payload plus `t` and `entitiesNear`, and not a second field list: two
+lists over one client state drift and nothing notices (#1210's own refactor). A reader who has read
+`status` has read this.
+
+```json
+{
+  "t": "2026-12-14T15:31:02.418Z",
+  "screen": "none",
+  "screenTitle": null,
+  "screenNarration": null,
+  "level": true,
+  "player": true,
+  "connected": true,
+  "server": "147.185.221.216:45251",
+  "fps": 121,
+  "name": "Bafbi",
+  "health": 20.0,
+  "food": 18,
+  "yaw": 373.92236,
+  "pitch": 5.3999443,
+  "selectedSlot": 6,
+  "pos": { "x": -20.61, "y": 99.0, "z": -2002.65 },
+  "held": "empty",
+  "dimension": "ResourceKey[minecraft:dimension / minecraft:overworld]",
+  "loadedChunks": 349,
+  "renderedSections": 0,
+  "hit": {
+    "kind": "entity",
+    "point": { "x": -19.4, "y": 99.6, "z": -2000.1 },
+    "entity": {
+      "id": 27,
+      "type": "minecraft:villager",
+      "name": "Villager",
+      "distance": 2.34,
+      "inReach": true
+    }
+  },
+  "entitiesNear": 3
+}
+```
+
+`t` is the wall clock in ISO-8601 UTC, the clock every other log line in this repository writes, so
+a session lines up with the proxy's journal by its own `t` and not by where it sits in a file. That
+journal's records carry epoch milliseconds, so whoever joins the two files converts one side.
+`entitiesNear` is how many bodies the client's level held within the same 64 blocks `entities`
+reports by default: a count, not the sorted rows. `hit` is the field [above](#what-the-crosshair-is-on-1212).
+
+**The record is written whether or not there is a world, and whether or not a screen is up.** A
+sample on a pause screen or a disconnect screen is the evidence for the first of the three causes,
+so nothing here is skipped for being uninteresting.
+
+### Reading a session
+
+`tools/driver/observation.mjs` prints the file as one line per sample, so a session is read without
+a JSON tool. The reader is [src/driver/observation.js](../../src/driver/observation.js), and it is
+where the line format lives.
+
+```bash
+scp 'bafbi@nath.tail41e568.ts.net:~/.local/share/PrismLauncher/instances/Fabulously Optimized(6)/minecraft/monoplayer-observation.jsonl' .
+node tools/driver/observation.mjs monoplayer-observation.jsonl
+```
+
+```
+2026-12-14T15:31:02.418Z  none  minecraft:overworld  (-20.61, 99.00, -2002.65)  yaw 373.9  pitch 5.4  hp 20  food 18  held empty  hit entity 27 minecraft:villager 2.34 blocks in reach  near 3  fps 121
+```
+
+`--raw` prints the records themselves, unchanged, for `tools/journal.mjs` or `jq`. `--limit <n>`
+reads the last n samples. Run `--limits` before quoting a session. It prints what one record cannot
+say, and that list has one home in [src/driver/observation.js](../../src/driver/observation.js).
 
 ## Menus and screenshots
 
