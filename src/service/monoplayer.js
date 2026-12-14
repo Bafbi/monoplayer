@@ -2905,13 +2905,13 @@ export function createMonoplayer ({
     if (activeBody === body) return cache
     activeBody = body
     cache = bodies.cacheFor(body)
-    // A move keeps the transfer it started, because that transfer holds the
+    // The coordinator keeps the move it started, because the record holds the
     // snapshot a failed target is restored to (#22). That covers the move in
     // flight and the restore still waiting for its dial. #1116: the restore's
     // reconnect calls claimRestore, which sets the phase to idle while the held
     // snapshot is still owed to the client, so a frame from that reconnect can
     // activate another body. Keep the move while it holds a snapshot.
-    if (move.kind === null && moveCanBeReplaced()) {
+    if (moveCanBeReplaced()) {
       move = createTransfer({ session, cache })
     }
     log('bodyCache', { body, bodies: bodies.stats().count })
@@ -3877,10 +3877,9 @@ export function createMonoplayer ({
     if (state === 'configuration') {
       metrics.configFrames++
       backendSessionOpen = true
-      // #22: the first configuration frame of a followed move is where the
-      // client's loading screen starts. The target has accepted the session,
-      // so there is a configuration to serve.
-      if (move.kind !== null && !move.clientReconfiguring) startClientReconfiguration()
+      // #22: a leg that refused the round on the intent gets another try once
+      // the target has a configuration to serve.
+      startClientReconfiguration()
       announceBrand()
       const policy = clientboundPolicy('configuration', name)
       if (name === 'ping') {
@@ -4514,7 +4513,6 @@ export function createMonoplayer ({
     // instead of inferring them from separate booleans.
     get move () { return move },
     get moveKind () { return move.kind },
-    get reconfiguring () { return move.kind !== null },
     get clientReconfiguring () { return move.clientReconfiguring },
     get targetLoginReady () { return move.targetLoginReady },
     get restoring () { return move.restorePending },
