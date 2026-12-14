@@ -1,0 +1,92 @@
+[
+  {
+    "fixCommit": "316930f32a4640c4fd71176858ea681e5239c6fc",
+    "rootCause": "cache ownership",
+    "rung": "unit",
+    "testFile": "test/core/bug-replay-corpus.test.js",
+    "testName": "#1221 a game mode statement survives a later chunk-wait statement",
+    "input": "play frames: a warm marker, game_state_change with reason change_game_mode and gameMode 2, then game_state_change with reason level_chunks_load_start and gameMode 0",
+    "observable": "the replay built from the cache still contains the change_game_mode frame and states gameMode 2"
+  },
+  {
+    "fixCommit": "4d2b9ab9627820e9ee38da52bdb8db0c2ff6f956",
+    "rootCause": "cache ownership",
+    "rung": "unit",
+    "testFile": "test/core/bug-replay-corpus.test.js",
+    "testName": "#1234 the health triple survives a generic ring overflow",
+    "input": "a cache bounded to one generic frame, then a warm marker, update_health with health, food, and saturation, and two sound_effect frames",
+    "observable": "update_health remains in the replay after the generic ring overflows"
+  },
+  {
+    "fixCommit": "a0d954c2499d57b3c50428c03d413ae4e9ba19ad",
+    "rootCause": "cache ownership",
+    "rung": "unit",
+    "testFile": "test/core/bug-replay-corpus.test.js",
+    "testName": "#1230 a played game-state event is not replayed, and the kept mode replays",
+    "input": "play frames: a warm marker, game_state_change change_game_mode gameMode 2, then game_state_change win_game",
+    "observable": "the replay contains the kept game mode frame and none for the played win_game event"
+  },
+  {
+    "fixCommit": "12f2dd0d0a603ce6aae07fb1275f1e1b6d49916e",
+    "rootCause": "lifecycle ordering",
+    "rung": "unit",
+    "testFile": "test/core/bug-replay-corpus.test.js",
+    "testName": "#1028 a replay carries no boss bar operation without its add",
+    "input": "a cache bounded to four generic frames holding a warm marker, a boss_bar add, five sound_effect frames that evict the add, then a boss_bar update",
+    "observable": "clientboundPolicy blocks boss_bar and the replay contains no boss_bar frame, so no update arrives without its add"
+  },
+  {
+    "fixCommit": "8222da4ec52e3ea6e38e15b77990190dc4df279e",
+    "rootCause": "lifecycle ordering",
+    "rung": "unit",
+    "testFile": "test/core/bug-replay-corpus.test.js",
+    "testName": "#1096 a replay withholds a chunk batch start that no finish closes",
+    "input": "a cache warmed by forceWarm after a login, chunk_batch_start and map_chunk, with no chunk_batch_finished",
+    "observable": "the replay withholds chunk_batch_start and still carries map_chunk"
+  },
+  {
+    "fixCommit": "344b5c125575a7fcb6d55c43e8d3f03d58559921",
+    "rootCause": "lifecycle ordering",
+    "rung": "unit",
+    "testFile": "test/core/join-synth.test.js",
+    "testName": "#1030 a replayed player spawn is preceded by the add it depends on",
+    "input": "a warm cache holding a player spawn_entity and a snapshot carrying the pending player_info add for that uuid",
+    "observable": "the attach stream writes the player_info add before the spawn_entity, so the client places the player body"
+  },
+  {
+    "fixCommit": "4ed08fac9178118445dc67bba0730552c8f0a55f",
+    "rootCause": "delivery reporting",
+    "rung": "unit",
+    "testFile": "test/service/replay-refused.test.js",
+    "testName": "#717 a cached replay frame the leg refused is counted as refused, and not as replayed",
+    "input": "a warm fake-leg core where the front leg returns false for the map_chunk raw write during an attach replay",
+    "observable": "the attach record, attach event and metrics count one refused frame and omit it from the replayed count"
+  },
+  {
+    "fixCommit": "6c76b4104dbfe285f50039a28a0907f21104e119",
+    "rootCause": "move ownership",
+    "rung": "unit",
+    "testFile": "test/service/claim-landing.test.js",
+    "testName": "#1063 a claim on the body a followed transfer is in lands on it without a dial",
+    "input": "a claim for the body a followed transfer moved, driven through the fake-integration rig without a second dial",
+    "observable": "the claim lands on the moved body without dialling again"
+  },
+  {
+    "fixCommit": "e555320c8f131894840b66660e5d34274a1ef9ab",
+    "rootCause": "lifecycle ordering",
+    "rung": "unit",
+    "testFile": "test/legs/clients-map.test.js",
+    "testName": "#1121 the clients map returns to its pre-connection size after a connection ends",
+    "input": "an offline front leg with one real protocol client connecting, receiving the picker dialog, then destroying its socket",
+    "observable": "the leg's clientCount returns to its pre-connection size after the connection ends"
+  },
+  {
+    "fixCommit": "336b0ed55975adf86d939d4e6c3359dce6dc5d64",
+    "rootCause": "lifecycle ordering",
+    "rung": "unit",
+    "testFile": "test/service/claim-landing.test.js",
+    "testName": "a claim lands on a body whose backend never sends the batch marker",
+    "input": "a claim dialling a fake backend that sends its play join and one map_chunk but no chunk_batch_finished, followed by the warm-fallback grace",
+    "observable": "the claim lands on the warm body with claimedBody set, claimBodies=1, and no failed dial"
+  }
+]
