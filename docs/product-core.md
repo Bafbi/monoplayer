@@ -246,13 +246,14 @@ drift from the replay.
 The view square moved to item 3 for a reason the client decides: it keeps one
 square of chunks, the centre and radius it was last told, and it answers a chunk
 outside that square with "Ignoring chunk since it's not in the view range" and
-stores nothing. Both frames are ordinary state, so the sections replayed them in
-`generic`, the last one: a client read every chunk in the replay and only then
-learned the square those chunks were supposed to be in. The cache makes the
-mismatch worse rather than better, because its ring is the server's square plus
-one, so a body that moved leaves trailing rows behind. One declaration replays
-now, the newest, in front of the first chunk; `state-parity.snapshotFrames`
-calls the same reader, so the expectation moves with it.
+stores nothing. Both frames used to replay from `generic`, the last section, so a
+client read every chunk before it learned the square those chunks belonged in. The
+centre is a value the client keeps, so it holds a `latest` slot (#1238): the ring
+could evict it, and a replay then stated no centre at all. The radius is ordinary
+cached state and still replays from `generic` (#1236). One declaration of each
+replays now, the newest, in front of the first chunk;
+`state-parity.snapshotFrames` calls the same reader, so the expectation moves with
+it.
 
 Two numbers meet there, and #1040 and #1132 settled which one wins for each. The
 square the replay was built around is the cache's chunk bound; the square the client
@@ -483,15 +484,17 @@ counts, and the lookup throws rather than falling through to a counter.
 
 **The numbers the client keeps** are the centre and the radius this leg wrote to
 it: the play login's own view distance, an `update_view_distance` after it, and
-the centre from `update_view_position`. The centre is restated before the first
-chunk, and so is the radius where the cache holds a statement to restate. A lane
-whose backend stated its square only in the play login keeps that login's radius, and
-loses nothing by it: a cache is reset before a new backend's login, so the login a
-replay carries belongs to the backend serving this client, and the square it states
-is the one the live stream fills. Its own `client_information` view distance is
-*not* one of them: the lane sends the backend's cap and never the client's render
-distance (#18), and a spectator's settings reach no server at all (the leg records
-them on the channel, counts them as `spectatorSettings`, and writes them nowhere).
+the centre from `update_view_position`. The centre is held in `latest`, because
+it is one value the client keeps (#1238); the radius is ordinary cached state.
+The centre is restated before the first chunk, and so is the radius where the cache
+holds a statement to restate. A lane whose backend stated its square only in the
+play login keeps that login's radius, and loses nothing by it: a cache is reset
+before a new backend's login, so the login a replay carries belongs to the backend
+serving this client, and the square it states is the one the live stream fills. Its
+own `client_information` view distance is *not* one of them: the lane sends the
+backend's cap and never the client's render distance (#18), and a spectator's
+settings reach no server at all (the leg records them on the channel, counts them
+as `spectatorSettings`, and writes them nowhere).
 
 The leg reads those two numbers from the frames it writes, not from a second
 opinion about the body, and `src/core/client-settings.js` holds the arithmetic
@@ -499,12 +502,22 @@ that decides a chunk (`chunkOfBlock`, `viewSquareHolds`). The replay and the leg
 therefore answer "is this chunk inside the square" with one rule, which is what
 keeps a correct withhold from looking like a hole.
 
-Two edges, both deliberate. A channel whose square the leg has not seen withholds
-no chunk: a frame nothing can place is a frame this leg must not decide about,
-because withholding a chunk a client would have kept is a hole no later frame
-fills. And the boundary itself is the server's own convention, a chunk at exactly
-the declared radius being inside it; the client's line is the only thing that
-measures that edge, which is a two-client run (#634) rather than a test here.
+Two edges, both deliberate. A channel whose square the leg has not seen, or whose
+record is missing any one of its three parts, withholds no chunk:
+`chunkOutsideSquare` answers false for such a square, because a frame nothing can
+place is a frame this leg must not decide about, and withholding a chunk a client
+would have kept is a hole no later frame fills. No part is invented from the pose,
+the login, or the chunk bound: a square this process computed but no socket took is
+not a fact about the client (#1127). And the boundary itself is the server's own
+convention, a chunk at exactly the declared radius being inside it; the client's
+line is the only thing that measures that edge, which is a two-client run (#634)
+rather than a test here.
+
+That silence covers a square that never reached the socket. A square the session had
+and the cache lost is the other case, and the centre now holds a `latest` slot so
+the ring cannot take it away (#1238). The attach-order paragraph above states what
+the ring did and why the slot answers it.
+
 The withhold is delivery-side, so the parity expectation built from
 `replayFrames` still equals the replay the core offered: the leg drops a frame a
 client would drop, and the snapshot says what the replay offered. What a rung cannot

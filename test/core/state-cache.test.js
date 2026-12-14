@@ -135,6 +135,50 @@ test('bounded rings overflow honestly (counted eviction, FIFO); the entity bound
   assert.equal(m.entity, 1)
 })
 
+// #1238: the view square is a value the client keeps, not an event in a FIFO ring.
+//
+// The frame the chunk relay trusts is the one that states the centre of the square a
+// client judges every chunk by (#1040, #1127). It reached the cache as an ordinary
+// generic frame, so 512 unrelated frames evicted it, and a replay of a body that had
+// stopped moving stated no centre: the front leg then withholds no chunk, because a
+// square it does not know is one it will not decide about (src/legs/live-front.js,
+// chunkOutsideSquare). The slot is the answer: one value per player, like the game
+// mode (#1213) and the health triple (#1217).
+test('#1238 the view centre survives the generic ring, so a quiet body still replays its square', () => {
+  const cache = createStateCache()
+  cache.push('play', 'login', buf('login'))
+  cache.push('play', 'chunk_batch_finished', buf('warm'), {})
+  cache.push('play', 'update_view_position', buf('view-centre'), { chunkX: 3, chunkZ: 4 })
+
+  // 512 is the ring's own default bound. The frame was pushed first, so the ordinary
+  // traffic after it is what evicts it today.
+  for (let i = 0; i < 512; i++) cache.push('play', 'sound_effect', buf('g' + i), {})
+
+  // The ring's own counter, so what the ring did is shown rather than asserted. On the
+  // parent tree the declaration is the frame that makes 513, so exactly one push overflows.
+  assert.equal(cache.stats().metrics.overflows.generic, 0,
+    'the square never entered the ring, so 512 ordinary frames do not turn it over')
+
+  const snapshot = cache.snapshot()
+  assert.deepEqual(
+    snapshot.latest.filter(entry => entry.name === 'update_view_position').map(entry => entry.data),
+    [{ chunkX: 3, chunkZ: 4 }],
+    'the square is still in the cut after the ring turned over'
+  )
+  assert.deepEqual(
+    snapshot.generic.filter(entry => entry.name === 'update_view_position'),
+    [],
+    'and it is not a generic frame that a later push can evict'
+  )
+  assert.equal(
+    replayFrames(snapshot).filter(frame => frame.name === 'update_view_position').length,
+    1,
+    'so a replay of the quiet body still states the square'
+  )
+  assert.equal(classifyPlay('update_view_position').domain, 'latest',
+    'the domain is what holds the square, not the ring')
+})
+
 test('the entity domain is bounded by maxEntities, not maxGeneric', () => {
   const cache = createStateCache({ maxEntities: 2, maxGeneric: 8 })
   cache.push('play', 'chunk_batch_finished', buf('warm'))

@@ -13,9 +13,10 @@
 //   entity    - keyed by entity and slot: the newest frame per entity, per
 //               metadata index; raw frames, replayed as captured
 //   inventory - latest window frame per windowId
-//   latest    - latest volatile state frame (update_health, abilities, ...) per name,
-//               and per selector where one name carries several frames (#1213);
-//               a reason the client plays keeps no slot at all (#1218)
+//   latest    - latest volatile state frame (update_health, abilities, the view
+//               centre, ...) per name, and per selector where one name carries
+//               several frames (#1213); a reason the client plays keeps no slot
+//               at all (#1218)
 //   generic   - FIFO ring for everything else state-bearing. GENERIC_FRAMES and
 //               GENERIC_CANDIDATES declare every flat frame the #1233 rule files here,
 //               with the reason the ring is right or the ticket that gives it a slot
@@ -108,6 +109,10 @@ export const LATEST_ONE_PER_PLAYER = new Map([
   // #1213 removed for `food` and `entity_event`. The policy still admits it as a
   // legacy spelling, so a fixture's frame lands in `generic`.
   ['update_health', { reason: 'one health, food and saturation triple for the player the client is, and the newest frame replaces all three' }],
+  // #1238: the centre of the square a client keeps. Before this row it sat in the generic
+  // ring, where any traffic evicted it, and a replay of a quiet body then stated no centre
+  // at all. docs/product-core.md states the rule and its consequence beside the withhold.
+  ['update_view_position', { reason: 'one chunk centre for the player the client is, and the newest frame replaces it: the front leg judges every withheld chunk by this square (#1040), and a replay needs the frame itself to state a centre' }],
   ['experience', { reason: 'one progress and level pair for the player: a later frame states the whole pair, not a step in it' }],
   ['abilities', { reason: 'one flags and two speeds for the player: the frame carries all three, so a later one supersedes the earlier' }],
   ['held_item_slot', { reason: 'one selected hotbar slot for the player, which the newest frame names' }],
@@ -697,10 +702,6 @@ export const GENERIC_CANDIDATES = new Map([
   ['update_view_distance', {
     ticket: 1236,
     reason: 'the view distance the client was told, one number. A replay that lost it states the client\'s default rather than the square #1132 reconciles chunks against'
-  }],
-  ['update_view_position', {
-    ticket: 1236,
-    reason: 'the chunk centre the client tracks, one pair. The front leg judges a withheld chunk by the square this states (#1040), so a replay that lost it states a centre the session left'
   }],
   ['world_border_center', {
     ticket: 1236,

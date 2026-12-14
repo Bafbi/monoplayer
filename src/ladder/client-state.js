@@ -43,6 +43,9 @@ const ANGLE_DEGREES = 360 / 256
 // neither shape is compared.
 export const LATEST_FRAMES = new Set([
   'update_health', // 26.x: the health, food and saturation triple, held in `latest` (#1217)
+  // 26.x: the chunk centre the front leg judges every withheld chunk by. The cache
+  // filed it in the generic ring until #1238; the two declarations move together.
+  'update_view_position',
   'experience',
   'abilities',
   'held_item_slot',
