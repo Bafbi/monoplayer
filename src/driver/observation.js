@@ -78,7 +78,7 @@ export function dimensionName (dimension) {
 // than the field prints the dash every absent field prints, so `-` and `none` are two answers: an
 // old session, and a moment nothing was held.
 export function describeButtons (record) {
-  if (typeof record.attackDown !== 'boolean' && typeof record.useDown !== 'boolean') return 'buttons -'
+  if (typeof record.attackDown !== 'boolean' || typeof record.useDown !== 'boolean') return 'buttons -'
   const down = []
   if (record.attackDown === true) down.push('attack')
   if (record.useDown === true) down.push('use')

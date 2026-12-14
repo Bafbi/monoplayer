@@ -345,9 +345,9 @@ public final class DriverServer {
         // missed, so these two narrow the gap and do not end it. The rest of that boundary has one
         // home, SAMPLE_LIMITS in src/driver/observation.js, and --limits prints it.
         //
-        // An event-driven recorder is the only design that sees every press, and it is a second
-        // mixin that tools/driver/README.md's Safety section and docs/testing-ladder.md fence: its
-        // own decision, and not a field.
+        // An event-driven recorder is the only design that sees every press, and it needs a second
+        // mixin. The Safety section of tools/driver/README.md says this mod has one, and that it
+        // only changes the window title, so a second one is its own decision and not a field.
         //
         // First in the payload, so no branch can drop them: a record on a pause screen and a record
         // from a client that never joined a world are the samples that explain the most.

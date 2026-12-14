@@ -541,7 +541,8 @@ reports by default: a count, not the sorted rows. `hit` is the field [above](#wh
 thread as everything else in the record (#1215): a record that says `useDown` with a `hit` of kind
 `entity` and a `screen` of `none`, beside a front journal with no `use_entity`, is a right click the
 client made and the lane did not see. A tap shorter than the interval is still missed, so the two
-fields narrow the gap and do not end it, and `--limits` prints the rest of that boundary.
+fields narrow the gap and do not end it, and `--limits` prints the rest of that boundary, whose one
+home is [src/driver/observation.js](../../src/driver/observation.js).
 
 **The record is written whether or not there is a world, and whether or not a screen is up.** A
 sample on a pause screen or a disconnect screen is the evidence for the first of the three causes,
@@ -659,10 +660,11 @@ client was neither relaunched nor stopped. After the owner's next relaunch, thes
 the proof, in order:
 
 ```bash
-node tools/driver/driver-client.mjs status                                 # the payload carries both fields
-node tools/driver/driver-client.mjs watch start 500                        # then hold the right button and click
+node tools/driver/driver-client.mjs status                # the payload carries both fields
+node tools/driver/driver-client.mjs watch start 500       # then hold the right button and click
 node tools/driver/driver-client.mjs watch stop
-node tools/driver/observation.mjs minecraft/monoplayer-observation.jsonl   # a line that reads `buttons use`
+# copy the file off the host as Reading a session shows, then:
+node tools/driver/observation.mjs monoplayer-observation.jsonl | grep 'buttons use'
 ```
 
 What is proved without a client: `mise run check` and `mise run driver:build` both pass, the guard in

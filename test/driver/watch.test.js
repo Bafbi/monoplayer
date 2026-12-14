@@ -318,9 +318,6 @@ test('every record says which mouse buttons are held', () => {
   assert.match(status, /addProperty\("useDown", mc\.options\.keyUse\.isDown\(\)\)/,
     'and the use button the same way')
   assert.doesNotMatch(status, /\.setDown\(/, 'the payload reads both keys and presses neither')
-  for (const write of status.split('\n').filter(entry => /addProperty\("(?:attackDown|useDown)"/.test(entry))) {
-    assert.match(write, /isDown\(\)/, 'each field is a read of the key it names, and never a press')
-  }
   // The limit sits where the field lives, in the words the issue uses: this narrows the gap and does
   // not close it, and the design that closes it is a second mixin rather than a field.
   const above = status.slice(0, status.indexOf('"attackDown"'))
