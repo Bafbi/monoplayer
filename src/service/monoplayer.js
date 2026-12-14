@@ -2719,9 +2719,9 @@ export function createMonoplayer ({
     return written
   }
 
-  // The replay half of an attach: the join prefix and the warm state as they
-  // stand now. Shared by the warm attach and the early attach, which has
-  // already followed the live stream into play.
+  // Replay a snapshot's join prefix and warm state: the attach path, a
+  // reconfiguration, or a restore after a failed move. A supplied snapshot is
+  // replayed instead of the live cache's.
   function replaySnapshot ({ name, includeConfig = true, reason = 'attach', snapshot = null } = {}) {
     // #218: the record this attach leaves behind says how long it took, which is
     // the one thing about an attach a count cannot show.
@@ -2883,7 +2883,7 @@ export function createMonoplayer ({
         pose
       })
     }
-    return { attached: true, replayed, frames: synthesized.frames, snapshot: source }
+    return { attached: true, replayed, frames: synthesized.frames }
   }
 
 // --- #258: the landing, from the claim to the body ---
@@ -2930,9 +2930,8 @@ export function createMonoplayer ({
     // snapshot a failed target is restored to (#22). That covers the move in
     // flight and the restore still waiting for its dial. #1116: the restore's
     // reconnect calls claimRestore, which sets the phase to idle while the held
-    // snapshot is still owed to the client. A frame from that reconnect can
-    // activate another body. Keep a move while it still holds a snapshot.
-    // Create one only when `move.snapshot === null`.
+    // snapshot is still owed to the client, so a frame from that reconnect can
+    // activate another body. Keep the move while it holds a snapshot.
     if (moveKind === null && moveCanBeReplaced()) {
       move = createTransfer({ session, cache })
     }
@@ -4322,19 +4321,16 @@ export function createMonoplayer ({
 
     if (name === 'start_configuration') {
       // #22: a reconfiguration cannot start under a move that is already
-      // holding the client and the cache. It is recorded and left alone.
-      if (moveKind !== null) {
+      // holding the client and the cache, or under a restore round that still
+      // owes the client the pre-transfer snapshot (#1116). It is recorded and
+      // left alone.
+      if (moveKind !== null || restoreReplayPending) {
         metrics.clientboundBlocked++
         bumpName(metrics.clientboundBlockedByName, name)
-        log('backendReconfigureIgnored', { reason: 'move_in_flight', kind: moveKind })
-        return
-      }
-      // #1116: a restore round still owes the client the pre-transfer snapshot.
-      // A reconfiguration here would overwrite it and clear the restore.
-      if (restoreReplayPending) {
-        metrics.clientboundBlocked++
-        bumpName(metrics.clientboundBlockedByName, name)
-        log('backendReconfigureIgnored', { reason: 'restore_pending', kind: moveKind })
+        log('backendReconfigureIgnored', {
+          reason: moveKind !== null ? 'move_in_flight' : 'restore_pending',
+          kind: moveKind
+        })
         return
       }
       blockClientbound('play', name, clientboundPolicy('play', name), data)
