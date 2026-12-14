@@ -2,7 +2,9 @@
 // It checks each entry's required fields and the unit rung this slice runs at.
 // It checks that the root-cause class is one this slice declares.
 // It checks that the unit rung runs the referenced test file and its named case.
-// It rejects a skipped case, a nested file, and a file outside the rung.
+// It runs the unit runner with a name filter and reads the executed result.
+// It rejects a skipped case, a skipped parent, an unexecuted declaration,
+// a nested file, and a file outside the rung.
 // An incomplete entry or a missing case fails the gate.
 //
 // The gate runs offline, and CI checks out a shallow clone. The contract
@@ -11,13 +13,13 @@
 // evidence.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { readMiseTasks } from './mise-toml.js'
 import { tempRoot } from '../support/temp.js'
-import { callSpans, testTitles } from '../support/source-scan.js'
 import { loadLadder } from '../../src/ladder/next-rung.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
@@ -66,28 +68,45 @@ function testFileProblems (testFile) {
   return []
 }
 
-// The executable test calls a source file declares, with whether their options
-// skip them. testTitles already reads the title literals; this reads the options
-// beside them through the shared call reader.
-function caseCalls (source) {
-  const calls = []
-  for (const name of ['test', 'it']) {
-    for (const call of callSpans(source, name)) {
-      const [title] = testTitles(`test(${call.args[0]})`)
-      if (title === undefined) continue
-      const options = call.args[1]?.trim() ?? ''
-      const skipped = /^\{/.test(options) && /\b(?:skip|todo)\s*:\s*(?!\s*(?:false|null|undefined|0)\b)/.test(options)
-      calls.push({ title, skipped })
-    }
-  }
-  return calls
+function escapeRegExp (text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-function caseProblems (source, testName) {
-  if (!testTitles(source).includes(testName)) return [`does not hold test ${testName}`]
-  const calls = caseCalls(source).filter(call => call.title === testName)
-  if (calls.length === 0) return [`does not expose an executable test call for ${testName}`]
-  if (calls.every(call => call.skipped)) return [`test ${testName} is skipped`]
+function tapResults (stdout) {
+  const results = []
+  for (const line of stdout.split('\n')) {
+    const match = line.match(/^\s*(ok|not ok)\s+\d+\s+-\s+(.*)$/)
+    if (!match) continue
+    let description = match[2]
+    let outcome = match[1] === 'ok' ? 'pass' : 'fail'
+    const directive = description.match(/\s+#\s+(SKIP|TODO)\b.*$/)
+    if (directive) {
+      outcome = directive[1] === 'SKIP' ? 'skip' : 'todo'
+      description = description.slice(0, directive.index)
+    }
+    results.push({ title: description.replace(/\\(.)/g, '$1'), outcome })
+  }
+  return results
+}
+
+function caseProblems (filePath, testName, root) {
+  const env = { ...process.env }
+  delete env.NODE_TEST_CONTEXT
+  delete env.NODE_TEST_WORKER_ID
+  const pattern = '^' + escapeRegExp(testName) + '$'
+  const result = spawnSync(process.execPath, [
+    '--test',
+    '--test-reporter=tap',
+    '--test-name-pattern=' + pattern,
+    filePath
+  ], { cwd: root, encoding: 'utf8', env })
+  if (result.error) return [`could not run test ${testName}: ${result.error.message}`]
+  const matches = tapResults(result.stdout ?? '').filter(item => item.title === testName)
+  if (matches.length === 0) return [`does not run test ${testName}`]
+  if (matches.some(item => item.outcome === 'skip' || item.outcome === 'todo')) {
+    return [`test ${testName} is skipped`]
+  }
+  if (matches.some(item => item.outcome !== 'pass')) return [`test ${testName} fails when run`]
   return []
 }
 
@@ -105,11 +124,12 @@ function entryProblems (entry, { root = ROOT } = {}) {
   if (!RUNGS.has(entry.rung)) problems.push(`unknown rung ${entry.rung}`)
   else if (entry.rung !== UNIT_RUNG) problems.push(`rung ${entry.rung} is not the unit rung this slice adds`)
   problems.push(...testFileProblems(entry.testFile))
+  if (problems.some(problem => problem.startsWith('testFile '))) return problems
   const filePath = path.join(root, entry.testFile)
   if (!fs.existsSync(filePath)) {
     problems.push(`test file ${entry.testFile} does not exist`)
   } else {
-    problems.push(...caseProblems(fs.readFileSync(filePath, 'utf8'), entry.testName))
+    problems.push(...caseProblems(filePath, entry.testName, root))
   }
   return problems
 }
@@ -136,7 +156,7 @@ test('the bug-replay corpus names one asserting case per fix commit', () => {
 test('the contract rejects an incomplete entry and a missing referenced test', () => {
   const [entry] = readCorpus()
   assert.deepEqual(entryProblems({ ...entry, observable: '' }), ['missing or empty observable'], 'an incomplete entry is rejected')
-  assert.match(entryProblems({ ...entry, testName: 'a title the file does not hold' }).join(' '), /does not hold test/, 'a missing test title is rejected')
+  assert.match(entryProblems({ ...entry, testName: 'a title the file does not hold' }).join(' '), /does not run test/, 'a missing test title is rejected')
   assert.match(entryProblems({ ...entry, testFile: 'test/core/missing-corpus-test.test.js' }).join(' '), /does not exist/, 'a missing test file is rejected')
   assert.match(entryProblems({ ...entry, fixCommit: 'not-a-commit' }).join(' '), /not a full lowercase commit hash/, 'a malformed commit is rejected')
   assert.match(entryProblems({ ...entry, rootCause: 'an invented class' }).join(' '), /unknown root-cause class/, 'an unknown root-cause class is rejected')
@@ -145,27 +165,38 @@ test('the contract rejects an incomplete entry and a missing referenced test', (
   assert.equal(RUNGS.has(UNIT_RUNG), true, 'the ladder names the unit rung this slice uses')
 })
 
-test('the contract rejects a skipped case and a case the unit rung does not run', () => {
+test('the contract rejects a skipped case, a skipped parent, and an unexecuted declaration', () => {
   const [entry] = readCorpus()
   const root = tempRoot('monoplayer-corpus-fixture-')
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ type: 'module' }))
   const write = (relative, source) => {
     const file = path.join(root, relative)
     fs.mkdirSync(path.dirname(file), { recursive: true })
     fs.writeFileSync(file, source)
   }
-  write('test/core/skipped-option.test.js', "test('a skipped option case', { skip: true }, () => {})\n")
-  write('test/core/skipped-modifier.test.js', "test.skip('a skipped modifier case', () => {})\n")
-  write('test/spike/outside.test.js', "test('an outside case', () => {})\n")
-  write('test/core/nested/nested.test.js', "test('a nested case', () => {})\n")
+  write('test/core/skipped-option.test.js', "import { test } from 'node:test'\ntest('a skipped option case', { skip: true }, () => {})\n")
+  const variableSkip = "import { test } from 'node:test'\nconst shouldSkip = true\ntest('a variable skipped case', { skip: shouldSkip }, () => {})\n"
+  write('test/core/skipped-variable.test.js', variableSkip)
+  write('test/core/skipped-modifier.test.js', "import { test } from 'node:test'\ntest.skip('a skipped modifier case', () => {})\n")
+  const skippedParent = "import { test, describe } from 'node:test'\ndescribe.skip('a skipped parent', () => {\n  test('a child under a skipped parent', () => {})\n})\n"
+  write('test/core/skipped-parent.test.js', skippedParent)
+  const unexecuted = "import { test } from 'node:test'\nif (false) {\n  test('an unexecuted declaration', () => {})\n}\n"
+  write('test/core/unexecuted.test.js', unexecuted)
+  write('test/spike/outside.test.js', "import { test } from 'node:test'\ntest('an outside case', () => {})\n")
+  write('test/core/nested/nested.test.js', "import { test } from 'node:test'\ntest('a nested case', () => {})\n")
 
   const skippedOption = { ...entry, testFile: 'test/core/skipped-option.test.js', testName: 'a skipped option case' }
   assert.match(entryProblems(skippedOption, { root }).join(' '), /is skipped/, 'a test with skip: true is rejected')
+  const skippedVariable = { ...entry, testFile: 'test/core/skipped-variable.test.js', testName: 'a variable skipped case' }
+  assert.match(entryProblems(skippedVariable, { root }).join(' '), /is skipped/, 'a test skipped through a variable is rejected')
   const skippedModifier = { ...entry, testFile: 'test/core/skipped-modifier.test.js', testName: 'a skipped modifier case' }
-  assert.match(entryProblems(skippedModifier, { root }).join(' '), /does not hold test/, 'test.skip is rejected as not an executable case')
+  assert.match(entryProblems(skippedModifier, { root }).join(' '), /is skipped/, 'test.skip is rejected as a skipped case')
+  const parentSkipped = { ...entry, testFile: 'test/core/skipped-parent.test.js', testName: 'a child under a skipped parent' }
+  assert.match(entryProblems(parentSkipped, { root }).join(' '), /does not run test/, 'a case under describe.skip is rejected')
+  const unexecutedCase = { ...entry, testFile: 'test/core/unexecuted.test.js', testName: 'an unexecuted declaration' }
+  assert.match(entryProblems(unexecutedCase, { root }).join(' '), /does not run test/, 'a declaration inside if (false) is rejected')
   const outside = { ...entry, testFile: 'test/spike/outside.test.js', testName: 'an outside case' }
   assert.match(entryProblems(outside, { root }).join(' '), /outside the unit rung/, 'a test/spike case is rejected')
   const nested = { ...entry, testFile: 'test/core/nested/nested.test.js', testName: 'a nested case' }
   assert.match(entryProblems(nested, { root }).join(' '), /not a .test.js file directly under/, 'a nested case is rejected')
-  assert.deepEqual(caseProblems("test('a running case', () => {})", 'a running case'), [], 'a non-skipped case passes')
-  assert.deepEqual(caseProblems("test('a running case', { skip: false }, () => {})", 'a running case'), [], 'skip: false still runs')
 })
