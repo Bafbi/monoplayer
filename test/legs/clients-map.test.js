@@ -1,16 +1,18 @@
 // #1121: the front leg's clients map must forget a connection when its socket ends.
 //
-// Seam: real protocol clients at a listening offline front leg, the rig
-// test/legs/picker-click-routing.test.js and test/legs/picker-ends.test.js drive. The
-// leg's own clientCount reading reports its map's size, and its log reports
-// frontClientEnd once the end handler has run. No internal map is inspected.
+// Seam: real protocol clients at a listening front leg. The first three cases use the
+// offline leg that test/legs/picker-click-routing.test.js and
+// test/legs/picker-ends.test.js drive. The last case uses the live leg with the fake
+// sessionserver. The leg's own clientCount reading reports its map's size. Its log
+// reports frontClientEnd once the end handler has run. No internal map is inspected.
 //
-// The reconnect case opens the second connection while the first is still live, so the
+// The reconnect case opens the second connection while the first is still live. The
 // new loginStart lands before the old end and both keys sit in the map together. The
 // delete is keyed by the Client object, so the old end removes only its own entry. The
-// late-dial case holds a claim dial pending while its picker client ends, then resolves
-// the dial, so deleting the entry must still leave the ended fact readable by
-// settleClaimedBody.
+// late-dial case holds a claim dial pending while its picker client ends. It resolves
+// the dial afterwards, so deleting the entry must still leave the ended fact readable
+// by settleClaimedBody. The late-session case holds the online hasJoined reply until
+// the socket ends. The guard before login then leaves no entry and serves no picker.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import os from 'node:os'
@@ -56,10 +58,7 @@ async function withLane (run, { connectClaimedBody = () => ({ connected: true, w
   try {
     const { port } = await leg.listen()
     leg.setLoginStartHandler(() => ({ allowed: true, picker: true }))
-    leg.setSpectateBody(({ body }) => ({ watching: true, body }))
-    leg.setSpectatorAttach(() => ({ watching: true, frames: 0 }))
     leg.setConnectClaimedBody(connectClaimedBody)
-    leg.setCoreAttach(() => ({ attached: true, replayed: 0 }))
     const connect = () => {
       const bot = mc.createClient({
         host: '127.0.0.1', port, username: NAME, version: VERSION, auth: 'offline', keepAlive: false
