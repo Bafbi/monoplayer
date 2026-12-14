@@ -89,7 +89,7 @@ lane it uses, are in [deploy/driver/README.md](../../deploy/driver/README.md).
 
 | Command | What it does |
 |---|---|
-| `status` | screen (class/title/narration), level/player, connected, the server address the client joined, position, yaw/pitch, health, food, dimension, loaded chunks, rendered sections, FPS, held item, `attackDown`/`useDown`: which mouse buttons are held, and `hit`: what the crosshair is on, as `entity`, `block` or `miss` |
+| `status` | screen (class/title/narration), level/player, connected, the server address the client joined, position, yaw/pitch, health, food, dimension, loaded chunks, rendered sections, FPS, held item, `attackDown` and `useDown`: which mouse buttons are held, and `hit`: what the crosshair is on, as `entity`, `block` or `miss` |
 | `screen` | current screen class, title, narration, and every widget it draws or hands a click to (label/class/active/visible/x/y/width/height), a container's children included; disconnect screens also report `reason` |
 | `click <label>` | press the first visible button whose label contains `<label>` (case-insensitive); `{"label":".."}` or `{"index":n}` in raw JSON also work by exact label or position. The candidates are the rows `screen` reports, and `n` counts that list's visible buttons |
 | `clickAt <x> <y>` | press whatever the screen gives a click at that point to, the point a `screen` read reported. When nothing there takes a click, it refuses with the rows it read |
@@ -540,10 +540,8 @@ reports by default: a count, not the sorted rows. `hit` is the field [above](#wh
 `attackDown` and `useDown` are the client's own attack and use bindings, read on the same client
 thread as everything else in the record (#1215): a record that says `useDown` with a `hit` of kind
 `entity` and a `screen` of `none`, beside a front journal with no `use_entity`, is a right click the
-client made and the lane did not see. It narrows the recorder's blind spot and does not close it: a
-sample is one moment per interval, so a tap shorter than the interval is still missed, and an
-event-driven recorder is a second mixin rather than a field. Run `--limits` and quote what it prints
-beside any session read this way.
+client made and the lane did not see. A tap shorter than the interval is still missed, so the two
+fields narrow the gap and do not end it, and `--limits` prints the rest of that boundary.
 
 **The record is written whether or not there is a world, and whether or not a screen is up.** A
 sample on a pause screen or a disconnect screen is the evidence for the first of the three causes,
@@ -652,6 +650,24 @@ frame.
 What this run does not say: what the backend did with the relayed frame. A sheep right-clicked
 with an empty hand answers nothing visible, and the ticket's own boundary is that a relayed
 frame and a silent backend is a different finding.
+
+`attackDown` and `useDown` (#1215) were built and installed on `nath` on 2026-12-14 into
+`Fabulously Optimized(6)`, over the jar #1214 left there, which is kept as
+`monoplayer-driver.jar.bak-202612141822`. **No client has answered them yet.** The client running
+at that moment had already loaded the previous class, so its `status` answers neither field, and the
+client was neither relaunched nor stopped. After the owner's next relaunch, these four commands are
+the proof, in order:
+
+```bash
+node tools/driver/driver-client.mjs status                                 # the payload carries both fields
+node tools/driver/driver-client.mjs watch start 500                        # then hold the right button and click
+node tools/driver/driver-client.mjs watch stop
+node tools/driver/observation.mjs minecraft/monoplayer-observation.jsonl   # a line that reads `buttons use`
+```
+
+What is proved without a client: `mise run check` and `mise run driver:build` both pass, the guard in
+[test/driver/watch.test.js](../../test/driver/watch.test.js) holds the fields to the record this page
+documents, and `javap` on the jar shows each field reading `KeyMapping.isDown()`.
 
 ## Safety
 

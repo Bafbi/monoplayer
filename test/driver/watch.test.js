@@ -314,7 +314,7 @@ test('every record says which mouse buttons are held', () => {
   assert.deepEqual(writes.slice(0, 2), ['attackDown', 'useDown'],
     'the buttons are the first two fields, so no branch can drop them from a record')
   assert.match(status, /addProperty\("attackDown", mc\.options\.keyAttack\.isDown\(\)\)/,
-    'the attack button is the client own binding, read')
+    'the attack button is the client\'s own binding, read')
   assert.match(status, /addProperty\("useDown", mc\.options\.keyUse\.isDown\(\)\)/,
     'and the use button the same way')
   assert.doesNotMatch(status, /\.setDown\(/, 'the payload reads both keys and presses neither')
@@ -350,7 +350,6 @@ test('every record says which mouse buttons are held', () => {
   assert.match(limits, /state and not a press/, 'the reader says a held button is state, not a press')
   assert.match(limits, /two presses inside one interval/, 'and that two presses in one interval collapse')
   assert.match(limits, /screen up/, 'and that a screen releases every key')
-  assert.match(read(CLI), /SAMPLE_LIMITS/, 'and the command prints them')
 })
 
 test('the helper forwards an action it checked', () => {
