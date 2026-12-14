@@ -8,6 +8,8 @@ import {
   classifyConfig,
   KEYED_OPERATION_FRAMES,
   LATEST_FRAMES,
+  LATEST_ONE_PER_PLAYER,
+  LATEST_SELECTORS,
   OPERATION_SELECTORS
 } from '../../src/core/state-cache.js'
 import { DECISION, NOT_REPLAYABLE, clientboundPolicy, mayCrossToFront } from '../../src/core/clientbound-policy.js'
@@ -396,6 +398,94 @@ test('latest domain keeps one newest frame per volatile name', () => {
   assert.equal(cache.stats().sizes.latest, 2)
 })
 
+// #1213: `latest` held one frame per name, and `game_state_change` is fourteen
+// unrelated frames under that one name — a rain level, a chunk wait, a respawn
+// screen, and the mode itself. So the newest of any of them evicted the mode the
+// backend stated, and a claiming client landed in its default; a region change
+// restated the mode, which is how the owner found it.
+//
+// The reason is the selector. 26.x spells it as a mapper, and the leg hands the
+// cache the decoded name rather than the byte: `src/spike/scenario.js` reads the
+// same field as `'level_chunks_load_start'`. So the three frames below are three
+// reasons, and the two that are not the mode state nothing about it.
+const CHUNK_WAIT = 'level_chunks_load_start' // reason 13, Paper's chunk-wait screen
+const RESPAWN_SCREEN = 'immediate_respawn' // reason 11, the respawn screen
+const MODE_CHANGED = 'change_game_mode' // reason 3, the game mode and nothing else
+const ADVENTURE = 2
+const SURVIVAL = 0
+
+const modeFrames = cache => replayFrames(cache.snapshot())
+  .filter(entry => entry.name === 'game_state_change')
+
+// The mode a replay leaves a client in: the last mode statement in the stream the
+// client reads. Reasons that are not the mode carry the mode field too, and the
+// client ignores it, so a frame with any other reason never answers this.
+const modeAReplayStates = cache => {
+  const statements = modeFrames(cache).filter(entry => entry.data.reason === MODE_CHANGED)
+  return statements.length === 0 ? null : statements.at(-1).data.gameMode
+}
+
+test('#1213 a chunk-wait frame does not evict the game mode a replay states', () => {
+  const cache = createStateCache()
+  cache.push('play', 'chunk_batch_finished', buf('warm'), {})
+  cache.push('play', 'game_state_change', buf('adventure'), { reason: MODE_CHANGED, gameMode: ADVENTURE })
+  // What the owner's lane sent after the mode, decoded from its own journal: the
+  // chunk wait and the respawn screen, in that order.
+  cache.push('play', 'game_state_change', buf('chunk-wait'), { reason: CHUNK_WAIT, gameMode: 0 })
+  cache.push('play', 'game_state_change', buf('respawn-screen'), { reason: RESPAWN_SCREEN, gameMode: 0 })
+
+  assert.deepEqual(
+    modeFrames(cache).map(entry => entry.buffer.toString()),
+    ['cache:adventure', 'cache:chunk-wait', 'cache:respawn-screen'],
+    'one slot per reason: neither transient frame evicts the mode statement'
+  )
+  assert.equal(modeAReplayStates(cache), ADVENTURE, 'and the replay still states adventure')
+})
+
+test('#1213 the newest statement wins, whichever order the mode and a transient arrive in', () => {
+  // The mode, then the chunk wait. The pair above proves the mode survives; this
+  // proves it survives in its place, so the client reads the real mode and then a
+  // frame that says nothing about it.
+  const after = createStateCache()
+  after.push('play', 'chunk_batch_finished', buf('warm'), {})
+  after.push('play', 'game_state_change', buf('adventure'), { reason: MODE_CHANGED, gameMode: ADVENTURE })
+  after.push('play', 'game_state_change', buf('chunk-wait'), { reason: CHUNK_WAIT, gameMode: 0 })
+
+  assert.deepEqual(
+    modeFrames(after).map(entry => entry.buffer.toString()),
+    ['cache:adventure', 'cache:chunk-wait'],
+    'capture order holds inside the domain: the mode replays where it was captured'
+  )
+  assert.equal(modeAReplayStates(after), ADVENTURE, 'and the newest statement about the mode is still the mode')
+
+  // The same two frames the other way round: the newest of the two replays last.
+  const before = createStateCache()
+  before.push('play', 'chunk_batch_finished', buf('warm'), {})
+  before.push('play', 'game_state_change', buf('chunk-wait'), { reason: CHUNK_WAIT, gameMode: 0 })
+  before.push('play', 'game_state_change', buf('adventure'), { reason: MODE_CHANGED, gameMode: ADVENTURE })
+
+  assert.deepEqual(
+    modeFrames(before).map(entry => entry.buffer.toString()),
+    ['cache:chunk-wait', 'cache:adventure'],
+    'the frame captured last replays last'
+  )
+  assert.equal(modeAReplayStates(before), ADVENTURE, 'so the newest mode wins over the transient that preceded it')
+
+  // And one reason keeps one slot, which is the rule the domain keeps per key: a
+  // second mode statement replaces the first rather than queueing behind it.
+  const restated = createStateCache()
+  restated.push('play', 'chunk_batch_finished', buf('warm'), {})
+  restated.push('play', 'game_state_change', buf('survival'), { reason: MODE_CHANGED, gameMode: SURVIVAL })
+  restated.push('play', 'game_state_change', buf('adventure'), { reason: MODE_CHANGED, gameMode: ADVENTURE })
+
+  assert.deepEqual(
+    modeFrames(restated).map(entry => entry.buffer.toString()),
+    ['cache:adventure'],
+    'one reason is one slot, and the slot is written rather than appended to'
+  )
+  assert.equal(modeAReplayStates(restated), ADVENTURE, 'the client reads one statement, and it is the newest')
+})
+
 test('snapshot exposes every domain and metrics count cached vs dropped', () => {
   const cache = createStateCache()
   const snapBefore = cache.snapshot()
@@ -552,7 +642,7 @@ test('restore rejects a value that is not a snapshot', () => {
 })
 
 // #1027: a frame family keyed by an id is not last-wins, and the cache's replay
-// bound is a recency window: one frame per name in `latest`, one FIFO in
+// bound is a recency window: one slot per name in `latest`, one FIFO in
 // `generic`. That is right only where a later frame supersedes the earlier one.
 // `player_info` and `tracked_waypoint` are operations on a record the client
 // keeps per id, so an `UPDATE` whose `ADD` the bound evicted is a disconnect for
@@ -751,11 +841,11 @@ test('#1028 a replay carries no objective, and a live change still crosses', () 
   assert.equal(mayCrossToFront('play', 'scoreboard_objective'), true, 'a live objective frame still crosses: the client tolerates one it does not have')
 })
 
-test('#1027 one frame per name holds only last-wins frames, checked against the frame table', () => {
+test('#1027 a latest name carries no operation selector and no UUID, checked against the frame table', () => {
   // The property the cache relies on, as a check rather than a comment. A name
   // the frame table gives an operation selector to is a family the client keeps
-  // per id, so it may sit in neither the one-per-name map nor an undeclared
-  // recency replay.
+  // per id, so it may sit in neither `LATEST_FRAMES` nor an undeclared recency
+  // replay.
   const protocol = JSON.parse(fs.readFileSync(
     new URL('../../vendor/minecraft-data-26.2/data/pc/26.2/protocol.json', import.meta.url)
   ))
@@ -777,8 +867,8 @@ test('#1027 one frame per name holds only last-wins frames, checked against the 
     const row = KEYED_OPERATION_FRAMES.get(name)
     assert.equal(selectors.includes(row.operation), true, `${name} declares ${row.operation}, the table has ${selectors.join(', ')}`)
   }
-  // And the other direction, on the one-per-name map itself: a name that selects
-  // an operation is a family, so it may not be the value a later frame replaces.
+  // And the other direction, on `LATEST_FRAMES` itself: a name that selects an
+  // operation is a family, so it may not be a value a later frame replaces.
   // The selector is a detector for the family, not a verdict on the frame: two of
   // the declarations above are whole values a later frame does supersede, and
   // they sit in the generic ring rather than here.
@@ -796,8 +886,8 @@ test('#1027 one frame per name holds only last-wins frames, checked against the 
   }
   for (const name of LATEST_FRAMES) {
     if (!names.includes(name)) continue // a legacy spelling the fakes still send
-    assert.deepEqual(selectorsOf(name), [], `${name} is one frame per name and selects an operation`)
-    assert.deepEqual(keyFieldsOf(name), [], `${name} is one frame per name and names a UUID`)
+    assert.deepEqual(selectorsOf(name), [], `${name} is in the latest domain and selects an operation`)
+    assert.deepEqual(keyFieldsOf(name), [], `${name} is in the latest domain and names a UUID`)
   }
   assert.deepEqual([...KEYED_OPERATION_FRAMES.keys()].sort(), selectored.sort(),
     'every declared name is a frame the table still carries a selector for')
@@ -831,3 +921,177 @@ test('#1027 one frame per name holds only last-wins frames, checked against the 
   }
 })
 
+// #1213: the `latest` domain holds two kinds of name, and the declaration says
+// which kind each one is — either the name is one value per player, or it carries
+// a family and a selector field tells the family apart. A name on neither side is
+// in no domain, and the audit above cannot see that: it reads the set, and the set
+// is derived from the two declarations.
+//
+// So the split is what a new name is asked, and these cases are the answer a name
+// has to give. The last of them is why `food` and `entity_event` left the set in
+// this ticket: a name the cache cannot file here has no slot, so no case could hold
+// its claim, and the entry was a declaration of a behaviour nobody implements.
+test('#1213 every latest name is declared one value per player or selectored', () => {
+  const whole = [...LATEST_ONE_PER_PLAYER.keys()]
+  const selectored = [...LATEST_SELECTORS.keys()]
+
+  assert.deepEqual(whole.filter(name => selectored.includes(name)), [], 'no name is on both sides')
+  assert.deepEqual(
+    [...LATEST_FRAMES].sort(),
+    [...whole, ...selectored].sort(),
+    'the domain holds the two declarations and nothing else'
+  )
+
+  for (const [name, row] of [...LATEST_ONE_PER_PLAYER, ...LATEST_SELECTORS]) {
+    assert.equal(typeof row.reason === 'string' && row.reason.length > 0, true, `${name} is declared with no reason`)
+    // A name the policy files anywhere else holds no slot here, so a case could
+    // not hold its claim either.
+    assert.equal(
+      classifyPlay(name).domain,
+      'latest',
+      `${name} is declared here and the policy files it in ${classifyPlay(name).domain}`
+    )
+  }
+})
+
+test('#1213 a selector names a value space the frame table carries', () => {
+  const protocol = JSON.parse(fs.readFileSync(
+    new URL('../../vendor/minecraft-data-26.2/data/pc/26.2/protocol.json', import.meta.url)
+  ))
+  for (const [name, row] of LATEST_SELECTORS) {
+    const layout = protocol.play.toClient.types[`packet_${name}`]
+    assert.equal(Array.isArray(layout) && layout[0] === 'container', true, `${name} is a frame the table carries as a container`)
+    const fields = layout[1].map(field => field?.name)
+    assert.equal(fields.includes(row.select), true, `${name} selects on ${row.select}, and the table carries ${fields.join(', ')}`)
+    // And the selector is a value space, not a number that changes with every
+    // frame. The selector row in src/core/state-cache.js says what the float beside
+    // a reason carries and why keying on it would split one state into as many
+    // slots as a backend sends frames; this check is the shape of the field.
+    const declared = layout[1].find(entry => entry?.name === row.select)
+    assert.equal(
+      Array.isArray(declared?.type) && declared.type[0] === 'mapper',
+      true,
+      `${name} selects on ${row.select}, which the table states as ${JSON.stringify(declared?.type)} rather than a mapper`
+    )
+  }
+  // The 26.1 half of the same claim is held by test/core/spectator-mode.test.js,
+  // which reads the reason mapper and the frame's field list from both versions.
+})
+
+test('#1213 a name that is one value per player holds one slot, and it is the newest frame', () => {
+  for (const name of LATEST_ONE_PER_PLAYER.keys()) {
+    const cache = createStateCache()
+    cache.push('play', 'chunk_batch_finished', buf('warm'), {})
+    cache.push('play', name, buf(`${name}:older`), { settled: 'older' })
+    cache.push('play', name, buf(`${name}:newer`), { settled: 'newer' })
+
+    assert.deepEqual(
+      cache.snapshot().latest.filter(entry => entry.name === name).map(entry => entry.buffer.toString()),
+      [`cache:${name}:newer`],
+      `${name} keeps one slot, and the frame in it is the newest`
+    )
+    assert.equal(cache.stats().sizes.latest, 1, `${name} spends one slot and no more`)
+  }
+})
+
+test('#1213 a selectored name holds one slot per selector value, bounded per name', () => {
+  const cache = createStateCache({ maxLatestSlots: 3 })
+  cache.push('play', 'chunk_batch_finished', buf('warm'), {})
+  cache.push('play', 'abilities', buf('abilities'), {})
+  // Reasons the client keeps as state, so the case does not bless replayed
+  // one-shots: whether a reason that is an event (win_game, the elder effect, the
+  // arrow-hit sound) belongs in a state domain at all is its own question, and the
+  // ticket that asks it is #1218.
+  for (const reason of ['start_raining', 'stop_raining', 'rain_level_change', 'thunder_level_change']) {
+    cache.push('play', 'game_state_change', buf(reason), { reason, gameMode: 0 })
+  }
+
+  const held = cache.snapshot().latest
+  assert.deepEqual(
+    held.filter(entry => entry.name === 'game_state_change').map(entry => entry.data.reason),
+    ['stop_raining', 'rain_level_change', 'thunder_level_change'],
+    'four reasons at a cap of three: the least recently written reason goes'
+  )
+  // The bound is per name, which is the property the whole shape rests on: a
+  // backend that invents reasons cannot evict the abilities a replay needs.
+  assert.equal(held.some(entry => entry.name === 'abilities'), true, 'a reason stream spends only the slots its own name holds')
+  assert.equal(cache.stats().metrics.evictions.latest, 1, 'and the drop is counted')
+  assert.equal(cache.stats().sizes.latest, 4, 'the size is the frames the domain holds, not the names it holds them under')
+})
+
+test('#1213 a frame with no selector value still replays, in one shared slot', () => {
+  const cache = createStateCache()
+  cache.push('play', 'chunk_batch_finished', buf('warm'), {})
+  cache.push('play', 'game_state_change', buf('unnamed-1'), {})
+  cache.push('play', 'game_state_change', buf('unnamed-2'), { gameMode: 1 })
+
+  assert.deepEqual(
+    modeFrames(cache).map(entry => entry.buffer.toString()),
+    ['cache:unnamed-2'],
+    'a frame the leg handed no reason keeps one shared slot, the way an entity frame with no metadata index does'
+  )
+})
+
+test('#1213 the order a name without a selector replays in is the one it had before', () => {
+  const cache = createStateCache()
+  cache.push('play', 'chunk_batch_finished', buf('warm'), {})
+  cache.push('play', 'health', buf('hp-20'), { health: 20 })
+  cache.push('play', 'abilities', buf('abilities'), {})
+  cache.push('play', 'health', buf('hp-17'), { health: 17 })
+
+  // The domain replayed its keys in write order before #1213, and a key's write is
+  // its newest frame. Ordering by the capture sequence each slot carries is that
+  // order, so no replay a client depended on moved.
+  assert.deepEqual(
+    cache.snapshot().latest.map(entry => entry.buffer.toString()),
+    ['cache:abilities', 'cache:hp-17'],
+    'health was written last, so health replays last, exactly as it did before'
+  )
+})
+
+test('#1213 a restore puts every reason back in its own slot', () => {
+  // Every claim and every transfer round-trips through snapshot() and restore()
+  // (src/core/transfer.js), and the write that used to key by name alone is
+  // exactly where two reasons would silently merge. So the restore path is a
+  // case, not a comment.
+  const cache = createStateCache()
+  cache.push('play', 'chunk_batch_finished', buf('warm'), {})
+  cache.push('play', 'game_state_change', buf('adventure'), { reason: MODE_CHANGED, gameMode: ADVENTURE })
+  cache.push('play', 'game_state_change', buf('chunk-wait'), { reason: CHUNK_WAIT, gameMode: 0 })
+  cache.push('play', 'health', buf('hp'), { health: 20 })
+  const before = cache.snapshot()
+
+  cache.reset()
+  assert.deepEqual(cache.snapshot().latest, [], 'a reset releases the domain')
+  cache.restore(before)
+
+  const after = cache.snapshot()
+  assert.deepEqual(
+    after.latest.map(entry => entry.buffer.toString()),
+    ['cache:adventure', 'cache:chunk-wait', 'cache:hp'],
+    'both reasons come back in their own slots, in capture order, beside the value another name holds'
+  )
+  assert.deepEqual(
+    modeFrames(cache).map(entry => entry.buffer.toString()),
+    ['cache:adventure', 'cache:chunk-wait'],
+    'and the replay states the mode it stated before the round trip'
+  )
+  assert.equal(modeAReplayStates(cache), ADVENTURE, 'which is still adventure')
+})
+
+test('#1213 the default slot bound clears every reason the protocol table names', () => {
+  // The bound is a number, so something reads it. The count comes from the
+  // mapper: a protocol bump that widens `reason` past the default fails here
+  // rather than dropping a reason from a replay nobody was watching.
+  const protocol = JSON.parse(fs.readFileSync(
+    new URL('../../vendor/minecraft-data-26.2/data/pc/26.2/protocol.json', import.meta.url)
+  ))
+  const layout = protocol.play.toClient.types.packet_game_state_change[1]
+  const reasons = Object.values(layout.find(field => field?.name === 'reason').type[1].mappings)
+  const cache = createStateCache()
+  cache.push('play', 'chunk_batch_finished', buf('warm'), {})
+  for (const reason of reasons) cache.push('play', 'game_state_change', buf(reason), { reason, gameMode: 0 })
+
+  assert.equal(cache.stats().metrics.evictions.latest, 0, 'the default bound clears every reason the table names, so no statement of any of them is dropped')
+  assert.equal(cache.stats().sizes.latest, reasons.length, 'and every one of them holds a slot')
+})
