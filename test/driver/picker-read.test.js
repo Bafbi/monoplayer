@@ -23,7 +23,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { pickerDialog, serverDialog, pickSlug } from '../../src/core/picker.js'
+import { PICKER_ROW_STATES, pickerDialog, serverDialog, pickSlug } from '../../src/core/picker.js'
 import {
   PICKER_SCREEN,
   nameOfLabel,
@@ -73,9 +73,12 @@ test('the picker\'s own dialog is what the client draws, and its buttons are the
   assert.match(titleOf(dialog), /^Choose a server$/)
   assert.equal(nameOfLabel(labelsOf(dialog)[0]), ROW.name)
   assert.equal(stateOfLabel(labelsOf(dialog)[0]), 'available')
-  // The four words a row can read (#1209): a row nothing dialled is `available`, and the
-  // reader that narrows a press to one state word has to know all four.
-  for (const state of ['available', 'unclaimed', 'claimed', 'down']) {
+  // The words a row can read (#1209): a row nothing dialled is `available`, and the reader that
+  // narrows a press to one state word has to know every word a row can say. The list is the module's own
+  // (#1222), so a fifth word reaches this loop without an edit here, and a renamed one fails here rather
+  // than only at the rung that runs a real client.
+  assert.ok(PICKER_ROW_STATES.length > 0, 'src/core/picker.js declares the words a row can say')
+  for (const state of PICKER_ROW_STATES) {
     assert.equal(stateOfLabel('paper:25565 - ' + state), state, state)
     assert.equal(stateOfLabel('paper:25565 - ' + state + ', 2 watching'), state, state + ' with watchers')
   }
