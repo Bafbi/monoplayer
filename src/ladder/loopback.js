@@ -3585,7 +3585,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
       'O56',
       "a pick opens that server's own dialog, its answer is read back from the frame the client sent, and a body that refuses the dial gives the picker back",
       pickerAction !== null &&
-        serverRead.title === pickerServerName + ' - down' &&
+        serverRead.title === pickerServerName + ' - available' &&
         serverRead.escapes === 0 &&
         serverRead.columns === 1 &&
         serverRead.buttons.length === 3 &&
@@ -5905,22 +5905,24 @@ export async function runLoopback (argv = process.argv.slice(2)) {
         // A body that ends is not retried, and a body that is down stays down.
         retried === false &&
         afterEnd.logins === loginsBeforeEnd &&
-        // The lane still serves that body, so the row is down rather than gone.
+        // The lane still serves that body, so the row names it rather than reading as a
+        // server the lane forgot. #1209: the session ended and no claim holds the body, so
+        // the row reads `available` — a claim is the one thing that dials it back.
         afterEnd.claimed === pickSlug(pickerBodyName) &&
-        afterEndList.buttons.some(button => button.label.startsWith(pickerBodyName + ' - down')) &&
+        afterEndList.buttons.some(button => button.label.startsWith(pickerBodyName + ' - available')) &&
         afterEndRows.buttons.length === 2 &&
-        afterEndRows.buttons.some(button => button.label === pickerBodyName + ' - down') &&
+        afterEndRows.buttons.some(button => button.label === pickerBodyName + ' - available') &&
         // The client that asked stayed, and the body that ended took its spectators.
         pickerBot15.received.ended === null &&
         pickerBot6.received.ended !== null &&
         pickerBot12.received.ended !== null &&
         // And a claim dials the ended body back: the client clicked Claim on the row
-        // that says `down`, the body's server saw its second login, and the driver
+        // that says `available`, the body's server saw its second login, and the driver
         // is standing in it. Without this a body a player ended would be gone until
         // the lane restarted, and no rung would say so.
         backPick !== null &&
         backPick.id === pickIdFor(pickerBodyName) &&
-        backRow.title === pickerBodyName + ' - down' &&
+        backRow.title === pickerBodyName + ' - available' &&
         backClick !== null &&
         backClick.id === verbIdFor('claim', pickerBodyName) &&
         afterBack.logins === loginsBeforeEnd + 1 &&
@@ -6033,7 +6035,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     }
     check(
       'O65',
-      'a body dropped while nobody claims it stays down: the fault arms no retry, the row says down, and a claim dials it back',
+      'a body dropped while nobody claims it stays down: the fault arms no retry, the body is down and the row reads available, and a claim dials it back',
       // The body was up and unclaimed before the fault, and the row said so.
       beforeFaultRow.title === pickerBodyName + ' - unclaimed' &&
         // The fault landed the body in `down` itself, with no retry behind it.
@@ -6046,7 +6048,7 @@ export async function runLoopback (argv = process.argv.slice(2)) {
         // A body nobody claims is not dialled again, and the row says where it stands.
         faultRetried === false &&
         faultDown.logins === loginsBeforeDrop &&
-        afterFaultRow.title === pickerBodyName + ' - down' &&
+        afterFaultRow.title === pickerBodyName + ' - available' &&
         // A claim is the one thing that pays for a dial, and it lands its client.
         faultClaim !== null &&
         faultClaim.id === verbIdFor('claim', pickerBodyName) &&

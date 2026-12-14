@@ -95,15 +95,21 @@ function textComponent (text) {
 }
 
 // One button per row. `rows` are { name, state, driver, spectators }, the picker's
-// own vocabulary: a body is claimed, unclaimed, or down, a claimed body names who
-// is driving it, and a watched body names how many are watching it (#259).
+// own vocabulary: a body is claimed, unclaimed, available, or down, a claimed body
+// names who is driving it, and a watched body names how many are watching it (#259).
+// The four words are #1209's: `down` says nothing can enter the row now, and a row a
+// claim would dial says `available` rather than naming an unreachability the lane
+// never measured. `pickerRowForBody` is where a row's word is decided.
 //
 // The order is the order a player asks the questions: what is it, is anyone
 // driving it, am I alone if I watch. A body nobody watches names no count, because
 // ", 0 watching" is a sentence about a player who is not there.
 export function pickerLabel (row) {
   const name = String(row?.name ?? 'server')
-  const state = String(row?.state ?? 'down')
+  // A row that states no state is a row nothing has measured, and the word for that is
+  // the one a list hands over: `available` (#1209). Every row a lane offers is composed
+  // by `pickerRowForBody` first, so this is the fallback and not a copy of the rule.
+  const state = String(row?.state ?? 'available')
   const driver = row?.driver ? String(row.driver) : null
   const spectators = spectatorCount(row?.spectators)
   const driving = driver === null ? '' : ' (' + driver + ')'
@@ -166,7 +172,7 @@ export function pickerRows (rows = []) {
     const name = canonicalPickName(row?.name ?? 'server')
     return {
       name,
-      state: String(row?.state ?? 'down'),
+      state: String(row?.state ?? 'available'),
       driver: row?.driver ? String(row.driver) : null,
       // #259: a row the lane knows nothing about watches nobody.
       spectators: spectatorCount(row?.spectators),
@@ -178,15 +184,33 @@ export function pickerRows (rows = []) {
 
 // #259: a row with what the lane knows about the body it names, composed where
 // the rows are handed out. The state answers the question a player asks first: can I
-// get in. So a body that is not up is `down` whatever a claim still says about it,
-// because a claim outlives a dial that failed (#295) and a row that reads `claimed`
-// about a body nobody can enter sends the player into a refusal. A driver is a fact
-// about an up body, so a claim on a down one names nobody.
-export function pickerRowForBody (row, { up = false, driver = null, spectators = 0 } = {}) {
+// get in. A driver is a fact about an up body, so a claim on a body that is not up
+// names nobody, and a row that reads `claimed` about a body nobody can enter would
+// send the player into a refusal.
+//
+// #1209: three situations, not two, and `down` was the word for two of them. A row's
+// session is the fact here, and the lane dials nothing before a claim does
+// (src/service/monoplayer.js, `connectClaimedBody`: "this is the only place the puppet
+// dials on a claim: with nobody claiming, nothing is connected"). So a body this lane
+// holds no session on is a body a claim enters, and calling it `down` told the player
+// the server was offline in exactly the state where claiming is the thing to do.
+//
+// A row therefore reads `available` unless something holds it, and two facts say so.
+// `blocked`: a claim is recorded on this body, or this lane is already dialling it, so
+// no click of a second player enters it (#295). `elsewhere`: this lane holds a body
+// that is not this row, and `bodyAvailability` answers that one (src/core/
+// body-availability.js, `one_body`), so the row and the claim read one rule for it.
+// docs/product-core.md states the four words.
+//
+// A `down` row still names nobody: the claim that holds a body which is not up is a
+// claim, not a driver.
+export function pickerRowForBody (row, { up = false, driver = null, blocked = false, spectators = 0, elsewhere = false } = {}) {
   const named = up && typeof driver === 'string' && driver.length > 0 ? driver : null
   return {
     ...row,
-    state: up ? (named === null ? 'unclaimed' : 'claimed') : 'down',
+    state: up
+      ? (named === null ? 'unclaimed' : 'claimed')
+      : (blocked === true || elsewhere === true ? 'down' : 'available'),
     driver: named,
     spectators: spectatorCount(spectators)
   }
@@ -211,8 +235,11 @@ export function pickerOfferedRows (read = null) {
     rows: servers.map(server => ({
       name: String(server?.host ?? '') + ':' + String(server?.port ?? ''),
       // The list names servers, not bodies: what a body is doing is the lane's
-      // answer at the offer (src/legs/live-front.js, `pickerOffer`).
-      state: 'down',
+      // answer at the offer (src/legs/live-front.js, `pickerOffer`). Nothing has
+      // dialled a listed server, and a claim is what dials one, so the row a list
+      // hands over names a choice. #1209: it said `down`, which told a reader this
+      // server was offline before anything had asked it anything.
+      state: 'available',
       driver: null,
       spectators: 0
     }))
@@ -634,13 +661,34 @@ export function createPickerBoard ({ claims = null, channels = null } = {}) {
   // body nobody can enter sends the player into a refusal. A claim on an up body is
   // the one fact that makes a row `claimed`, and a watcher is a spectator channel,
   // never a driver's.
+  //
+  // #1209: `up` is the session's answer about this row's body, and `holds` is the
+  // service's answer about a body this lane cannot give up (`bodyServed` in
+  // src/service/monoplayer.js, read from `bodyAvailability`). A row this lane holds
+  // nothing on is `available`, because a claim is what dials it, and a row the lane
+  // would refuse that claim over is `down`. The facts are `served`'s and the two
+  // ports'; nothing here decides a fact the caller already owns.
   function offer ({ rows = [], served = null } = {}) {
     return pickerRows(rows ?? []).map(row => {
       const claim = claims === null ? null : claims.claimOn(row.slug)
       const watching = channels === null ? [] : (channels.on(row.slug) ?? [])
       const spectators = watching.filter(channel => channel.role === CHANNEL_ROLES.SPECTATOR).length
-      const up = served !== null && served.body === row.slug && served.up === true
-      return pickerRowForBody(row, { up, driver: claim === null ? null : claim.name, spectators })
+      const holds = typeof served?.holds === 'string' ? served.holds : null
+      const onBody = served !== null && served.body === row.slug
+      const up = onBody && served.up === true
+      // One body per session: a row this lane is not on, while it holds a body it
+      // cannot give up, has nothing that enters it now.
+      const elsewhere = holds !== null && holds !== row.slug
+      // The claim this board holds, or the dial the service is already waiting on for
+      // this row: either way the row is not one a second click enters.
+      const blocked = claim !== null || holds === row.slug
+      return pickerRowForBody(row, {
+        up,
+        driver: claim === null ? null : claim.name,
+        blocked,
+        spectators,
+        elsewhere
+      })
     })
   }
 

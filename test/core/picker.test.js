@@ -84,7 +84,9 @@ test('#257 the dialog is a multi_action with one custom action per server', () =
 test('#257 the label names the state, and the driver when there is one', () => {
   assert.equal(pickerLabel({ name: 'sky', state: 'unclaimed' }), 'sky - unclaimed')
   assert.equal(pickerLabel({ name: 'sky', state: 'claimed', driver: 'Bafbi' }), 'sky - claimed (Bafbi)')
-  assert.equal(pickerLabel({}), 'server - down')
+  // A row that states no state is one nothing has measured, and the word that says so is
+  // the one a list hands over (#1209).
+  assert.equal(pickerLabel({}), 'server - available')
 })
 
 // #259: a player choosing a body wants two facts beyond its name: who they would
@@ -121,10 +123,15 @@ test('#259 a row reads the body it names, and a claim on a down body names nobod
   assert.equal(pickerLabel(pickerRowForBody(row, { up: true, driver: 'Bafbi', spectators: 2 })),
     'sky:25565 - claimed (Bafbi), 2 watching')
   assert.deepEqual(pickerRowForBody(row, { up: true }), { ...row, state: 'unclaimed', driver: null })
-  // A claim outlives a dial that failed (#295): the body is down, so the row says
-  // so and names no driver.
-  assert.deepEqual(pickerRowForBody(row, { up: false, driver: 'Bafbi', spectators: 3 }), {
+  // A claim outlives a dial that failed (#295): the body is not up, so the row says
+  // nothing can enter it and names no driver. `blocked` is the claim, which the board
+  // reads off its board whether or not the dial landed (#1209).
+  assert.deepEqual(pickerRowForBody(row, { up: false, driver: 'Bafbi', blocked: true, spectators: 3 }), {
     ...row, state: 'down', driver: null, spectators: 3
+  })
+  // The same body with no claim on it is a row a claim dials, so it is not down (#1209).
+  assert.deepEqual(pickerRowForBody(row, { up: false, spectators: 3 }), {
+    ...row, state: 'available', driver: null, spectators: 3
   })
   // A count that is not a count is not written into a dialog a player reads, and a
   // name that is not a name names nobody.
@@ -565,8 +572,8 @@ test('#265 the picker offers the allowed-server list, and says which file answer
     source: 'control',
     reason: null,
     rows: [
-      { name: 'paper:25565', state: 'down', driver: null, spectators: 0 },
-      { name: '127.0.0.1:25566', state: 'down', driver: null, spectators: 0 }
+      { name: 'paper:25565', state: 'available', driver: null, spectators: 0 },
+      { name: '127.0.0.1:25566', state: 'available', driver: null, spectators: 0 }
     ]
   })
 
@@ -574,7 +581,7 @@ test('#265 the picker offers the allowed-server list, and says which file answer
   assert.deepEqual(pickerOfferedRows(() => ({ servers: [{ host: 'sky', port: 25565 }], source: 'seed' })), {
     source: 'seed',
     reason: null,
-    rows: [{ name: 'sky:25565', state: 'down', driver: null, spectators: 0 }]
+    rows: [{ name: 'sky:25565', state: 'available', driver: null, spectators: 0 }]
   })
 
   // A lane with no allowed-server key offers nothing, and says that too rather
@@ -607,9 +614,12 @@ test('#595 an offer reads each row as the body this lane is serving (#316)', () 
   channels.open({ id: 'watch-2', body: 'sky_25565', role: CHANNEL_ROLES.SPECTATOR, at: 3 })
   channels.open({ id: 'drive-1', body: 'nether_25565', role: CHANNEL_ROLES.DRIVER, at: 4 })
 
+  // `holds` is the service's answer about the body it cannot give up (`bodyServed`,
+  // read from `bodyAvailability`): sky stands with a driver on it, so a claim for the
+  // other row is refused over it (#1209).
   const rows = createPickerBoard({ claims, channels }).offer({
     rows: [{ name: 'sky:25565' }, { name: 'nether:25565' }],
-    served: { body: 'sky_25565', up: true }
+    served: { body: 'sky_25565', up: true, holds: 'sky_25565' }
   })
 
   assert.deepEqual(rows.map(({ name, state, driver, spectators }) => [name, state, driver, spectators]), [
@@ -644,11 +654,80 @@ test('#595 an offer names nobody on a body that is not up, and counts only watch
   })
   assert.equal(up.state, 'unclaimed')
 
-  // A lane whose session serves nothing has every row down, and an offer of no rows
-  // is no rows rather than a row invented to fill the dialog.
+  // A lane whose session serves nothing has every row available, and an offer of no
+  // rows is no rows rather than a row invented to fill the dialog. #1209: this row
+  // read `down` while a claim was the one thing that would enter it.
   const [nothing] = createPickerBoard().offer({ rows: [{ name: 'sky:25565' }] })
-  assert.equal(nothing.state, 'down')
+  assert.equal(nothing.state, 'available')
   assert.deepEqual(createPickerBoard().offer({ rows: [] }), [])
+})
+
+// #1209: every row read `down` until somebody claimed it, and `down` is the word that
+// tells a player the server is offline. The lane dials nothing before a claim does
+// (src/service/monoplayer.js, `connectClaimedBody`: "this is the only place the puppet
+// dials on a claim: with nobody claiming, nothing is connected"), so a row this lane
+// holds no session on is a row a claim enters, and the row said the opposite.
+//
+// One case, four rows, because one word alone proves nothing: `claimed` and `unclaimed`
+// are the two states of a session the lane holds, `available` is a row a claim dials, and
+// `down` is a row nothing can enter now.
+test('#1209 a row with no session reads available, and the row a session stands on reads unclaimed (#295)', () => {
+  const claims = createClaims()
+  const board = createPickerBoard({ claims })
+  const row = { name: 'sky:25565' }
+
+  // A session stands on the row and nobody drives it: the one state a claim enters
+  // without a dial.
+  const [unclaimed] = board.offer({ rows: [row], served: { body: 'sky_25565', up: true } })
+  assert.equal(unclaimed.state, 'unclaimed')
+  assert.equal(pickerLabel(unclaimed), 'sky:25565 - unclaimed')
+
+  // The same body driven.
+  claims.claim({ body: 'sky_25565', server: 'sky:25565', holder: 'conn-1', name: 'Bafbi', at: 1 })
+  assert.equal(board.offer({ rows: [row], served: { body: 'sky_25565', up: true } })[0].state, 'claimed')
+  claims.release('conn-1')
+
+  // No session, and no claim on it: the claim is what dials it, so the row is not down.
+  // A lane that has never landed on a body is this case as well as one whose session
+  // ended.
+  const [never] = board.offer({ rows: [row] })
+  assert.equal(never.state, 'available')
+  assert.equal(pickerLabel(never), 'sky:25565 - available')
+  const [ended] = board.offer({ rows: [row], served: { body: 'sky_25565', up: false } })
+  assert.equal(ended.state, 'available')
+
+  // A claim on the body whose dial did not land: the claim outlives the failure (#295)
+  // and a second claim waits on the dial it already has, so nothing enters the row now.
+  claims.claim({ body: 'sky_25565', server: 'sky:25565', holder: 'conn-2', name: 'Bafbi', at: 2 })
+  const [failed] = board.offer({ rows: [row], served: { body: 'sky_25565', up: false } })
+  assert.equal(failed.state, 'down')
+  assert.equal(failed.driver, null, 'a claim on a body that is not up names nobody')
+
+  // The lane holds another body: one body per session, so nothing enters this row until
+  // that body is given up, and `holds` names the body a claim for this row is refused
+  // over (src/core/body-availability.js, `one_body`).
+  const [elsewhere] = board.offer({
+    rows: [{ name: 'nether:25565' }],
+    served: { body: 'sky_25565', up: true, holds: 'sky_25565' }
+  })
+  assert.equal(elsewhere.state, 'down')
+
+  // The same lane holding nothing it cannot give up: a claim ends the body that stands
+  // and dials this row, so the row is a choice and not a fault (src/service/monoplayer.js,
+  // `connectClaimedBody`'s take-over).
+  const [takeOver] = board.offer({
+    rows: [{ name: 'nether:25565' }],
+    served: { body: 'sky_25565', up: true, holds: null }
+  })
+  assert.equal(takeOver.state, 'available')
+
+  // A dial in flight on another body: `up` is false there, and the lane holds the body it
+  // is dialling, so the answer to "can I claim this" is still no (#1015).
+  const [dialling] = board.offer({
+    rows: [{ name: 'nether:25565' }],
+    served: { body: null, up: false, holds: 'sky_25565' }
+  })
+  assert.equal(dialling.state, 'down')
 })
 
 test('#595 a click reads as what it means, or as why it cannot be acted on (#266)', () => {

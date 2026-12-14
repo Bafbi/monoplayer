@@ -251,7 +251,8 @@ export const FRONT_LEG_CALL_INS = Object.freeze([
     name: 'setBodyServed',
     reaches: 'bodyServed',
     // #259: what a picker row says about a body. The leg's fallback is a null
-    // reading, so a row written by a lane that never wired this says down.
+    // reading, so a row written by a lane that never wired this reads `available`
+    // (#1209): nothing dialled it, and a claim is what dials a body.
     handler: core => () => core.bodyServed()
   },
   {

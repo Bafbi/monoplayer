@@ -40,7 +40,8 @@ import {
   judgeFrontVerb
 } from '../../tools/driver/picker-read.mjs'
 
-const ROW = { name: 'paper.monoplayer-dev.svc.cluster.local:25565', state: 'down' }
+// The state a cold lane emits: a listed server nothing has dialled (#1209).
+const ROW = { name: 'paper.monoplayer-dev.svc.cluster.local:25565', state: 'available' }
 
 // A dialog as NBT, read the way the client reads it: the button labels are what the mod's
 // `widgetRows` reports as `label`, so a fixture built here is the payload the run gets.
@@ -64,14 +65,21 @@ test('the picker\'s own dialog is what the client draws, and its buttons are the
   const dialog = pickerDialog({ rows: [ROW] })
   const screen = screenOf(dialog)
   assert.deepEqual(screen.buttons.map(button => button.label), labelsOf(dialog))
-  const row = judgeLevelOne(screen, { needle: 'paper.monoplayer-dev', state: 'down' })
+  const row = judgeLevelOne(screen, { needle: 'paper.monoplayer-dev', state: 'available' })
   assert.equal(row.ok, true, row.because ?? row.read)
   // The label the run presses is the one the screen reported, whole, and not a needle: a
   // substring is what the mod matches, and the report has to say which button it meant.
   assert.equal(rowIn(screen, 'paper.monoplayer-dev'), labelsOf(dialog)[0])
   assert.match(titleOf(dialog), /^Choose a server$/)
   assert.equal(nameOfLabel(labelsOf(dialog)[0]), ROW.name)
-  assert.equal(stateOfLabel(labelsOf(dialog)[0]), 'down')
+  assert.equal(stateOfLabel(labelsOf(dialog)[0]), 'available')
+  // The four words a row can read (#1209): a row nothing dialled is `available`, and the
+  // reader that narrows a press to one state word has to know all four.
+  for (const state of ['available', 'unclaimed', 'claimed', 'down']) {
+    assert.equal(stateOfLabel('paper:25565 - ' + state), state, state)
+    assert.equal(stateOfLabel('paper:25565 - ' + state + ', 2 watching'), state, state + ' with watchers')
+  }
+  assert.equal(stateOfLabel('paper:25565 - offline'), null, 'a word that is not one of the four is no state')
   assert.equal(pickSlug(nameOfLabel(labelsOf(dialog)[0])), 'paper.monoplayer-dev.svc.cluster.local_25565')
 })
 
@@ -79,18 +87,18 @@ test('an empty needle is refused, because the empty string matches the first but
   // driver-client.mjs joins its arguments into `label`, so `click` with none sends `label: ""`
   // (#720, comment 2). A runner that did the same would press whatever came first and record it
   // as the row it meant.
-  const screen = screenOf(pickerDialog({ rows: [ROW, { name: 'other:25565', state: 'down' }] }))
+  const screen = screenOf(pickerDialog({ rows: [ROW, { name: 'other:25565', state: 'available' }] }))
   assert.equal(rowIn(screen, ''), null)
-  const row = judgeLevelOne(screen, { needle: '', state: 'down' })
+  const row = judgeLevelOne(screen, { needle: '', state: 'available' })
   assert.equal(row.ok, false)
   assert.match(row.because, /labels?/)
 })
 
 test('a needle that matches no row is a finding, and the row names what the screen held', () => {
   const screen = screenOf(pickerDialog({ rows: [ROW] }))
-  const row = judgeLevelOne(screen, { needle: 'paper.other-lane', state: 'down' })
+  const row = judgeLevelOne(screen, { needle: 'paper.other-lane', state: 'available' })
   assert.equal(row.ok, false)
-  assert.match(row.read, /paper\.monoplayer-dev\.svc\.cluster\.local:25565 - down/)
+  assert.match(row.read, /paper\.monoplayer-dev\.svc\.cluster\.local:25565 - available/)
 })
 
 test('the level-two screen is that server\'s own dialog, titled with the row it came from', () => {

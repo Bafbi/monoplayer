@@ -690,7 +690,8 @@ export function createServiceLegs ({
   // panel edit is therefore what the next join sees. A broken live file falls back
   // to the seed Git commits rather than offering nothing. A lane with no key offers
   // nothing, because the list is what a picker lane offers and not the backend it
-  // dials. The row says `down`, because with no session there is no body standing.
+  // dials. A listed server has been dialled by nothing, so its row reads `available`:
+  // a claim is what opens a session (#1209).
   const pickerOffered = {
     configurationBaseline,
     pickerServers: cfg.picker === true ? createPickerServerReader({ control, log }) : null,

@@ -4453,13 +4453,29 @@ export function createMonoplayer ({
     // #258: the landing. The front leg calls this when a claim is granted, and it
     // is the only place a claim dials a body.
     connectClaimedBody,
-    // #259: the body this session serves and whether it is up, which is what a
-    // picker row reads. The leg's setBodyServed call-in reaches this. A lane that
-    // never wires it reads a row the way the list wrote it.
+    // #259: the body this session serves, whether it is up, and which body it holds,
+    // which is what a picker row reads. The leg's setBodyServed call-in reaches this. A
+    // lane that never wires it reads a row the way the list wrote it.
     // #597: this answers a picker row's question, which is about the body a claim has
     // landed on, and it is null while a claim is still dialling. `laneState` answers
     // a different question: the body the session is on, dialling or landed.
-    bodyServed: () => ({ body: claimedBody, up: servedBody() !== null }),
+    //
+    // #1209: `holds` is the body this lane cannot give up — the one a claim for another
+    // row is refused over. A row reads it to tell "nothing can enter you now" from "a
+    // claim is what dials you". The answer is `bodyAvailability`'s, taken with no body
+    // asked for, so that it returns the body that holds the lane and not a verdict: the
+    // claim's own dial asks the same module with the body it wants (#1015), and a second
+    // copy of the rule here would let the row and the claim disagree.
+    bodyServed: () => {
+      const holds = bodyAvailability({
+        body: null,
+        served: claimDial !== null || backendSessionOpen ? claimBodyId() : null,
+        claimed: claimHeldOnServedBody(),
+        watched: spectators.size > 0,
+        state: session.state
+      }).held
+      return { body: claimedBody, up: servedBody() !== null, holds }
+    },
     // #597: the snapshot, beside the bags rather than in place of them. `metrics`
     // stays until the last reader of each counter moves, and no counter moves with
     // this function.

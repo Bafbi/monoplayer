@@ -383,9 +383,10 @@ hold, and 2 says the front's log could not be read: the one read that tells a pr
 frame that never arrived.
 
 `--row` picks the row by a substring of its label, and `--state` says which state word that
-row must carry. A row reads `down` before anything dialled the body, `claimed` while
-somebody drives it, and `unclaimed` after a claim ended and the body is still up
-(`pickerRowForBody`, [src/core/picker.js](../../src/core/picker.js)).
+row must carry. A row reads `available` before anything dialled the body, `claimed`
+while somebody drives it, `unclaimed` after a claim ended and the body is still up, and
+`down` when nothing can enter it now (`pickerRowForBody`,
+[src/core/picker.js](../../src/core/picker.js)).
 
 `.reports/` is gitignored, so the report is evidence for the ticket and not a page. The run's
 answer goes in a comment on #720, and the paragraph above changes only when a run has payloads

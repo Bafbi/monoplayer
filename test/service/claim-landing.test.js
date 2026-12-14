@@ -709,3 +709,32 @@ test('#1016 a claim whose dial the resolver refused names the record to fix', as
   assert.deepEqual(backendLeg.dialledTargets().at(-1),
     { host: 'funblocks.fr', port: 25565, keepCookies: false, transfer: false })
 })
+
+// #1209: a picker row's word comes from three facts, and `bodyServed` is where the third
+// one is answered: the body this lane cannot give up. A row is `available` when this
+// answers null, because a claim is what dials it, and `down` when the body named here
+// is the one a claim for another row is refused over (#1015, `one_body`). That answer
+// is `bodyAvailability`'s, the module the claim's own dial asks, so the row and the
+// claim are not two copies of the rule.
+test('#1209 a lane answers which body it holds, and nothing holds it until a claim lands', async () => {
+  const { core, backendLeg, frontLeg, clock } = makeCore({ config: { picker: true } })
+
+  // Nothing dialled and nothing claimed: every row is a row a claim dials.
+  assert.deepEqual(core.bodyServed(), { body: null, up: false, holds: null })
+
+  frontLeg.claim(CLAIMED_BODY.body, { name: 'Bafbi' })
+  const dial = core.connectClaimedBody(CLAIMED_BODY)
+  await Promise.resolve()
+  theBackendSendsItsJoin(backendLeg)
+  clock.tick(50)
+  assert.equal((await dial).connected, true)
+  // The claim holds the body it landed on, so a row naming another server is one this
+  // lane refuses a claim over.
+  assert.deepEqual(core.bodyServed(), { body: CLAIMED_BODY.body, up: true, holds: CLAIMED_BODY.body })
+
+  // The driver's connection ends and the body stands: a claim for another row ends it and
+  // dials its own server, so nothing holds this lane.
+  frontLeg.releaseClaim(CLAIMED_BODY.body)
+  assert.deepEqual(core.bodyServed(), { body: CLAIMED_BODY.body, up: true, holds: null })
+})
+

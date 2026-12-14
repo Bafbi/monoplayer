@@ -650,7 +650,7 @@ unclaimed, which is a body a client may watch.
   disconnect all act on a body. `claim` records the claim (#267).
   `disconnect` ends a body nobody claims (#261): the session goes `down` with no
   retry, the body's channels end with it, and the client that asked stays in the
-  picker and is shown the list again, where that row now says `down`. A claimed
+  picker and is shown the list again, where that row now says `available`. A claimed
   body refuses it in one sentence naming the driver, and the client is
   disconnected with it. `spectate` is the third landing (#259): the
   click opens that client's spectator channel, continues its configuration phase
@@ -699,13 +699,17 @@ unclaimed, which is a body a client may watch.
   no claim recorded: the body was driven by a player the claim registry had never
   heard of, and nobody could watch it. A lane without the picker is unchanged, and no
   deployed lane is that since #579: the live lane serves one too.
-- **A row says what a chooser needs (#259).** The row carries the body's state
-  (claimed, unclaimed, or down), the driver's name from the claim, and how many
-  channels on that body are spectators. A row is read at every dialog, so a claim
+- **A row says what a chooser needs (#259, #1209).** The row carries the body's state
+  (claimed, unclaimed, available, or down), the driver's name from the claim, and how
+  many channels on that body are spectators. A row is read at every dialog, so a claim
   made a moment ago is on the next one. A body the lane serves and has up with nobody
-  holding it is `unclaimed`, which is the state a spectator can join. Everything else
-  is `down`, including a body whose claim is still held: the state says whether the
-  body can be entered, and the driver's name is a fact about a body that is up.
+  holding it is `unclaimed`, which is the state a spectator can join. A row the lane
+  holds no session on is `available` while this lane is up on no body at all: a claim
+  is what dials a body (`connectClaimedBody` in `src/service/monoplayer.js`), so the row
+  names a choice and not a fault. `down` is a row nothing can enter now, for one of two
+  reasons: a claim is recorded on that body and its dial did not land, or this lane holds
+  a body that is not this row. It names no driver, because a driver's name is a fact
+  about a body that is up.
 - **An unreadable answer is refused, never guessed at (#266).** `readServerAction`
   returns a reason rather than a null: `not_a_click`, `unknown_id`, `malformed` or
   `unknown_verb`. The exit is none of those: it is not a verb and refuses nothing, so
@@ -1075,7 +1079,8 @@ The allowed-server list is its own key with its own fallback: see
 - (#261) A claim is the reason a body is kept alive. A fault that would arm a
   retry asks the session's `claimHeld` oracle first, and a body nobody claims
   lands in `down` instead: no session, no retry, and the picker's row says
-  `down`. The oracle is the front leg's claim board, read where the session asks
+  `available`, because a claim is what dials it back (#1209). The oracle is the front
+  leg's claim board, read where the session asks
   (`frontLeg.claimOn(body)`), so nothing keeps a second copy of a claim. A lane
   with no picker wires no oracle, and its bodies reconnect exactly as they did
   before this rule. The same rule ends the retries a claim no longer pays for: a
@@ -1088,7 +1093,7 @@ The allowed-server list is its own key with its own fallback: see
   cleared on the way down, and `connectClaimedBody` dials out of `down` the way
   it dials out of `boot` and `failed`.
 - (#261) What a loopback can prove: O65 takes a body nobody claims through a
-  fault, and the body lands in `down` with no retry armed, the row says `down`,
+  fault, and the body lands in `down` with no retry armed, the row says `available`,
   and a claim dials it back. What it cannot prove: a fault under a *driver* still
   ends that driver's connection, whatever the claim says. The claim buys the body a
   retry, and the driver rejoins to find it; the seam proves that retry and the fresh
