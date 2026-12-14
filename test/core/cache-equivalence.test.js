@@ -24,12 +24,13 @@
 //     starts at the frame that flushed it.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createStateCache } from '../../src/core/state-cache.js'
+import { createStateCache, LATEST_FRAMES as CACHE_LATEST_FRAMES } from '../../src/core/state-cache.js'
 import { replayFrames as cacheReplayFrames, synthAttach } from '../../src/core/join-synth.js'
 import {
   createClientState,
   applyFrames,
-  stateSnapshot
+  stateSnapshot,
+  LATEST_FRAMES as MODEL_LATEST_FRAMES
 } from '../../src/ladder/client-state.js'
 
 const empty = () => ({ itemCount: 0 })
@@ -242,7 +243,7 @@ test('replay equals the stream: a generic frame between two entity frames keeps 
     ...joinPrefix(),
     { name: 'spawn_entity', data: { entityId: 9 } },
     { name: 'sync_entity_position', data: { entityId: 9, x: 5, y: 64, z: 0, yaw: 0, pitch: 0 } },
-    { name: 'update_health', data: { health: 12, food: 20, foodSaturation: 5 } },
+    { name: 'sound_effect', data: { soundId: 'generic-between' } },
     { name: 'entity_teleport', data: { entityId: 9, x: 7, y: 64, z: 0, yaw: 0, pitch: 0 } }
   ]
 
@@ -252,13 +253,12 @@ test('replay equals the stream: a generic frame between two entity frames keeps 
     snapshot.entities.map(frame => frame.name),
     ['spawn_entity', 'sync_entity_position', 'entity_teleport']
   )
-  assert.deepEqual(snapshot.generic.map(frame => frame.name), ['update_health'])
+  assert.deepEqual(snapshot.generic.map(frame => frame.name), ['sound_effect'])
 
   const state = stateSnapshot(replayed)
   const entity = state.entities.find(entry => entry.entityId === 9)
   const fields = Object.fromEntries(entity.fields.map(field => [field.key, field.value]))
   assert.equal(fields.x, 7)
-  assert.equal(state.latest.find(entry => entry.name === 'update_health').data.health, 12)
 })
 
 test('replay equals the stream: entity_destroy lands in the entity domain', () => {
@@ -578,17 +578,17 @@ test('replay equals the stream after a respawn: the entity domain is per world',
 test('replay equals the stream: repeated latest health and abilities', () => {
   const stream = [
     ...joinPrefix(),
-    { name: 'health', data: { health: 20, food: 20, foodSaturation: 5 } },
-    { name: 'health', data: { health: 15, food: 17, foodSaturation: 3 } },
+    { name: 'update_health', data: { health: 20, food: 20, foodSaturation: 5 } },
+    { name: 'update_health', data: { health: 15, food: 17, foodSaturation: 3 } },
     { name: 'abilities', data: { flags: 0, flyingSpeed: 0.05, walkingSpeed: 0.1 } },
-    { name: 'health', data: { health: 12, food: 15, foodSaturation: 1 } },
+    { name: 'update_health', data: { health: 12, food: 15, foodSaturation: 1 } },
     { name: 'abilities', data: { flags: 2, flyingSpeed: 0.1, walkingSpeed: 0.2 } }
   ]
 
   const { snapshot, replayed } = assertEquivalent(stream)
   assert.equal(snapshot.latest.length, 2)
   assert.deepEqual(
-    snapshot.latest.find(frame => frame.name === 'health').data,
+    snapshot.latest.find(frame => frame.name === 'update_health').data,
     { health: 12, food: 15, foodSaturation: 1 }
   )
   assert.deepEqual(
@@ -596,31 +596,63 @@ test('replay equals the stream: repeated latest health and abilities', () => {
     { flags: 2, flyingSpeed: 0.1, walkingSpeed: 0.2 }
   )
   assert.equal(
-    stateSnapshot(replayed).latest.find(frame => frame.name === 'health').data.health,
+    stateSnapshot(replayed).latest.find(frame => frame.name === 'update_health').data.health,
+    12
+  )
+})
+
+// #1217: `update_health` is the name a 26.x backend sends for the health, food and
+// saturation triple. Before this change `classifyPlay` filed it in `generic`, so a
+// replay depended on the 512-frame FIFO ring keeping it: unrelated traffic evicted
+// the player's health and a claiming client landed on its defaults. The case asserts
+// the survival, not the classification — #1213's defect one name over.
+test('#1217 the health triple survives a generic ring filled past its bound', () => {
+  const cache = createStateCache({ maxGeneric: 4 })
+  cache.push('play', 'chunk_batch_finished', Buffer.from('warm'), {})
+  cache.push('play', 'update_health', Buffer.from('hp:12'), { health: 12, food: 15, foodSaturation: 1 })
+  for (let index = 0; index < 6; index++) {
+    cache.push('play', 'sound_effect', Buffer.from('sound:' + index), { soundId: index })
+  }
+
+  const snapshot = cache.snapshot()
+  assert.equal(snapshot.generic.length, 4, 'the generic ring kept its bound')
+  assert.deepEqual(
+    snapshot.latest.map(entry => entry.name),
+    ['update_health'],
+    'the health triple holds a latest slot, so the ring cannot evict it'
+  )
+  assert.deepEqual(snapshot.latest[0].data, { health: 12, food: 15, foodSaturation: 1 })
+  assert.deepEqual(
+    replayFrames(snapshot).map(entry => entry.name).filter(name => name === 'update_health'),
+    ['update_health'],
+    'the replay states the health triple'
+  )
+  assert.equal(
+    stateSnapshot(replayState(snapshot)).latest.find(entry => entry.name === 'update_health').data.health,
     12
   )
 })
 
 test('replay equals the applied tail: generic FIFO', () => {
   const limit = 3
-  // update_health is a 26.1 state frame; the cache puts it in the generic FIFO,
-  // so its exact replay is the suffix, not the whole stream.
+  // A name in no other domain, so the ring alone decides which frames replay.
   const generic = Array.from({ length: 6 }, (_, index) => ({
-    name: 'update_health',
-    data: { health: 20 - index, food: 20, foodSaturation: 5 - index * 0.1 }
+    name: 'sound_effect',
+    data: { soundId: 'sound:' + index }
   }))
   const stream = [...joinPrefix(), ...generic]
 
-  const { snapshot, replayed } = assertEquivalent(
+  const { snapshot } = assertEquivalent(
     stream,
     { maxGeneric: limit },
     [...joinPrefix(), ...generic.slice(-limit)]
   )
 
   assert.equal(snapshot.generic.length, limit)
-  assert.equal(
-    stateSnapshot(replayed).latest.find(frame => frame.name === 'update_health').data.health,
-    15
+  assert.deepEqual(
+    replayFrames(snapshot).filter(frame => frame.name === 'sound_effect').map(frame => frame.data.soundId),
+    ['sound:3', 'sound:4', 'sound:5'],
+    'the replay carries the suffix the ring kept'
   )
 })
 
@@ -641,7 +673,6 @@ test('replay equals the stream: mixed realistic domains', () => {
     windowItems(0, 7, items),
     setSlot(0, 7, 36, item(3)),
     { name: 'held_item_slot', data: { slot: 2 } },
-    { name: 'health', data: { health: 18, food: 20, foodSaturation: 5 } },
     { name: 'update_health', data: { health: 17, food: 20, foodSaturation: 5 } },
     { name: 'abilities', data: { flags: 0, flyingSpeed: 0.05, walkingSpeed: 0.1 } },
     { name: 'boss_bar', data: { entityUUID: 'x', action: 0 } } // unknown to the model
@@ -700,7 +731,7 @@ test('replay order is the documented sections, with the move frames merged into 
     { name: 'entity_teleport', data: { entityId: 9, x: 1, y: 64, z: 0, yaw: 0, pitch: 0 } },
     { name: 'update_health', data: { health: 19 } },
     windowItems(0, 1, [item(1)]),
-    { name: 'health', data: { health: 20 } },
+    { name: 'sound_effect', data: { soundId: 'generic' } },
     // A window the client closed: it must still replay after its base frame.
     { name: 'close_window', data: { windowId: 0 } }
   ]
@@ -720,8 +751,8 @@ test('replay order is the documented sections, with the move frames merged into 
     // entity state, with the relative move frames merged by capture order
     'spawn_entity', 'entity_metadata', 'rel_entity_move', 'entity_teleport',
     'window_items', // inventories
-    'health', // latest
-    'update_health', // generic, which keeps its place
+    'update_health', // latest: the live health name
+    'sound_effect', // generic, which keeps its place
     'close_window' // generic: after its window base, not before it
   ]
   assert.deepEqual(replayFrames(snapshot).map(frame => frame.name), expected)
@@ -734,5 +765,19 @@ test('replay order is the documented sections, with the move frames merged into 
   assert.deepEqual(
     frames.filter(frame => frame.synth !== 'position').map(frame => frame.name),
     expected
+  )
+})
+
+// #1217: the cache derives its `latest` names from two declarations, and this
+// model keeps a mirror of that set. A note is what drifted twice, so a case holds
+// the two sets together: a name added to the cache without a mirror here, or
+// removed from one side only, fails. The cache's own #1213 audit still holds every
+// declared name to `classifyPlay`, so this guard cannot launder a name the cache
+// would file elsewhere.
+test('#1217 the client-state model files the same latest names as the cache', () => {
+  assert.deepEqual(
+    [...MODEL_LATEST_FRAMES].sort(),
+    [...CACHE_LATEST_FRAMES].sort(),
+    'the model mirrors the names the cache holds, no more and no less'
   )
 })

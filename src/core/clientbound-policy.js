@@ -129,9 +129,10 @@ export const PLAY_LIVE_ONLY = new Set([
   'player_chat',
   'ping_response',
   'nbt_query_response',
-  // #1027: the cache's replay from a bounded window is one frame per name, or per
-  // selector where a name carries several (#1213). That is right only where a
-  // later frame supersedes the earlier one. This one is
+  // #1027: the cache's replay from a bounded window keeps one frame per name, one
+  // per selector where a name carries several (#1213), and none for a reason the
+  // client plays (#1218). That is right only where a later frame supersedes the
+  // earlier one. This one is
   // keyed by player uuid and carries ADD_PLAYER and seven UPDATE_* actions, so a
   // replay handed a spectator an UPDATE whose ADD the window had dropped. A
   // client ignores an update for a player it never met, and then skips the body

@@ -13,7 +13,7 @@
 //   entity    - keyed by entity and slot: the newest frame per entity, per
 //               metadata index; raw frames, replayed as captured
 //   inventory - latest window frame per windowId
-//   latest    - latest volatile state frame (health, abilities, ...) per name,
+//   latest    - latest volatile state frame (update_health, abilities, ...) per name,
 //               and per selector where one name carries several frames (#1213);
 //               a reason the client plays keeps no slot at all (#1218)
 //   generic   - FIFO ring for everything else state-bearing
@@ -99,12 +99,13 @@ const INVENTORY_FRAMES = new Set(['window_items', 'set_slot'])
 // one left, so the last one is the whole state and the ones before it are dead
 // weight. The reason beside each name is why that is true for that name.
 export const LATEST_ONE_PER_PLAYER = new Map([
-  // The fakes' spelling of the frame 26.x calls `update_health`, which the policy
-  // files in `generic` today: a live lane's health statement sits in the FIFO
-  // ring, and this row is the legacy name a fixture sends. Placing the 26.x name
-  // here is #1217, which this ticket did not take (#1213's fence is this domain's
-  // own keying).
-  ['health', { reason: 'one health, food and saturation triple for the player the client is, and the newest frame replaces all three' }],
+  // #1217: 26.x states the health, food and saturation triple in `update_health`,
+  // and before this row the frame sat in the generic FIFO ring, where any traffic
+  // evicted it. That is #1213's defect one name over. `health` is not here: it is
+  // the fixture spelling, and a slot only a fixture fills is the phantom slot
+  // #1213 removed for `food` and `entity_event`. The policy still admits it as a
+  // legacy spelling, so a fixture's frame lands in `generic`.
+  ['update_health', { reason: 'one health, food and saturation triple for the player the client is, and the newest frame replaces all three' }],
   ['experience', { reason: 'one progress and level pair for the player: a later frame states the whole pair, not a step in it' }],
   ['abilities', { reason: 'one flags and two speeds for the player: the frame carries all three, so a later one supersedes the earlier' }],
   ['held_item_slot', { reason: 'one selected hotbar slot for the player, which the newest frame names' }],
@@ -287,7 +288,8 @@ export const REASON_KEYED_FRAME = 'game_state_change'
 // `entity_event` stood for is `entity_status`, a one-shot the client plays and
 // does not store), and clientbound-policy.js answers neither, so `classifyPlay`
 // filed both in `drop` before this domain was consulted. Each was a slot nothing
-// could fill, so the claim beside it was one no case could hold.
+// could fill, so the claim beside it was one no case could hold. `health` left in
+// #1217 for the same reason; the row at `update_health` says which name is live.
 export const LATEST_FRAMES = new Set([
   ...LATEST_ONE_PER_PLAYER.keys(),
   ...LATEST_SELECTORS.keys()
