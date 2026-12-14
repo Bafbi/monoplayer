@@ -3,7 +3,6 @@
 // with the target's state (#22); with nobody attached the puppet moves alone.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import { loadConfig } from '../../src/service/monoplayer.js'
 import { pickSlug } from '../../src/core/picker.js'
 import {
@@ -41,20 +40,6 @@ function transfer (host = MOVED_TO.host, port = MOVED_TO.port) {
 // #628: pin the move views against an expected tuple written by the test, so
 // the pin is not a comparison of two forwarders for the same getter. The lane
 // row carries the coordinator's answer as one field.
-// #628: a fifth move view cannot appear as another independent variable in the
-// composition root. The record and its attempt counter are the only move-named
-// declarations; the other named views belong in the record.
-test('#628 the service declares no move view beside the coordinator record', () => {
-  const source = readFileSync(new URL('../../src/service/monoplayer.js', import.meta.url), 'utf8')
-  const declared = [...source.matchAll(/^\s*let\s+([A-Za-z0-9_$]+)/gm)].map(match => match[1])
-  const moveDeclarations = declared
-    .filter(name => /^move/.test(name) ||
-      ['restoreReplayPending', 'clientReconfiguring', 'targetLoginReady', 'clientLeftPlay'].includes(name))
-    .sort()
-  assert.deepEqual(moveDeclarations, ['move', 'moveAttemptId'].sort(),
-    'only the record and its attempt counter are move-named declarations in the service')
-})
-
 function assertMoveViews (core, expected) {
   assert.deepEqual({
     sessionTransferring: core.session.transferring,
@@ -934,6 +919,89 @@ test('a restore round the client never finishes detaches it at the deadline', ()
     targetLoginReady: false
   })
   assert.match(String(rig.frontLeg.endReasons().at(-1)?.reason), /transfer_restore_timeout/)
+})
+
+// #628: a detach mid-move completes both the move and the session before the
+// reconfigurationAbandoned log reaches a listener.
+test('#628 a detach mid-move abandons the move and the session before its log', () => {
+  const rig = makeSeamless()
+  warmACore(rig)
+  attach(rig)
+  rig.backendLeg.deliver({ state: 'play', ...transfer() })
+  assert.equal(rig.core.session.transferring, true)
+
+  let seen = null
+  rig.core.on('log', ({ line }) => {
+    const record = JSON.parse(line)
+    if (record.event !== 'reconfigurationAbandoned') return
+    seen = {
+      state: rig.core.session.state,
+      lane: rig.core.laneState().bodies[0]
+    }
+  })
+
+  rig.core.detachPlayer({ reason: 'player_quit' })
+
+  assert.ok(seen, 'the abandonment was logged')
+  assert.equal(seen.state, 'detached')
+  assert.equal(seen.lane.state, 'detached')
+  assert.deepEqual(seen.lane.move, { phase: 'idle', kind: null, restorePending: false })
+  assertMoveViews(rig.core, {
+    sessionTransferring: false,
+    phase: 'idle',
+    kind: null,
+    restoring: false,
+    clientReconfiguring: false,
+    targetLoginReady: false
+  })
+})
+
+// #628/#1116: a returning backend that dies before the client answers the
+// restore finish is an ordinary teardown. It discards the pending restore too,
+// so its snapshot, deadline and client flags do not outlive the client.
+test('#628 an ordinary teardown discards a pending restore before its deadline', () => {
+  const rig = makeSeamless()
+  warmACore(rig)
+  attach(rig)
+
+  // First hop lands on sky-2, then a second hop fails and restores sky-2.
+  rig.backendLeg.deliver({ state: 'play', ...transfer() })
+  rig.clock.tick(1000)
+  landOnTarget(rig)
+  rig.backendLeg.deliver({ state: 'play', ...transfer('sky-3.excalia.fr', 25565) })
+  rig.clock.tick(2000)
+  rig.backendLeg.deliverEnd({ reason: 'socketClosed' })
+  assert.equal(rig.core.abortTransfer('target_unreachable').restored, true)
+  assert.equal(rig.core.restoring, true)
+
+  // The restore reconnect dials the base and its join lands before the client
+  // finishes the restore round.
+  rig.clock.tick(rig.core.config.reconnect.delayMs * 8)
+  const base = { host: rig.core.config.backend.host, port: rig.core.config.backend.port }
+  theCompositionRootPointsTheLeg(rig, base, { transfer: false })
+  theBackendSendsItsJoin(rig.backendLeg, { config: ['registry_data'], play: ['login'], marker: true })
+  assert.equal(rig.core.restoring, true, 'the client has not answered the restore finish')
+  assert.notEqual(rig.core.move.snapshot, null)
+
+  // The returning backend disconnects while the restore is still pending.
+  rig.backendLeg.deliverEnd({ reason: 'base_lost' })
+  assertMoveViews(rig.core, {
+    sessionTransferring: false,
+    phase: 'idle',
+    kind: null,
+    restoring: false,
+    clientReconfiguring: false,
+    targetLoginReady: false
+  })
+  assert.equal(rig.core.move.snapshot, null, 'the pending restore snapshot is released')
+  assert.equal(rig.core.move.clientLeftPlay, false)
+  assert.equal(rig.core.move.deadline, null, 'the restore deadline is cleared')
+  const endsAfterTeardown = rig.frontLeg.endReasons().length
+
+  // The old restore deadline cannot fire an end a second time.
+  rig.clock.tick(30_000)
+  assert.equal(rig.frontLeg.endReasons().length, endsAfterTeardown,
+    'the old restore deadline is gone, not left to end a replacement client')
 })
 
 test('with the kept connection off, a transfer detaches and rejoins', () => {

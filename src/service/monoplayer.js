@@ -1691,14 +1691,15 @@ export function createMonoplayer ({
     if (!followedTransfer) pendingPacks.clear()
     puppetAnsweredDialog = null
     // A move that reaches an ordinary teardown has already lost its client:
-    // the snapshot is no longer a state anyone holds. A retained teardown is
-    // the move itself and keeps it.
-    if (!retainFront && move.kind !== null) {
-      const kind = move.kind
-      log('moveAbandonedByTeardown', { kind, reason })
+    // the snapshot is no longer a state anyone holds. A pending restore is the
+    // same, including one whose returning backend just died (#628). A retained
+    // teardown is the move itself and keeps it.
+    if (!retainFront && (move.kind !== null || move.restorePending)) {
+      const kind = move.kind ?? (move.restorePending ? 'restore' : null)
       move.discard()
       reconfigurationWaitingWorld = false
       clearReconfigurationTimer()
+      log('moveAbandonedByTeardown', { kind, reason })
     }
     if (session.state === STATES.RECONNECTING) {
       const outcome = session.backendDown({ reason })
@@ -1897,11 +1898,10 @@ export function createMonoplayer ({
 
   // --- #22: same-connection reconfiguration ---
 
-  // The target (or the restarted session) has sent its first configuration
-  // frame. The client's loading screen starts here, on the connection it
-  // already holds: before this point there is no configuration to serve, so a
-  // target that never answers costs no reconfiguration at all and the client
-  // never leaves play.
+  // The client's loading screen starts on the move intent, before the target
+  // answers (#87), on the connection the client already holds. The first
+  // configuration frame also calls this, so a leg that refused the intent's
+  // round gets another try when there is a configuration to serve.
   function startClientReconfiguration () {
     const kind = move.kind
     if (kind === null || move.clientReconfiguring) return { started: false, reason: 'not_moving' }
@@ -3644,13 +3644,9 @@ export function createMonoplayer ({
     if (!isAttached()) return { detached: false, state: session.state }
     // #22: the client left mid-move. There is nobody left to restore, so the
     // move becomes the ordinary puppet-only transfer and the held snapshot is
-    // released.
-    if (move.kind !== null || move.restorePending) {
-      move.discard()
-      reconfigurationWaitingWorld = false
-      clearReconfigurationTimer()
-      log('reconfigurationAbandoned', { reason })
-    }
+    // released. Both the move and the session finish their transition before
+    // any observer sees the abandonment log (#628).
+    const abandoningMove = move.kind !== null || move.restorePending
     detachedHandoff()
     // #73: nobody is attached now, which is the gate fallback's own condition,
     // so a configuration gate this client left unanswered is the puppet's. A
@@ -3661,6 +3657,12 @@ export function createMonoplayer ({
     // and the held copy stays for the next client.
     if (answerGate === true) answerPendingPacksOnDetach({ reason })
     const result = session.detach({ reason })
+    if (abandoningMove) {
+      move.discard()
+      reconfigurationWaitingWorld = false
+      clearReconfigurationTimer()
+      log('reconfigurationAbandoned', { reason })
+    }
     log('detach', { reason, pose: result.pose })
     emit('detach', { reason, pose: result.pose })
     return result
