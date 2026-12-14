@@ -96,6 +96,7 @@ import { createTelemetry } from '../observability/telemetry.js'
 import { createJournal } from '../observability/journal.js'
 import { createTransferFollowController } from '../core/transfer-follow.js'
 import { MAX_DEADLINE_MS, PREAUTH_CLOSE_REASON } from '../core/preauth-window.js'
+import { CACHE_FIELDS } from '../core/state-cache.js'
 import { DENY_REASONS } from '../custody/attach.js'
 
 // #134: the skin frame names the puppet's own `player_info` entry, so a lane that
@@ -339,12 +340,14 @@ function sampleBodies ({ core = null, claims = new Map(), now = Date.now() } = {
       active: cache !== null && cache === serving,
       warm: stats?.warm === true,
       frames: cachedFrames(stats),
-      chunkBytes: stats?.chunkBytes ?? 0,
-      // The cache's own counters (#216 counts the same two process-wide). They
-      // start at 0 with the cache, which lives as long as the body does.
-      framesCached: stats?.metrics?.framesCached ?? 0,
-      framesDropped: stats?.metrics?.framesDropped ?? 0
+      chunkBytes: stats?.chunkBytes ?? 0
     }
+    // The cache's own counters, through the one list that decides what a body's row
+    // carries (#1231). They start at 0 with the cache, which lives as long as the body
+    // does. docs/telemetry.md states each one as a `bodies[]` row, and
+    // test/observability/cache-fields-doc.test.js holds the list to that page and to this
+    // row.
+    for (const field of CACHE_FIELDS) row[field] = stats?.metrics?.[field] ?? 0
     // Absent, never null, when no claim stands: a body nobody claimed has no claim
     // age, and a `null` would make "every body with a claim age" a query that
     // returns the ones without (#263 D2).

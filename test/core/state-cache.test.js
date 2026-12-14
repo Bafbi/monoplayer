@@ -13,6 +13,8 @@ import {
   OPERATION_SELECTORS,
   GAME_STATE_DISPOSITION,
   GAME_STATE_REASONS,
+  GENERIC_CANDIDATES,
+  GENERIC_FRAMES,
   REASON_KEYED_FRAME,
   gameStateReasonKept
 } from '../../src/core/state-cache.js'
@@ -1271,3 +1273,131 @@ test('#1218 a snapshot cannot put a played reason back', () => {
   assert.equal(modeAReplayStates(cache), ADVENTURE, 'so the mode comes back and no title does')
 })
 
+
+// #1233: the class, not the examples. #1213 and #1217 each found one frame by hand that
+// states one value per player and sat in the 512-frame generic ring, where any traffic
+// evicts it: `game_state_change`'s reason, then `update_health`. Two hand-found instances
+// of one defect is a guard missing, so this file walks the frame table for candidates
+// instead of remembering them.
+//
+// The rule is stated once, in the note over GENERIC_FRAMES (src/core/state-cache.js), and
+// this file is the walk that computes it: a cacheable frame `classifyPlay` files in
+// `generic`, with no UUID, no operation selector and no inline container in its own field
+// list. A field's named type is not resolved there, which is why `respawn` is flagged.
+//
+// The declaration is a candidate detector and not a verdict: every flagged frame carries a
+// row, GENERIC_FRAMES for the ring being the right home or GENERIC_CANDIDATES for the
+// frames that state a value and need a slot (#1236). A protocol bump, a new latest row, or
+// a deleted candidate row moves the flagged set and fails below.
+const PLAY_PROTOCOL = JSON.parse(fs.readFileSync(
+  new URL('../../vendor/minecraft-data-26.2/data/pc/26.2/protocol.json', import.meta.url)
+))
+const PLAY_NAMES = Object.values(PLAY_PROTOCOL.play.toClient.types.packet[1][0].type[1].mappings)
+
+// The decoded fields of one play frame. A frame whose type is a named container
+// (`spawn_position` is `RespawnData`) is resolved one level, and a frame the table spells
+// no payload for answers null. Both are read as "no field this rule can object to", and
+// the rows for `custom_report_details` and `server_links` say so.
+function playFields (name) {
+  const layout = PLAY_PROTOCOL.play.toClient.types['packet_' + name]
+  const type = typeof layout === 'string' ? PLAY_PROTOCOL.types[layout] : layout
+  if (Array.isArray(type) && type[0] === 'container' && Array.isArray(type[1])) return type[1]
+  return null
+}
+
+// Whether a field's type holds a container, at any depth. A named type (`SpawnInfo`,
+// `Slot`, `Particle`) is not walked: the rule reads the frame's own spelling.
+function carriesContainer (type) {
+  if (!Array.isArray(type)) return false
+  const [kind, body] = type
+  if (kind === 'container') return true
+  if (kind === 'array' || kind === 'topBitSetTerminatedArray') return carriesContainer(body?.type)
+  if (kind === 'option') return carriesContainer(body)
+  if (kind === 'switch') {
+    return Object.values(body?.fields ?? {}).concat([body?.default]).some(carriesContainer)
+  }
+  return false
+}
+
+// The rule's shape test alone, with no policy or domain in it, so the worked example
+// below can be asked about a frame the latest domain holds today.
+function flatShape (name) {
+  const fields = playFields(name) ?? []
+  const keyed = fields.some(field => field.type === 'UUID' || (Array.isArray(field.type) && field.type[0] === 'UUID'))
+  const selectored = fields.some(field => OPERATION_SELECTORS.has(field.name))
+  return !keyed && !selectored && !fields.some(field => carriesContainer(field.type))
+}
+
+const flatFrames = PLAY_NAMES.filter(name =>
+  clientboundPolicy('play', name).cache && classifyPlay(name).domain === 'generic' && flatShape(name)
+).sort()
+
+const declaredFlat = () => [...GENERIC_FRAMES.keys(), ...GENERIC_CANDIDATES.keys()]
+
+test('#1233 every flat frame the cache files in generic has a declared reason, and no row outlives its frame', () => {
+  assert.ok(flatFrames.length > 40, 'the walk found the flat frames the rule flags: ' + flatFrames.length)
+  assert.deepEqual([...GENERIC_FRAMES.keys()].filter(name => GENERIC_CANDIDATES.has(name)), [],
+    'no frame is both a ring frame and a candidate: the two answers are one each')
+
+  const undeclared = flatFrames.filter(name => !declaredFlat().includes(name))
+  assert.deepEqual(undeclared, [],
+    'the 26.2 play table has ' + undeclared.map(name => 'packet_' + name).join(', ') +
+      ' cacheable, flat, and filed in generic by classifyPlay, and no row says why: add a ' +
+      'GENERIC_FRAMES row with the reason the ring is the right home, or a GENERIC_CANDIDATES ' +
+      'row with the ticket that gives the frame a slot')
+
+  // The other direction, so a row cannot outlive the frame it excuses: a candidate whose
+  // slot landed leaves `generic` and fails here until its row leaves too.
+  const stale = declaredFlat().filter(name => !flatFrames.includes(name))
+  assert.deepEqual(stale, [],
+    'src/core/state-cache.js declares ' + stale.join(', ') + ' and the rule no longer flags ' +
+      (stale.length === 1 ? 'it' : 'them') + ': move ' + (stale.length === 1 ? 'the row' : 'the rows') +
+      ' to the declaration the frame is filed under now, or delete ' +
+      (stale.length === 1 ? 'it' : 'them') + ' with the domain that replaced it')
+})
+
+test('#1233 a candidate names the ticket that decides its slot, and every row states its reason', () => {
+  for (const [name, row] of GENERIC_FRAMES) {
+    assert.equal(typeof row.reason === 'string' && row.reason.length > 0, true,
+      name + ' is declared a ring frame and states no reason')
+    assert.equal(row.ticket, undefined, name + ' is a ring frame and names a ticket, so it is a candidate')
+  }
+  for (const [name, row] of GENERIC_CANDIDATES) {
+    assert.equal(typeof row.reason === 'string' && row.reason.length > 0, true,
+      name + ' is declared a candidate and states no reason')
+    assert.equal(Number.isInteger(row.ticket), true,
+      name + ' is a candidate and names no ticket, so nothing owns its slot')
+  }
+})
+
+test('#1233 the rule flags the frame #1217 was filed for, and the note names a frame it misses', () => {
+  // The worked example, as a fixture: `update_health` is three scalars, so the rule flags
+  // its shape. The case above is what fails when its latest row moves; this one holds the
+  // detector itself, so a scan that stopped reading the table fails here rather than
+  // passing on an empty list. Removing the row from LATEST_ONE_PER_PLAYER is the manual
+  // reproduction, and it fails above naming packet_update_health.
+  assert.equal(flatShape('update_health'), true,
+    'packet_update_health is three scalars, and the rule flags that shape')
+  assert.equal(classifyPlay('update_health').domain, 'latest',
+    'and #1217 is why the frame itself is not flagged')
+
+  // The acceptance's last line, held here rather than trusted to prose: `update_time` is
+  // one clock per player, and the rule misses it only because each `clockUpdates` entry is
+  // a container inside an array.
+  assert.equal(classifyPlay('update_time').domain, 'generic', 'update_time is filed in generic')
+  assert.equal(flatShape('update_time'), false,
+    'and the rule misses it, which the note on GENERIC_FRAMES says')
+  const clocks = playFields('update_time').find(field => field.name === 'clockUpdates')
+  assert.equal(carriesContainer(clocks?.type), true,
+    'the miss is the container inside the array, which is the reading the note names')
+  assert.deepEqual(
+    clocks.type[1].type[1].map(field => field.name),
+    ['id', 'totalTicks', 'partialTick', 'rate'],
+    'and each entry is one clock for a player, which is the value a slot would hold')
+
+  // The other limit the note states: two frames carry no payload in the 26.2 table, so the
+  // rule reads no field for them. A bump that adds one moves this list and the note.
+  const payloadless = PLAY_NAMES.filter(name => clientboundPolicy('play', name).cache && playFields(name) === null).sort()
+  assert.deepEqual(payloadless, ['custom_report_details', 'server_links'],
+    'the cacheable frames the 26.2 table spells no payload for, which are the rows that cannot be acquitted by shape')
+})

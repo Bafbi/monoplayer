@@ -16,7 +16,9 @@
 //   latest    - latest volatile state frame (update_health, abilities, ...) per name,
 //               and per selector where one name carries several frames (#1213);
 //               a reason the client plays keeps no slot at all (#1218)
-//   generic   - FIFO ring for everything else state-bearing
+//   generic   - FIFO ring for everything else state-bearing. GENERIC_FRAMES and
+//               GENERIC_CANDIDATES declare every flat frame the #1233 rule files here,
+//               with the reason the ring is right or the ticket that gives it a slot
 //
 // Whether a frame is cacheable comes from clientbound-policy.js. Per-leg
 // frames, live-only chat, and blocked connection-control frames never enter
@@ -376,6 +378,352 @@ export const KEYED_OPERATION_FRAMES = new Map([
   }]
 ])
 
+// #1231: every field of the cache's metrics literal below has a decision, and these
+// declarations are that decision. The heartbeat's `bodies[]` row is built field by field
+// (src/service/start-live.js), so a counter crosses to an operator only if it is named
+// in CACHE_FIELDS: that list is the one home of the published set, and both readers of
+// the literal copy through it. The ladder's `cacheStats` line (src/service/readiness.js)
+// is the second reader, so the pod log and the heartbeat cannot name different fields.
+//
+// The fields in CACHE_FIELDS are the ones docs/telemetry.md states as `bodies[]` rows,
+// and they answer the questions an operator asks about a body: did its cache keep the
+// frames, and how many did it discard. #216 counts the same pair process-wide, on the
+// service's own literal (src/service/monoplayer.js), which is why a body's row is where
+// the per-body reading lives. Nothing else in the literal is a per-body fact an operator
+// acts on, and CACHE_INTERNAL says so one field at a time.
+//
+// The pair is a decision rather than a dump. A counter added to the literal fails
+// test/observability/cache-fields-doc.test.js until it is either in CACHE_FIELDS, with
+// the `bodies[]` row that publishes it, or in CACHE_INTERNAL with the reason an
+// operator never reads it. #1218's `playedReasons` is the counter that had neither: it
+// was written, read by its own cases, and removed once somebody noticed.
+export const CACHE_FIELDS = Object.freeze(['framesCached', 'framesDropped'])
+
+// The rest of the literal, each with why no `bodies[]` row states it. Every one is a
+// diagnostic: the cache's own cases read it, or the ladder does, and none of them is a
+// number an operator acts on per body.
+export const CACHE_INTERNAL = new Map([
+  ['overflows', 'the bound each domain overflowed. The ladder reads three of its keys (`overflows.entity`, `.entityDepth` and `.entityFrames`) as O51 evidence (src/ladder/loopback.js, the entity-domain check). A `bodies[]` row has no shape for a map, and the bound it measures is the deployment\'s configuration rather than the body\'s state'],
+  ['evictions', 'how many slots a bound dropped, per domain (`inventory`, `latest`). The cache\'s cases read it, and an operator sees the effect as a smaller `frames` or a replay that states less. A row would need the same per-domain map neither table has a shape for'],
+  ['entityFlushes', 'how many world changes emptied the entity domain (`flushEntities`). The cache\'s cases read it. A body\'s row already reports how many entities it holds now'],
+  ['entitySuppressed', 'frames the entity domain ignored because its bound had already dropped the body behind them (#213, #218). The cache\'s cases read it, and a row would report the cost of a bound next to the terrain-sized `chunkBytes` that is the operator\'s memory question'],
+  ['warmComplete', 'the cache\'s own count of warm completions. The `warmComplete` log line is the session\'s (src/core/session.js), a different fact, and a body\'s `warm` flag already says whether its cache is warm'],
+  ['warmFallback', 'how many times `forceWarm` declared the prefix settled at its edge instead of waiting for `chunk_batch_finished`. The cache\'s cases read it. The lane\'s `warmFallback` log line is the service\'s, a different fact'],
+  ['restores', 'how many snapshots this cache restored, which is a claim and transfer count the cache\'s cases read. The ladder\'s `restores` evidence is the session\'s reconfiguration count (src/ladder/loopback.js), not this one']
+])
+
+// #1233: `classifyPlay` files a cacheable frame in `generic` unless a declaration names
+// it, and nothing noticed a frame whose every message states one value per player landing
+// there. #1213 and #1217 each found one by hand, one name apart (`game_state_change`'s
+// reason, then `update_health`), and a defect found twice by hand is a guard missing.
+//
+// The rule, as the case in test/core/state-cache.test.js computes it: a frame the
+// clientbound policy caches, that `classifyPlay` files in `generic`, whose own field list
+// carries no `UUID`, no field named in OPERATION_SELECTORS, and no inline container,
+// at any depth through an array, an option, a switch or a top-bit-set-terminated array.
+// A field's named type is not resolved: `SpawnInfo` and `Slot` count as values, which is
+// why `respawn` is flagged. So the rule is a candidate detector and not a verdict. It
+// flags events, transitions and markers beside the state it is looking for.
+//
+// A map each, because the answers differ. The declarations sit beside `classifyPlay` rather
+// than in a case, the way KEYED_OPERATION_FRAMES does, so the person who files a name here
+// reads the rule that will ask about it.
+//
+//   GENERIC_FRAMES      the ring is the right home, and the reason says why: an event, a
+//                       marker, a per-tick delta, an opaque payload, or a frame a replay
+//                       may state again without doing anything twice.
+//   GENERIC_CANDIDATES  the frame states one value per player, or one per key, so the
+//                       ring can evict state a replay needs. The row carries the ticket
+//                       that decides its slot (#1236). A frame leaves this map when its
+//                       domain lands, and the case fails until the row goes with it.
+//
+// What the rule misses, which is the acceptance's last line: `update_time`. Each entry of
+// `clockUpdates` states one clock for a player (its `totalTicks`, `partialTick` and
+// `rate`), which is one value per player, and the frame escapes only because that entry is
+// a container inside an array. #1236 owns it. The case holds the miss, so this note cannot
+// claim more than the scan checks.
+//
+// Two cacheable frames carry no payload the 26.2 table spells (`custom_report_details`,
+// `server_links`), so the rule reads no field for them and cannot acquit them by shape.
+// Their rows say so rather than invent a shape.
+export const GENERIC_FRAMES = new Map([
+  ['acknowledge_player_digging', {
+    reason: 'the ack for one serverbound dig request, keyed by the sequence id the client sent. Nothing is kept: the client reads it as leave to keep digging, and a replay would answer a request this session never made'
+  }],
+  ['action_bar', {
+    reason: 'the action bar line, which the client fades on its own clock. A replay would print a line the session moved past, and a client that attaches late shows none, which is what it sees anyway'
+  }],
+  ['animation', {
+    reason: 'one swing or damage beat for one entity. The client plays it, and the entity domain holds the newest state per slot rather than a beat to play again'
+  }],
+  ['chunk_batch_finished', {
+    reason: 'the warm marker itself (`WARM_MARKER`). The cache turns warm on it and join-synth withholds a batch start it cannot close (#1096), so it is a marker the replay reads rather than a value a slot replaces'
+  }],
+  ['chunk_batch_start', {
+    reason: 'a marker with no fields. `withholdUnclosedBatchStarts` (src/core/join-synth.js) is what reads it, and a finish that follows a withheld start is harmless (#1096)'
+  }],
+  ['clear_titles', {
+    reason: 'clears the title, subtitle and their timings on the client\'s screen. A replay would clear a title the session finished minutes ago'
+  }],
+  ['collect', {
+    reason: 'one item pickup between two entity ids: an event, and a replay would play the pickup again'
+  }],
+  ['craft_recipe_response', {
+    reason: 'the answer to a recipe request the client made, carrying the display it asked for. Nothing is stored: the ghost-recipe list is the client\'s, and this frame states the entry when it arrives'
+  }],
+  ['custom_payload', {
+    reason: 'opaque bytes under a channel name. This cache cannot read them, so it cannot key a slot by what they say, and the client\'s own handler decides what they mean'
+  }],
+  ['custom_report_details', {
+    reason: 'the 26.2 table maps this name and spells no payload for it, so the rule reads no field and cannot acquit it by shape. What it states is the server\'s chat-report detail, which the client reads once'
+  }],
+  ['damage_event', {
+    reason: 'one hit\'s cause ids and a knockback position: a beat, and the health it leads to arrives as `update_health`, which the latest domain holds'
+  }],
+  ['debug_block_value', {
+    reason: 'a debug subscription update for one block position: a dev-tool value the F3 overlay redraws'
+  }],
+  ['debug_chunk_value', {
+    reason: 'a debug subscription update for one chunk: the same overlay, keyed by a chunk position no domain here holds'
+  }],
+  ['debug_entity_value', {
+    reason: 'a debug subscription update for one entity: a reading the overlay draws, and the entity domain holds state rather than a debug value'
+  }],
+  ['debug_event', {
+    reason: 'one debug subscription event: a single reading the overlay shows'
+  }],
+  ['debug_sample', {
+    reason: 'a sample array and its type: a dev-tool reading, and the array is the frame\'s own measurement rather than state a later frame replaces'
+  }],
+  ['death_combat_event', {
+    reason: 'a death message naming a player id: a line to print'
+  }],
+  ['declare_commands', {
+    reason: 'the command tree, sent whole at a join: one list the client rebuilds from, not a value a later frame replaces. Its array holds the tree\'s own records'
+  }],
+  ['end_combat_event', {
+    reason: 'the combat timer ran out: a transition'
+  }],
+  ['enter_combat_event', {
+    reason: 'entering combat: a transition with no fields'
+  }],
+  ['entity_look', {
+    reason: 'one entity\'s look delta for a tick. A per-tick delta is additive, so an entity slot would replay the last one and none it built on (#35)'
+  }],
+  ['entity_move_look', {
+    reason: 'one entity\'s position and look delta for a tick: the same additive step, and the same #35 reason'
+  }],
+  ['entity_status', {
+    reason: 'a status byte for one entity (death, taming, a totem): the client plays it, and one is not a value a later frame replaces'
+  }],
+  ['explosion', {
+    reason: 'an explosion at a position with its particles and sound: a burst, and the terrain it changed arrives as block frames'
+  }],
+  ['face_player', {
+    reason: 'a camera hint for the client\'s own view, guarded by its `isEntity` flag. test/core/entity-body-frames.test.js places it in its own table with the same reason'
+  }],
+  ['hurt_animation', {
+    reason: 'one hurt tilt for one entity: a beat'
+  }],
+  ['login', {
+    reason: 'the play login. The join prefix replays it verbatim, and a client already in play reads a second one as a new session (the `chunk_batch_start` note in src/core/clientbound-policy.js)'
+  }],
+  ['low_disk_space_warning', {
+    reason: 'a warning with no fields: nothing is kept, and a replay of it would warn again'
+  }],
+  ['open_book', {
+    reason: 'the client\'s own hand opens a book: a request'
+  }],
+  ['open_sign_entity', {
+    reason: 'the sign editor opens at a position: an action on the client\'s screen'
+  }],
+  ['player_remove', {
+    reason: 'the uuids a tab-list removal names. The records it removes are not held here either: `player_info` is live-only (#1027)'
+  }],
+  ['recipe_book_remove', {
+    reason: 'the recipe ids the client\'s book drops: a removal from a list the client keeps, keyed by ids this cache does not hold'
+  }],
+  ['rel_entity_move', {
+    reason: 'one entity\'s position delta for a tick. It is additive, so a slot would replay the last step and none it built on (#35)'
+  }],
+  ['server_data', {
+    reason: 'the server\'s motd and icon, which the client read before it connected. A replay states the entry it is already in'
+  }],
+  ['server_links', {
+    reason: 'the 26.2 table maps this name and spells no payload for it, so the rule reads no field and cannot acquit it by shape. It is the links the pause menu lists, stated once'
+  }],
+  ['set_passengers', {
+    reason: 'an entity\'s riders. The entity domain\'s merge set holds it (`ENTITY_GENERIC_FRAMES`, src/core/join-synth.js), because the order the attribution frames were captured in is what a rider needs (#222)'
+  }],
+  ['set_title_subtitle', {
+    reason: 'the subtitle text. The title screen times itself out on the client\'s clock, so a replay would show a line the session finished with'
+  }],
+  ['set_title_text', {
+    reason: 'the title text, with the same transient life as its subtitle'
+  }],
+  ['set_title_time', {
+    reason: 'the three timings of the title the client is showing: they describe a screen the client may already have finished'
+  }],
+  ['sound_effect', {
+    reason: 'one sound at a position: played once, and a replay would play it again'
+  }],
+  ['step_tick', {
+    reason: 'a debug command to advance the tick loop: an instruction, not a value'
+  }],
+  ['stop_sound', {
+    reason: 'a sound the client stops, by source or by name: an event'
+  }],
+  ['test_instance_block_status', {
+    reason: 'a game-test block\'s status: a dev-tool reading of one block'
+  }],
+  ['vehicle_move', {
+    reason: 'an absolute vehicle position, which the newest frame states. It is a per-tick move, which #35 keeps out of the entity domain, so the ring replays the last one'
+  }],
+  ['world_event', {
+    reason: 'one effect at one position (a door, a dispenser, a portal): a beat'
+  }],
+  ['world_particles', {
+    reason: 'particles at a position: a burst, and a replay would emit it again'
+  }]
+])
+
+// The frames the same rule flags that do not belong in the ring: each states one value per
+// player, or one value per key, and any traffic can evict it. #1236 decides each slot.
+//
+// A ticket number here is for a reader. The case does not read GitHub, because the gate
+// runs offline: what it reads is the frame. A slot that lands takes its frame out of
+// `generic`, and the row fails until it moves.
+export const GENERIC_CANDIDATES = new Map([
+  ['camera', {
+    ticket: 1236,
+    reason: 'one camera entity id per player, and the newest frame replaces it. A replay that lost it leaves the camera on the body instead of the entity the session was watching'
+  }],
+  ['close_window', {
+    ticket: 1236,
+    reason: 'closes one window. The inventory domain keys contents by window and slot, so the close is a ring frame beside them, and a replay that lost it keeps a window the server shut'
+  }],
+  ['craft_progress_bar', {
+    ticket: 1236,
+    reason: 'the furnace\'s burn and cook progress, one value per (window, property). A replay that lost it draws the bar at zero over contents it does carry'
+  }],
+  ['difficulty', {
+    ticket: 1236,
+    reason: 'the player\'s difficulty and its lock, one value pair. A mapper field is not a container, so the rule flags it, and a replay that lost it states the difficulty the session left'
+  }],
+  ['game_rule_values', {
+    ticket: 1236,
+    reason: 'the whole game-rule list. The client reads gamerules for its own predictions, and a replay that lost the list runs on its defaults'
+  }],
+  ['game_test_highlight_pos', {
+    ticket: 1236,
+    reason: 'the game-test highlight\'s position pair, one value the newest frame replaces. A replay that lost it draws no highlight'
+  }],
+  ['initialize_world_border', {
+    ticket: 1236,
+    reason: 'the border a session starts with: centre, diameters and warning times. A replay that lost it draws the vanilla default border'
+  }],
+  ['open_horse_window', {
+    ticket: 1236,
+    reason: 'opens a horse\'s inventory. The inventory domain keys contents by window and slot, and a replay that lost the open carries slots for a window the client never received'
+  }],
+  ['open_window', {
+    ticket: 1236,
+    reason: 'opens one window, which is the transition the inventory domain\'s contents belong to. A replay that lost it carries slots for a window the client never opened'
+  }],
+  ['player_rotation', {
+    ticket: 1236,
+    reason: 'the player\'s own look, one pair. A respawn or a teleport restates it, and between those the ring is all a replay has'
+  }],
+  ['playerlist_header', {
+    ticket: 1236,
+    reason: 'the tab list\'s header and footer, one pair per player. A replay that lost it shows an unbranded tab list'
+  }],
+  ['recipe_book_settings', {
+    ticket: 1236,
+    reason: 'four per-book settings (open, filtering). A replay that lost them states the client\'s defaults'
+  }],
+  ['reset_score', {
+    ticket: 1236,
+    reason: 'one scoreboard entry reset. The scoreboard is state the client draws, and the ring can evict the reset while it still holds the value'
+  }],
+  ['respawn', {
+    ticket: 1236,
+    reason: 'the session\'s current world: `SpawnInfo` carries the dimension, its seed and the game mode, and `push` flushes the entity domain on it. A replay that lost it rebuilds the new world\'s chunks onto a client still in the old dimension'
+  }],
+  ['scoreboard_display_objective', {
+    ticket: 1236,
+    reason: 'which objective each display slot shows. A replay that lost it draws no sidebar'
+  }],
+  ['scoreboard_score', {
+    ticket: 1236,
+    reason: 'one scoreboard entry\'s value. The ring can evict it, and a replay then draws the entry without its number'
+  }],
+  ['select_advancement_tab', {
+    ticket: 1236,
+    reason: 'the advancement tab the player last opened: one string per player'
+  }],
+  ['set_cooldown', {
+    ticket: 1236,
+    reason: 'one item group\'s cooldown. A replay that lost it lets the client offer an item the session put on cooldown'
+  }],
+  ['set_cursor_item', {
+    ticket: 1236,
+    reason: 'the cursor slot\'s contents. The inventory domain keys `set_slot` by window and slot, and the cursor is a slot, so the ring is a stopgap for this one'
+  }],
+  ['set_player_inventory', {
+    ticket: 1236,
+    reason: 'one player-inventory slot\'s contents: the same `set_slot` shape the inventory domain already keys, filed in the ring'
+  }],
+  ['set_projectile_power', {
+    ticket: 1236,
+    reason: 'one projectile\'s acceleration power, keyed by the power id the game test names. A replay that lost it states the client\'s default'
+  }],
+  ['set_ticking_state', {
+    ticket: 1236,
+    reason: 'the tick rate and the frozen flag, one pair. A replay that lost it runs the tick loop the session left'
+  }],
+  ['simulation_distance', {
+    ticket: 1236,
+    reason: 'the simulation distance the player was told: one number, and a replay that lost it states the client\'s default'
+  }],
+  ['spawn_position', {
+    ticket: 1236,
+    reason: 'the player\'s compass target and spawn angle, one position pair per world'
+  }],
+  ['update_light', {
+    ticket: 1236,
+    reason: 'one chunk\'s light, keyed by chunkX and chunkZ. The chunk domain keys `map_chunk` the same way, so the ring is a stopgap for a replay that would otherwise carry dark terrain'
+  }],
+  ['update_view_distance', {
+    ticket: 1236,
+    reason: 'the view distance the client was told, one number. A replay that lost it states the client\'s default rather than the square #1132 reconciles chunks against'
+  }],
+  ['update_view_position', {
+    ticket: 1236,
+    reason: 'the chunk centre the client tracks, one pair. The front leg judges a withheld chunk by the square this states (#1040), so a replay that lost it states a centre the session left'
+  }],
+  ['world_border_center', {
+    ticket: 1236,
+    reason: 'the border\'s centre, one pair. A replay that lost it draws the border where the session left it'
+  }],
+  ['world_border_lerp_size', {
+    ticket: 1236,
+    reason: 'the border\'s two diameters and its speed while it shrinks: one value the newest frame replaces'
+  }],
+  ['world_border_size', {
+    ticket: 1236,
+    reason: 'the border\'s diameter, one number'
+  }],
+  ['world_border_warning_delay', {
+    ticket: 1236,
+    reason: 'how long the border is drawn before it moves: one number'
+  }],
+  ['world_border_warning_reach', {
+    ticket: 1236,
+    reason: 'how far outside the border the warning starts: one number'
+  }]
+])
+
 export const DOMAINS = ['prefix', 'config', 'chunk', 'block', 'entity', 'inventory', 'latest', 'generic']
 
 // Classify one clientbound play frame.
@@ -498,7 +846,8 @@ export function createStateCache (overrides = {}) {
     // page's `bodies[].framesDropped` row means ("frames this body's cache discarded
     // instead of keeping"). The sum that row states stays true: every frame the cache is
     // offered still falls in framesCached or framesDropped. A counter of its own was
-    // written and removed, because no reader and no guard would have found it (#1231).
+    // written and removed for #1218, because nothing would have found it; CACHE_INTERNAL
+    // above is where a new one has to land now (#1231).
     overflows: { prefix: 0, config: 0, chunk: 0, block: 0, entity: 0, entityDepth: 0, entityFrames: 0, generic: 0 },
     evictions: { inventory: 0, latest: 0 },
     entityFlushes: 0,
