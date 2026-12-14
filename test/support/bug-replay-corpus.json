@@ -32,7 +32,7 @@
     "rung": "unit",
     "testFile": "test/core/bug-replay-corpus.test.js",
     "testName": "#1028 a replay carries no boss bar operation without its add",
-    "input": "a cache bounded to four generic frames holding a warm marker, a boss_bar add, five sound_effect frames, then a boss_bar update",
+    "input": "a cache whose generic ring overflows, holding a warm marker, a boss_bar add and sound_effect frames, then a boss_bar update",
     "observable": "the replay contains no boss_bar frame, so no update arrives without its add"
   },
   {

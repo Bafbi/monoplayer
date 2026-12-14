@@ -158,20 +158,18 @@ function entryProblems (entry, { root = ROOT } = {}) {
 }
 
 test('the bug-replay corpus holds at least ten complete entries', () => {
-  const entries = CORPUS
-  assert.equal(Array.isArray(entries), true, 'the index is an array')
-  assert.ok(entries.length >= 10, `expected at least ten entries, found ${entries.length}`)
-  for (const [index, entry] of entries.entries()) {
+  assert.equal(Array.isArray(CORPUS), true, 'the index is an array')
+  assert.ok(CORPUS.length >= 10, `expected at least ten entries, found ${CORPUS.length}`)
+  for (const [index, entry] of CORPUS.entries()) {
     const problems = entryProblems(entry)
     assert.deepEqual(problems, [], `entry ${index} (${entry?.fixCommit ?? 'unknown'}): ${problems.join('; ')}`)
   }
 })
 
 test('the bug-replay corpus names one asserting case per fix commit', () => {
-  const entries = CORPUS
-  const commits = entries.map(entry => entry.fixCommit)
+  const commits = CORPUS.map(entry => entry.fixCommit)
   assert.equal(new Set(commits).size, commits.length, 'each fix commit has one corpus entry')
-  const cases = entries.map(entry => `${entry.testFile}::${entry.testName}`)
+  const cases = CORPUS.map(entry => `${entry.testFile}::${entry.testName}`)
   assert.equal(new Set(cases).size, cases.length, 'each corpus entry points at its own test case')
 })
 
