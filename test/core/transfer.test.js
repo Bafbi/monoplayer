@@ -227,11 +227,9 @@ test('#628 the record holds origin, target, restore point, deadline and attempt 
 
   transfer.startClientRound()
   transfer.markTargetLogin()
-  transfer.markWaitingWorld()
   assert.equal(transfer.clientReconfiguring, true)
   assert.equal(transfer.clientLeftPlay, true)
   assert.equal(transfer.targetLoginReady, true)
-  assert.equal(transfer.waitingWorld, true)
 
   assert.equal(transfer.commit().committed, true)
   assert.equal(transfer.phase, 'idle')
@@ -244,7 +242,6 @@ test('#628 the record holds origin, target, restore point, deadline and attempt 
   assert.equal(transfer.clientReconfiguring, false)
   assert.equal(transfer.clientLeftPlay, false)
   assert.equal(transfer.targetLoginReady, false)
-  assert.equal(transfer.waitingWorld, false)
   assert.deepEqual(transfer.view, { phase: 'idle', kind: null, restorePending: false })
 })
 

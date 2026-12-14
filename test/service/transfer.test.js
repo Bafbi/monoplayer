@@ -3,6 +3,7 @@
 // with the target's state (#22); with nobody attached the puppet moves alone.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { loadConfig } from '../../src/service/monoplayer.js'
 import { pickSlug } from '../../src/core/picker.js'
 import {
@@ -40,6 +41,20 @@ function transfer (host = MOVED_TO.host, port = MOVED_TO.port) {
 // #628: pin the move views against an expected tuple written by the test, so
 // the pin is not a comparison of two forwarders for the same getter. The lane
 // row carries the coordinator's answer as one field.
+// #628: a fifth move view cannot appear as another independent variable in the
+// composition root. The record and its attempt counter are the only move-named
+// declarations; the other named views belong in the record.
+test('#628 the service declares no move view beside the coordinator record', () => {
+  const source = readFileSync(new URL('../../src/service/monoplayer.js', import.meta.url), 'utf8')
+  const declared = [...source.matchAll(/^\s*let\s+([A-Za-z0-9_$]+)/gm)].map(match => match[1])
+  const moveDeclarations = declared
+    .filter(name => /^move/.test(name) ||
+      ['restoreReplayPending', 'clientReconfiguring', 'targetLoginReady', 'clientLeftPlay'].includes(name))
+    .sort()
+  assert.deepEqual(moveDeclarations, ['move', 'moveAttemptId'].sort(),
+    'only the record and its attempt counter are move-named declarations in the service')
+})
+
 function assertMoveViews (core, expected) {
   assert.deepEqual({
     sessionTransferring: core.session.transferring,

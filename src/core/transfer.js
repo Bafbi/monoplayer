@@ -1,6 +1,6 @@
 // #22/#628: the move coordinator. One record owns the move in flight for both a
 // followed transfer and a same-server reconfiguration. The session tracks its
-// own state; callers read this record and execute its commands instead of
+// own state. Callers read this record and execute its commands instead of
 // keeping parallel booleans.
 //
 // A followed transfer does not detach the human. The front keeps the client's
@@ -48,7 +48,6 @@ export function createTransfer ({ session, cache } = {}) {
   let clientReconfiguring = false
   let clientLeftPlay = false
   let targetLoginReady = false
-  let waitingWorld = false
 
   // Every move-scoped view is reset from one place. The client round is kept
   // through fail() because the restore half still reads where the client was.
@@ -56,7 +55,6 @@ export function createTransfer ({ session, cache } = {}) {
     deadline = null
     restorePending = false
     targetLoginReady = false
-    waitingWorld = false
     if (!keepClient) {
       clientReconfiguring = false
       clientLeftPlay = false
@@ -161,7 +159,7 @@ export function createTransfer ({ session, cache } = {}) {
     return { dropped }
   }
 
-  // The composition root arms the configuration deadline; the record keeps the
+  // The composition root arms the configuration deadline. The record keeps the
   // deadline value the timer was armed for.
   function setDeadline (at = null) {
     deadline = at
@@ -171,7 +169,6 @@ export function createTransfer ({ session, cache } = {}) {
   function startClientRound () {
     clientReconfiguring = true
     clientLeftPlay = true
-    waitingWorld = false
   }
 
   // The client answered the configuration finish and is in play again.
@@ -189,10 +186,6 @@ export function createTransfer ({ session, cache } = {}) {
     if (phase === 'in_flight') targetLoginReady = true
   }
 
-  function markWaitingWorld () {
-    waitingWorld = true
-  }
-
   const inFlightKind = () => phase === 'in_flight' ? held?.kind ?? null : null
 
   return {
@@ -206,7 +199,6 @@ export function createTransfer ({ session, cache } = {}) {
     clientFinishedConfiguration,
     startRestoreReplay,
     markTargetLogin,
-    markWaitingWorld,
     get phase () { return phase },
     get inFlight () { return phase === 'in_flight' },
     get restored () { return phase === 'restored' || cacheResetOwed },
@@ -220,7 +212,6 @@ export function createTransfer ({ session, cache } = {}) {
     get clientReconfiguring () { return clientReconfiguring },
     get clientLeftPlay () { return clientLeftPlay },
     get targetLoginReady () { return targetLoginReady },
-    get waitingWorld () { return waitingWorld },
     get snapshot () { return held?.snapshot ?? null },
     get pose () { return held?.pose ?? null },
     // The one answer a lane snapshot carries: the move's phase, kind and

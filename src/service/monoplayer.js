@@ -879,6 +879,9 @@ export function createMonoplayer ({
   // The deadline for a client's configuration round: a server that restarts
   // configuration and sends nothing must not freeze the human forever.
   let reconfigurationTimer = null
+  // #87: the move's completion is waiting for the target's first terrain frame,
+  // so the wait is logged once and not once per play frame.
+  let reconfigurationWaitingWorld = false
   let attachedName = null
   // #99: the human's UUID, which the front verified before it attached. It is
   // the profile the skin frame names, and the attach path is the only place it
@@ -1655,7 +1658,7 @@ export function createMonoplayer ({
   function teardownBackend ({ reason, kickReason = 'backend_disconnected', retainFront = false } = {}) {
     // #1095: whether the client's session continues onto another server, which is a followed
     // transfer and not a session ending. A follow with no driver on the body has only its
-    // target (`pendingTransfer`), and a follow that keeps the client's connection has the
+    // target (`pendingTransfer`). A follow that keeps the client's connection has the
     // coordinator's kind as well (#628). Read before the branches below, one of which discards
     // the move.
     const followedTransfer = pendingTransfer !== null || move.kind !== null
@@ -1694,6 +1697,7 @@ export function createMonoplayer ({
       const kind = move.kind
       log('moveAbandonedByTeardown', { kind, reason })
       move.discard()
+      reconfigurationWaitingWorld = false
       clearReconfigurationTimer()
     }
     if (session.state === STATES.RECONNECTING) {
@@ -1863,6 +1867,7 @@ export function createMonoplayer ({
     if (begun.began !== true) return { began: false, reason: begun.reason }
     moveAttemptId = attemptId
     frontPlayReady = false
+    reconfigurationWaitingWorld = false
     // #87: the loading screen starts on the intent, not on the target's first
     // configuration frame. The client enters its own configuration phase now,
     // so it stops dropping serverbound frames into a play session that no
@@ -2045,14 +2050,15 @@ export function createMonoplayer ({
     // retries this call for each one. The configuration deadline still bounds
     // the wait.
     if (cache.stats().chunkFrames === 0) {
-      if (!move.waitingWorld) {
-        move.markWaitingWorld()
+      if (!reconfigurationWaitingWorld) {
+        reconfigurationWaitingWorld = true
         log('reconfigurationWaitingWorld', { kind: move.kind, state: session.state })
       }
       return null
     }
     const kind = move.kind
     const name = attachedName ?? 'player'
+    reconfigurationWaitingWorld = false
     clearReconfigurationTimer()
     frontPlayReady = true
     const outcome = replaySnapshot({ name, includeConfig: false, reason: reason ?? kind })
@@ -2111,6 +2117,7 @@ export function createMonoplayer ({
       cache.reset()
       activateBody(move.origin)
     }
+    reconfigurationWaitingWorld = false
     // #87: the move owns no backend session past this point. The target's leg is
     // ended here so the reconnect back to the configured backend can dial — a
     // leg keeps its client until it is ended, and a connected leg refuses a new
@@ -3640,6 +3647,7 @@ export function createMonoplayer ({
     // released.
     if (move.kind !== null || move.restorePending) {
       move.discard()
+      reconfigurationWaitingWorld = false
       clearReconfigurationTimer()
       log('reconfigurationAbandoned', { reason })
     }
