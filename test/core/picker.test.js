@@ -672,7 +672,7 @@ test('#595 an offer names nobody on a body that is not up, and counts only watch
 // One case, four rows, because one word alone proves nothing: `claimed` and `unclaimed`
 // are the two states of a session the lane holds, `available` is a row a claim dials, and
 // `down` is a row nothing can enter now.
-test('#1209 a row with no session reads available, and the row a session stands on reads unclaimed (#295)', () => {
+test('#1209 a row with no session reads available, and the row a session stands on reads unclaimed (#295, #1223)', () => {
   const claims = createClaims()
   const board = createPickerBoard({ claims })
   const row = { name: 'sky:25565' }
@@ -729,16 +729,28 @@ test('#1209 a row with no session reads available, and the row a session stands 
     served: { body: null, up: false, holds: 'sky_25565' }
   })
   assert.equal(dialling.state, 'down')
+
+  // #1223: the row of the body this lane is bringing up. `coming` names the same body `holds`
+  // does while that body is not up — a dial in flight, or the retry a fault armed — and a claim
+  // on it waits rather than failing, so the row says `connecting`. `down` still covers what
+  // nothing enters: the claim whose dial did not land, and the body this lane holds instead.
+  const comingUp = board.offer({
+    rows: [{ name: 'sky:25565' }, { name: 'nether:25565' }],
+    served: { body: null, up: false, holds: 'sky_25565', coming: 'sky_25565' }
+  })
+  assert.deepEqual(comingUp.map(row => row.state), ['connecting', 'down'])
+  assert.equal(comingUp[0].driver, null, 'a body that is coming up names no driver yet')
+  assert.equal(pickerLabel(comingUp[0]), 'sky:25565 - connecting')
 })
 
-// #1222: the four words have one home, and this holds that home to the words a row can actually say.
+// #1222: the words have one home, and this holds that home to the words a row can actually say.
 // Both directions: a word declared that no row can say is a word a page may promise and nothing writes;
 // a word a row says that the declaration lacks is one no page is asked about, and the parser that reads a
 // row back cannot name it (tools/driver/picker-read.mjs, held by test/tooling/picker-states.test.js).
 //
-// What is not compared here is which fact gives which word. That mapping is #1209's and #1224's, and the
-// case above holds it row by row; this one reads the set the mapping can produce. The matrix below covers
-// the options `pickerRowForBody` takes today: a sixth option that could produce a new word is not
+// What is not compared here is which fact gives which word. That mapping is #1209's, #1224's and #1223's,
+// and the case above holds it row by row; this one reads the set the mapping can produce. The matrix below
+// covers the options `pickerRowForBody` takes today: a seventh option that could produce a new word is not
 // exercised, so a row reachable only through it goes unread, and extending the matrix is the edit that
 // keeps this case whole.
 test('#1222 the declared row states are the words a row can say, and no others', () => {
@@ -750,7 +762,9 @@ test('#1222 the declared row states are the words a row can say, and no others',
     for (const driver of [null, 'Bafbi']) {
       for (const blocked of [false, true]) {
         for (const elsewhere of [false, true]) {
-          said.add(pickerRowForBody({ name: 'sky:25565' }, { up, driver, blocked, elsewhere }).state)
+          for (const comingUp of [false, true]) {
+            said.add(pickerRowForBody({ name: 'sky:25565' }, { up, driver, blocked, elsewhere, comingUp }).state)
+          }
         }
       }
     }

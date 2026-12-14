@@ -4466,15 +4466,34 @@ export function createMonoplayer ({
     // asked for, so that it returns the body that holds the lane and not a verdict: the
     // claim's own dial asks the same module with the body it wants (#1015), and a second
     // copy of the rule here would let the row and the claim disagree.
+    // #1223: `coming` is the body this lane has not let go of, while it is not up yet. A picker
+    // row reads it to say `connecting` rather than `down` (src/core/picker.js, `pickerRowForBody`).
     bodyServed: () => {
-      const holds = bodyAvailability({
+      const held = bodyAvailability({
         body: null,
         served: claimDial !== null || backendSessionOpen ? claimBodyId() : null,
         claimed: claimHeldOnServedBody(),
         watched: spectators.size > 0,
         state: session.state
       }).held
-      return { body: claimedBody, up: servedBody() !== null, holds }
+      const up = servedBody() !== null
+      // #1223: the body this lane is bringing up, asked of the module that owns the rule. A
+      // session that has not let its body go (`LETS_GO`) is still bringing that body up,
+      // whichever state it is in. It is asked here rather than read off `held` because `held`
+      // answers a different question: whether a claim for another row can be dialled, which is
+      // false while the faulted body's own socket is closed. A holder is named because that half
+      // of the rule is not the one asked. A body the lane is dialling, and the body a fault put
+      // into its retry, are this lane's while it brings them up, whether or not a claim stands on
+      // them.
+      const coming = up
+        ? null
+        : bodyAvailability({
+            body: null,
+            served: claimDial?.body ?? claimedBody,
+            claimed: true,
+            state: session.state
+          }).held
+      return { body: claimedBody, up, holds: held, coming }
     },
     // #597: the snapshot, beside the bags rather than in place of them. `metrics`
     // stays until the last reader of each counter moves, and no counter moves with

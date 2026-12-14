@@ -384,7 +384,8 @@ frame that never arrived.
 
 `--row` picks the row by a substring of its label, and `--state` says which state word that
 row must carry. A row reads `available` before anything dialled the body, `claimed`
-while somebody drives it, `unclaimed` after a claim ended and the body is still up, and
+while somebody drives it, `unclaimed` after a claim ended and the body is still up,
+`connecting` while this lane is still bringing that body up, so a claim on it waits, and
 `down` when nothing can enter it now (`pickerRowForBody`,
 [src/core/picker.js](../../src/core/picker.js)).
 

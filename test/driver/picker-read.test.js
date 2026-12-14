@@ -82,7 +82,7 @@ test('the picker\'s own dialog is what the client draws, and its buttons are the
     assert.equal(stateOfLabel('paper:25565 - ' + state), state, state)
     assert.equal(stateOfLabel('paper:25565 - ' + state + ', 2 watching'), state, state + ' with watchers')
   }
-  assert.equal(stateOfLabel('paper:25565 - offline'), null, 'a word that is not one of the four is no state')
+  assert.equal(stateOfLabel('paper:25565 - offline'), null, 'a word PICKER_ROW_STATES does not declare is no state')
   assert.equal(pickSlug(nameOfLabel(labelsOf(dialog)[0])), 'paper.monoplayer-dev.svc.cluster.local_25565')
 })
 

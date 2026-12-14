@@ -71,7 +71,7 @@ export function nameOfLabel (label) {
 }
 
 export function stateOfLabel (label) {
-  const match = String(label ?? '').match(/^(.+?):(\d+) - (available|unclaimed|claimed|down)\b/)
+  const match = String(label ?? '').match(/^(.+?):(\d+) - (available|unclaimed|claimed|down|connecting)\b/)
   return match === null ? null : match[3]
 }
 

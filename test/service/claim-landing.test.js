@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 
 import { CLAIM_REFUSAL, createClaims } from '../../src/core/claims.js'
 import { CUSTODY_LOCK_HELD } from '../../src/custody/cache.js'
-import { pickSlug } from '../../src/core/picker.js'
+import { createPickerBoard, pickSlug } from '../../src/core/picker.js'
 import { CLAIM_WARM_GRACE_MS, CLAIM_WARM_TIMEOUT_MS, createMonoplayer, loadConfig } from '../../src/service/monoplayer.js'
 import { createFakeBackendLeg, createFakeFrontLeg } from '../../src/legs/fake-legs.js'
 import { fakeClock, followATransfer, landABody, makeCore, theBackendSendsItsJoin } from '../support/harness.js'
@@ -720,7 +720,7 @@ test('#1209 a lane answers which body it holds, and nothing holds it until a cla
   const { core, backendLeg, frontLeg, clock } = makeCore({ config: { picker: true } })
 
   // Nothing dialled and nothing claimed: every row is a row a claim dials.
-  assert.deepEqual(core.bodyServed(), { body: null, up: false, holds: null })
+  assert.deepEqual(core.bodyServed(), { body: null, up: false, holds: null, coming: null })
 
   frontLeg.claim(CLAIMED_BODY.body, { name: 'Bafbi' })
   const dial = core.connectClaimedBody(CLAIMED_BODY)
@@ -730,11 +730,52 @@ test('#1209 a lane answers which body it holds, and nothing holds it until a cla
   assert.equal((await dial).connected, true)
   // The claim holds the body it landed on, so a row naming another server is one this
   // lane refuses a claim over.
-  assert.deepEqual(core.bodyServed(), { body: CLAIMED_BODY.body, up: true, holds: CLAIMED_BODY.body })
+  assert.deepEqual(core.bodyServed(),
+    { body: CLAIMED_BODY.body, up: true, holds: CLAIMED_BODY.body, coming: null })
 
   // The driver's connection ends and the body stands: a claim for another row ends it and
   // dials its own server, so nothing holds this lane.
   frontLeg.releaseClaim(CLAIMED_BODY.body)
-  assert.deepEqual(core.bodyServed(), { body: CLAIMED_BODY.body, up: true, holds: null })
+  assert.deepEqual(core.bodyServed(), { body: CLAIMED_BODY.body, up: true, holds: null, coming: null })
+})
+
+// #1223: a body that is still coming up is the one state a player is told to wait out, and the
+// row said `down` — the word that tells them to give up. The fact was already in `bodyServed`:
+// the body this lane has not let go of (`holds`, from `bodyAvailability`) is the body it is
+// bringing up, for as long as that body is not up. A cold start on the live lane is about 90 s,
+// which is long enough for a player to read the wrong word and quit.
+test('#1223 a row for a body still coming up says connecting, and down still means nothing enters it', async () => {
+  const { core, backendLeg, frontLeg, clock } = makeCore({ config: { picker: true } })
+  const board = createPickerBoard()
+  const rows = [{ name: 'paper:25565' }, { name: 'sky:25565' }]
+
+  // A cold lane: nothing dialled and nothing claimed, so a claim is what enters the row.
+  const [cold] = board.offer({ rows: [rows[0]], served: core.bodyServed() })
+  assert.equal(cold.state, 'available', 'a row a claim dials is not one a player waits out')
+
+  // A dial in flight. `claimedBody` is still null (it names a body a claim has landed on), so a
+  // row built from it alone read `available` while a claim on it was refused. The lane holds the
+  // body it is dialling, and that body is coming up.
+  frontLeg.claim(CLAIMED_BODY.body, { name: 'Bafbi' })
+  const dial = core.connectClaimedBody(CLAIMED_BODY)
+  await Promise.resolve()
+  const dialling = board.offer({ rows, served: core.bodyServed() })
+  assert.equal(dialling[0].state, 'connecting', 'the body this lane is dialling is coming up')
+  assert.equal(dialling[1].state, 'down', 'and a row it holds another body over still cannot be entered')
+
+  theBackendSendsItsJoin(backendLeg)
+  clock.tick(50)
+  assert.equal((await dial).connected, true)
+
+  // The body faults with the claim still on it. The session arms its retry and has not let the
+  // body go (`LETS_GO` names the two states that do), so the body is on its way back rather than
+  // gone: a claim on it is not refused, and the row says so. The other row reads `available`
+  // here, because the closed socket is not a body this lane holds: the two facts part company in
+  // exactly this state, which is why the row cannot read one for the other.
+  backendLeg.deliverEnd({ reason: 'body_fault' })
+  assert.equal(core.session.state, 'reconnecting')
+  const reconnecting = board.offer({ rows, served: core.bodyServed() })
+  assert.equal(reconnecting[0].state, 'connecting', 'a reconnecting session is a body on its way back')
+  assert.equal(reconnecting[1].state, 'available', 'and a row this lane holds nothing over is still a claim away')
 })
 

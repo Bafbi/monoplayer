@@ -1,7 +1,8 @@
-// The four words a picker row can say, and every surface that states them (#1222).
+// The words a picker row can say, and every surface that states them (#1222).
 //
-// A row's state word is claimed, unclaimed, available or down. #1209 introduced the four, and #1224
-// settled which fact gives which word. The home is PICKER_ROW_STATES in src/core/picker.js, and
+// A row's state word is claimed, unclaimed, available, down or connecting. #1209 introduced four of
+// them, #1224 settled which fact gives which word, and #1223 added the fifth: the body this lane is
+// still bringing up. The home is PICKER_ROW_STATES in src/core/picker.js, and
 // pickerRowForBody there decides a row's word. Three pages and the driver's parser state the set again.
 //
 // This file holds each of them to the home, in both directions: a word the home declares and a surface
@@ -185,7 +186,7 @@ function disagreement (declared, { name, words }) {
 // The whole tree, one sentence per surface and word, so a failure names both.
 const driftedSurfaces = (declared, found = surfaces()) => found.flatMap(one => disagreement(declared, one))
 
-test('#1222 every surface states the four words a picker row can say, in both directions', () => {
+test('#1222 every surface states the words a picker row can say, in both directions', () => {
   // Both sides read, or a tree that lost a page would leave the list below holding nothing and passing:
   // the matchers throw on a surface they cannot read, and this holds the set itself.
   assert.ok(PICKER_ROW_STATES.length > 0, HOME + ' declares the words a picker row can say, in PICKER_ROW_STATES')
@@ -241,16 +242,16 @@ test('#1222 a surface that lost a word is named with it, and so is a surface tha
   assert.deepEqual(driftedSurfaces(PICKER_ROW_STATES), [])
 
   const missing = driftedSurfaces(PICKER_ROW_STATES, surfaces({
-    productCore: replaced(PRODUCT_CORE_REAL, '(claimed, unclaimed, available, or down)',
-      '(claimed, unclaimed, available)')
+    productCore: replaced(PRODUCT_CORE_REAL, '(claimed, unclaimed, available, down, or connecting)',
+      '(claimed, unclaimed, available, down)')
   }))
   assert.equal(missing.length, 1, 'one word left one surface: ' + missing.join(' | '))
-  assert.match(missing[0], /^docs\/product-core\.md's "A row says what a chooser needs" bullet does not name 'down'/)
+  assert.match(missing[0], /^docs\/product-core\.md's "A row says what a chooser needs" bullet does not name 'connecting'/)
   assert.match(missing[0], /and src\/core\/picker\.js's PICKER_ROW_STATES does: name it there/)
 
   const extra = driftedSurfaces(PICKER_ROW_STATES, surfaces({
-    glossary: replaced(GLOSSARY_REAL, 'claimed, unclaimed, available or down',
-      'claimed, unclaimed, available, down or pending')
+    glossary: replaced(GLOSSARY_REAL, 'claimed, unclaimed, available, down or connecting',
+      'claimed, unclaimed, available, down, connecting or pending')
   }))
   assert.equal(extra.length, 1, 'one word joined one surface: ' + extra.join(' | '))
   assert.match(extra[0], /^GLOSSARY\.md's \*\*Picker\*\* entry names 'pending', and src\/core\/picker\.js's/)
@@ -268,24 +269,25 @@ test('#1222 a surface that lost a word is named with it, and so is a surface tha
   // The parser is the surface that fails at the wrong end: a word it stops carrying reports "no button
   // label holds ..." on a rung that costs a lane, and nothing about the picker is wrong (#1222).
   const parser = driftedSurfaces(PICKER_ROW_STATES, surfaces({
-    parser: replaced(PARSER_REAL, '(available|unclaimed|claimed|down)', '(available|unclaimed|claimed)')
+    parser: replaced(PARSER_REAL, '(available|unclaimed|claimed|down|connecting)',
+      '(available|unclaimed|claimed|down)')
   }))
   assert.equal(parser.length, 1, 'the parser lost one word: ' + parser.join(' | '))
-  assert.match(parser[0], /^tools\/driver\/picker-read\.mjs's stateOfLabel alternation does not name 'down'/)
+  assert.match(parser[0], /^tools\/driver\/picker-read\.mjs's stateOfLabel alternation does not name 'connecting'/)
 
   // Two surfaces at once, so a reader sees the walk name each one instead of stopping at the first.
   const both = driftedSurfaces(PICKER_ROW_STATES, surfaces({
-    productCore: replaced(PRODUCT_CORE_REAL, '(claimed, unclaimed, available, or down)',
-      '(claimed, unclaimed, available, or down, reserved)'),
+    productCore: replaced(PRODUCT_CORE_REAL, '(claimed, unclaimed, available, down, or connecting)',
+      '(claimed, unclaimed, available, down, connecting, or reserved)'),
     runbook: replaced(RUNBOOK_REAL, '`available` before anything dialled',
       '`free` before anything dialled')
   }))
   assert.equal(both.length, 3, 'two surfaces, three words: ' + both.join(' | '))
 
-  // A declaration that gains a word is the same walk with the other list, and it is the red this ticket
-  // asks to see: a fifth word in PICKER_ROW_STATES, one finding per surface.
+  // A declaration that gains a word is the same walk with the other list, and it is the red #1223 asked
+  // to see: one word PICKER_ROW_STATES gains and no surface states, one finding per surface.
   const extended = driftedSurfaces([...PICKER_ROW_STATES, 'reserved'])
-  assert.equal(extended.length, 4, 'a fifth word is one finding per surface: ' + extended.join(' | '))
+  assert.equal(extended.length, 4, 'a word the declaration gains is one finding per surface: ' + extended.join(' | '))
   for (const line of extended) assert.match(line, /does not name 'reserved'/)
   assert.deepEqual(extended.map(line => line.split(' does not name')[0]).sort(), [
     PRODUCT_CORE + "'s \"A row says what a chooser needs\" bullet",
@@ -314,12 +316,12 @@ test('#1222 a surface whose sentence moved is a throw naming it, not a compariso
   assert.throws(() => surfaces({ glossary: GLOSSARY_REAL.replace('**Picker**:', '**Chooser**:') }),
     /GLOSSARY\.md carries a \*\*Picker\*\* entry/)
   assert.throws(() => surfaces({
-    glossary: GLOSSARY_REAL.replace("An entry's state word is claimed, unclaimed, available or down.", 'An entry reads one word.')
+    glossary: GLOSSARY_REAL.replace("An entry's state word is claimed, unclaimed, available, down or connecting.", 'An entry reads one word.')
   }), /GLOSSARY\.md's \*\*Picker\*\* entry no longer says/)
   assert.throws(() => surfaces({ runbook: RUNBOOK_REAL.replace('A row reads ', 'A row shows ') }),
     /deploy\/driver\/README\.md states what a row reads/)
   assert.throws(() => surfaces({
-    parser: PARSER_REAL.replace(" - (available|unclaimed|claimed|down)\\b", ' - available')
+    parser: PARSER_REAL.replace(" - (available|unclaimed|claimed|down|connecting)\\b", ' - available')
   }), /picker-read\.mjs spells stateOfLabel's alternation/)
   assert.throws(() => parserDefaults(PARSER_REAL.replace("state: 'available',", 'state: defaultRowState,')),
     /names the default state word in the runner's request/)

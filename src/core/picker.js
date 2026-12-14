@@ -94,7 +94,7 @@ function textComponent (text) {
   return { type: 'string', value: String(text) }
 }
 
-// #1222: the four words a row can say, in one place.
+// #1222: the words a row can say, in one place.
 // A row's word is decided by `pickerRowForBody` below. Three pages and the driver's parser state the
 // set again, and test/tooling/picker-states.test.js names each of them in one list. That list is read
 // against this one, in both directions: a word here and missing from a surface is a finding, and a
@@ -105,14 +105,15 @@ function textComponent (text) {
 // lane, on a run that costs a gate lane and a real client, while nothing about the picker is wrong.
 // test/core/picker.test.js holds this list to the words `pickerRowForBody` can emit. So adding a word
 // is one edit here, one per surface the guard names, and each failure names the surface that lacks it.
-export const PICKER_ROW_STATES = Object.freeze(['claimed', 'unclaimed', 'available', 'down'])
+export const PICKER_ROW_STATES = Object.freeze(['claimed', 'unclaimed', 'available', 'down', 'connecting'])
 
 // One button per row. `rows` are { name, state, driver, spectators }, the picker's
 // own vocabulary, declared in PICKER_ROW_STATES above: a claimed body
 // names who is driving it, and a watched body names how many are watching it (#259).
-// The four words are #1209's: `down` says nothing can enter the row now, and a row a
+// The first four words are #1209's: `down` says nothing can enter the row now, and a row a
 // claim would dial says `available` rather than naming an unreachability the lane
-// never measured. `pickerRowForBody` is where a row's word is decided.
+// never measured. `connecting` is #1223's, and it is the one state a player waits out.
+// `pickerRowForBody` is where a row's word is decided.
 //
 // The order is the order a player asks the questions: what is it, is anyone
 // driving it, am I alone if I watch. A body nobody watches names no count, because
@@ -213,17 +214,30 @@ export function pickerRows (rows = []) {
 // no click of a second player enters it (#295). `elsewhere`: this lane holds a body
 // that is not this row, and `bodyAvailability` answers that one (src/core/
 // body-availability.js, `one_body`), so the row and the claim read one rule for it.
-// docs/product-core.md states the four words.
+// docs/product-core.md states the words.
+//
+// #1223: a body that is still coming up reads `connecting`, and `down` keeps its own meaning.
+// `up` needs a warm cache and a state in `WATCHABLE` (src/service/monoplayer.js, `servedBody`), so
+// `reconnecting`, `configuring`, `transferring` and a dial in flight are all "not up" — and every
+// one of them was `down`, the word that tells a player to give up on the lane. What separates them
+// is the fact `bodyAvailability` already answers for the claim. The body this lane has not let go
+// of (`LETS_GO`) is the body it is bringing up, and a claim on that body is not refused: the lane
+// carries on with it, so the player's move is to wait. `connecting` is the word the lane's own refusal already uses for the same fact
+// (`spectateRefusalText`, `body_not_warm`: "still connecting"). A body the lane has let go of holds
+// nothing, so a claim on it fails and its row is `down`.
+//
+// `comingUp` outranks `blocked` because a dial in flight and a reconnecting session both hold a
+// claim. It does not outrank `up`: a body that is up is not coming up.
 //
 // A `down` row still names nobody: the claim that holds a body which is not up is a
-// claim, not a driver.
-export function pickerRowForBody (row, { up = false, driver = null, blocked = false, spectators = 0, elsewhere = false } = {}) {
+// claim, not a driver. A `connecting` row names nobody for the same reason.
+export function pickerRowForBody (row, { up = false, driver = null, blocked = false, spectators = 0, elsewhere = false, comingUp = false } = {}) {
   const named = up && typeof driver === 'string' && driver.length > 0 ? driver : null
   return {
     ...row,
     state: up
       ? (named === null ? 'unclaimed' : 'claimed')
-      : (blocked === true || elsewhere === true ? 'down' : 'available'),
+      : (comingUp === true ? 'connecting' : (blocked === true || elsewhere === true ? 'down' : 'available')),
     driver: named,
     spectators: spectatorCount(spectators)
   }
@@ -681,12 +695,19 @@ export function createPickerBoard ({ claims = null, channels = null } = {}) {
   // nothing on is `available`, because a claim is what dials it, and a row the lane
   // would refuse that claim over is `down`. The facts are `served`'s and the two
   // ports'; nothing here decides a fact the caller already owns.
+  //
+  // #1223: `coming` is the body the lane is bringing up. The row it names reads `connecting`
+  // rather than `down`, because a claim on that body is not refused: the dial in flight, and
+  // the retry a fault armed, are both this fact. It is not the same value as `holds`: `holds`
+  // answers whether a claim for another row can be dialled now, which is false while the
+  // faulted body's own socket is closed, and the row being brought up is still coming up then.
   function offer ({ rows = [], served = null } = {}) {
     return pickerRows(rows ?? []).map(row => {
       const claim = claims === null ? null : claims.claimOn(row.slug)
       const watching = channels === null ? [] : (channels.on(row.slug) ?? [])
       const spectators = watching.filter(channel => channel.role === CHANNEL_ROLES.SPECTATOR).length
       const holds = typeof served?.holds === 'string' ? served.holds : null
+      const coming = typeof served?.coming === 'string' ? served.coming : null
       const onBody = served !== null && served.body === row.slug
       const up = onBody && served.up === true
       // One body per session: a row this lane is not on, while it holds a body it
@@ -700,7 +721,8 @@ export function createPickerBoard ({ claims = null, channels = null } = {}) {
         driver: claim === null ? null : claim.name,
         blocked,
         spectators,
-        elsewhere
+        elsewhere,
+        comingUp: coming === row.slug
       })
     })
   }
