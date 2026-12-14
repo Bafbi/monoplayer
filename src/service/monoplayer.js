@@ -1873,10 +1873,11 @@ export function createMonoplayer ({
   // lets it rejoin the warm target.
   function beginKeptMove ({ target, kind, reason }) {
     if (!cfg.transfer.keepConnection || !isAttached()) return { began: false }
-    // #260: an idle transfer is bound to the active body's cache before it begins.
-    // One left bound to a body an earlier move left behind would snapshot the
-    // wrong state.
-    if (move.phase === 'idle') move = createTransfer({ session, cache })
+    // #260: a transfer is bound to the active body's cache before it begins. One
+    // left bound to a body an earlier move left behind would snapshot the wrong
+    // state. #1248: this is the one entry point for a kept move, so a
+    // reconfiguration binds the active cache too.
+    if (moveCanBeReplaced()) move = createTransfer({ session, cache })
     const begun = move.begin({ target, kind, reason })
     if (begun.began !== true) return { began: false, reason: begun.reason }
     // #260: the snapshot the move now holds is this body's state.
@@ -1963,6 +1964,7 @@ export function createMonoplayer ({
         // this connection, so it is detached rather than left frozen.
         log('reconfigurationRestoreTimeout', { timeoutMs })
         restoreReplayPending = false
+        move.discard()
         try { frontLeg.end('transfer_restore_timeout') } catch { /* already gone */ }
         detachPlayer({ reason: 'transfer_restore_timeout' })
         return
@@ -2187,6 +2189,7 @@ export function createMonoplayer ({
       // transfer.fail() just put back in the cache.
       frontPlayReady = true
       restoreReplayPending = false
+      move.discard()
       sendTransferRestoredNotice()
     }
     metrics.reconfigurationsRestored++
@@ -2880,7 +2883,7 @@ export function createMonoplayer ({
         pose
       })
     }
-    return { attached: true, replayed, frames: synthesized.frames }
+    return { attached: true, replayed, frames: synthesized.frames, snapshot: source }
   }
 
 // --- #258: the landing, from the claim to the body ---
@@ -2911,15 +2914,28 @@ export function createMonoplayer ({
     return pickSlug(target.host + ':' + target.port)
   }
 
+  // #1116: a move may be replaced when it holds no snapshot. A restore can set the
+  // phase idle before its snapshot is released, and discard can clear the snapshot
+  // while the phase stays restored. The snapshot decides whether there is state to
+  // keep.
+  function moveCanBeReplaced () {
+    return move.snapshot === null
+  }
+
   function activateBody (body) {
     if (activeBody === body) return cache
     activeBody = body
     cache = bodies.cacheFor(body)
     // A move keeps the transfer it started, because that transfer holds the
     // snapshot a failed target is restored to (#22). That covers the move in
-    // flight and the restore still waiting for its dial. Any other switch starts a
-    // transfer on the cache it will snapshot.
-    if (moveKind === null && move.phase === 'idle') move = createTransfer({ session, cache })
+    // flight and the restore still waiting for its dial. #1116: the restore's
+    // reconnect calls claimRestore, which sets the phase to idle while the held
+    // snapshot is still owed to the client. A frame from that reconnect can
+    // activate another body. Keep a move while it still holds a snapshot.
+    // Create one only when `move.snapshot === null`.
+    if (moveKind === null && moveCanBeReplaced()) {
+      move = createTransfer({ session, cache })
+    }
     log('bodyCache', { body, bodies: bodies.stats().count })
     return cache
   }
@@ -4313,6 +4329,14 @@ export function createMonoplayer ({
         log('backendReconfigureIgnored', { reason: 'move_in_flight', kind: moveKind })
         return
       }
+      // #1116: a restore round still owes the client the pre-transfer snapshot.
+      // A reconfiguration here would overwrite it and clear the restore.
+      if (restoreReplayPending) {
+        metrics.clientboundBlocked++
+        bumpName(metrics.clientboundBlockedByName, name)
+        log('backendReconfigureIgnored', { reason: 'restore_pending', kind: moveKind })
+        return
+      }
       blockClientbound('play', name, clientboundPolicy('play', name), data)
       // With the key on, the front serves the restarted phase on the client's
       // own connection. With the key off the puppet leg is ended on purpose,
@@ -4331,20 +4355,7 @@ export function createMonoplayer ({
       // backend connection (the protocol library answers the finish and
       // re-enters configuration), and an attached client follows it on the
       // connection it holds. Neither is detached and no leg is ended.
-      const begun = isAttached()
-        ? move.begin({ kind: TRANSFER_KINDS.RECONFIGURE, reason: 'backend_reconfigure' })
-        : { began: false }
-      if (begun.began) {
-        moveKind = TRANSFER_KINDS.RECONFIGURE
-        clientReconfiguring = false
-        targetLoginReady = false
-        restoreReplayPending = false
-        frontPlayReady = false
-        reconfigurationWaitingWorld = false
-        // #87: the same ordering as a followed transfer. The restarted phase is
-        // a configuration round for the client, and it starts on the intent.
-        startClientReconfiguration()
-      }
+      const begun = beginKeptMove({ kind: TRANSFER_KINDS.RECONFIGURE, reason: 'backend_reconfigure' })
       // The restarted phase is a new session state: the old configuration
       // replay and join prefix would otherwise sit beside it.
       cache.reset()
