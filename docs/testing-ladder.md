@@ -1595,9 +1595,11 @@ first dial and its target warms in five seconds.
   forgotten. The clients a lane opens are recorded at the call the rung makes for them
   (`laneClient`), because the lane opens its own.
 
-  A failure names the client, then the frame: `Attach: operation-without-record at frame 12
-  (scoreboard_score): …`. The label is the username the front knows the client by, and a
-  username two clients share names both, which the frame's position and name separate.
+  A failure names the client, then the frame: `Attach (channel 13): operation-without-record at
+  frame 12 (scoreboard_score): …`. The label is the username the front knows the client by, and
+  the channel is the position the run opened it at: thirteen clients of this rung are called
+  Attach, and a frame's position restarts at every channel, so the label alone would not say
+  which stream a finding is about.
 
   Each channel is read at the version that decoded it, and not at one version for the run: the
   picker clients speak 26.2 while the rung's own speak 26.1, and a rule reading the wrong table
@@ -1610,12 +1612,13 @@ first dial and its target warms in five seconds.
   can see which clients the run got no play stream from. The walk runs last, because a channel is
   only complete once the run has stopped writing into it.
 
-  What it caught on the way in: the entry a landing's virtual body needs. A client drops a
-  `spawn_entity` that names a player it holds no `player_info` entry for, and this rig's fake
-  backend never listed the puppet, so the proxy held no skin to write one from and the body
-  arrived with no entry before it. The fixture now states the puppet's entry at the first
-  landing (O60's), the way a backend lists its players after its play login. That finding is a
-  fixture's, and the check's own detail is where the frame that answered it is written down.
+  What it caught on the way in, two kinds of thing: the entry a landing's virtual body needs,
+  which was a fixture's — a client drops a `spawn_entity` that names a player it holds no
+  `player_info` entry for, and this rig's fake backend never listed the puppet, so the body
+  arrived with no entry before it, and the fixture now states that entry at the first landing
+  (O60's) the way a backend lists its players after its play login — and a frame the product
+  actually sent, an `entity_metadata` for a body the attach stream never spawns, which the
+  replay withholds now (`replayFrames`, and O50 reads the record of the one it took).
 
 ## The client parity rung
 

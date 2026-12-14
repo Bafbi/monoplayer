@@ -427,26 +427,32 @@ export const ENTITY_GENERIC_FRAMES = new Set([
   'set_passengers'
 ])
 
-// #1204: the body frames this replay withholds when the stream never creates their body. This is
-// `ENTITY_GENERIC_FRAMES` — the entity frames the cache files away from the entity ring, and the
-// reason they replay beside it — plus the entity ring's own frames that name one body.
+// #1204: the body frames this replay withholds when the stream never creates their body. It is one
+// list with `ENTITY_REFERENCE_FRAMES` in test/support/client-frame-audit.js, which is the family
+// the client's own line names ("Skipping Entity with id"): the audit asks a frame about a body the
+// stream never made, and this withholds it. The two are spelled twice because no product module can
+// import test/support, and they are the same family.
 //
 // What is deliberately not here, so the claim above is not wider than the list:
-//   - a frame that names a list, `entity_destroy`. A client removes the ids it has and says
-//     nothing about the others, so withholding a list would be a rule about a line nobody writes.
-//   - the one-shot events a client plays on a body it holds — `entity_effect`,
+//   - a frame that names a list, `entity_destroy`. A client removes the ids it has and says nothing
+//     about the others, so withholding a list would be a rule about a line nobody writes.
+//   - the frames a client applies without a line when it holds no body: `entity_effect`,
 //     `remove_entity_effect`, `entity_sound_effect`, `hurt_animation`, `entity_status`,
-//     `damage_event`, `face_player`. A client with no body returns from each without a line, so
-//     nothing observed says a client refuses them, and the audit's rules do not name them either.
-//     A rule here would be this module's belief and not the client's.
+//     `damage_event`, `face_player`, and `entity_update_attributes`, `entity_equipment`,
+//     `sync_entity_position` from the rings beside this one. Nothing observed says a client refuses
+//     them, so no rule of the audit's names them and this module does not withhold them. #1216 is
+//     the ticket that would take that class, one observation at a time.
 const ENTITY_SUBJECT_FRAMES = new Set([
-  ...ENTITY_GENERIC_FRAMES,
   'animation',
   'attach_entity',
   'entity_head_rotation',
+  'entity_look',
   'entity_metadata',
+  'entity_move_look',
   'entity_teleport',
-  'entity_velocity'
+  'entity_velocity',
+  'rel_entity_move',
+  'set_passengers'
 ])
 
 // The login frame, whose entity is the one body a client has before any spawn arrives.

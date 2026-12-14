@@ -352,10 +352,7 @@ test('replay equals the stream: 512 generic frames cannot resurrect a removed ef
 test('replay equals the stream: attributes do not survive an id that died and was reused', () => {
   // #222 shape 2. `entity_update_attributes` is generic and `spawn_entity` is
   // entity-domain state, so a section-ordered replay hands the dead body's
-  // attributes to the body that reused its id. Since #1204 it cannot: the replay withholds a
-  // body frame for a body the stream does not hold at that point, so the dead body's attributes
-  // are not replayed at all and the reused id cannot inherit them. The claim survives its
-  // mechanism, which is why the expectation below names one fewer frame.
+  // attributes to the body that reused its id.
   const stream = [
     ...joinPrefix(),
     { name: 'entity_update_attributes', data: { entityId: 9, properties: [{ key: 'generic.max_health', value: 40, modifiers: [] }] } },
@@ -369,7 +366,7 @@ test('replay equals the stream: attributes do not survive an id that died and wa
     replayFrames(buildCache(stream).snapshot()).map(frame => frame.name),
     [
       'login', 'game_state_change', 'chunk_batch_start', 'map_chunk', 'chunk_batch_finished',
-      'entity_destroy', 'spawn_entity'
+      'entity_update_attributes', 'entity_destroy', 'spawn_entity'
     ]
   )
 

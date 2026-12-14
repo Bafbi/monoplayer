@@ -350,6 +350,13 @@ function evidence (id) {
   return 'the observation holds no client line for this one (' + line + '), and nothing here claims what the client does with it'
 }
 
+// A channel as a failure names it: the label, then the position the caller opened it at. Two
+// clients of one run share a username often, and a frame's position restarts at every channel, so
+// the label alone does not say which stream a finding is about.
+function channelName (at, label) {
+  return label + ' (channel ' + (at + 1) + ')'
+}
+
 function finding (rule, found, index, name) {
   return {
     rule: rule.id,
@@ -438,9 +445,14 @@ export function auditClientFrames (frames, { version } = {}) {
 //
 // A CHANNEL IS A CLIENT. `label` is the name the rung knows the client by — its username —
 // because a failure has to say which client received the frame, and a frame index says
-// nothing to a reader holding fifty of them. `version` is the protocol version that decoded
-// that channel's stream, read per channel and not once for the run: the rung speaks 26.1 to
-// its own bots and 26.2 to the picker's, and one version's table would read another's frames.
+// nothing to a reader holding fifty of them. The label is not enough on its own: thirteen
+// clients of the offline rung are called Attach, and a frame's position restarts at every
+// channel, so a failure names the channel's own position too — `Attach (channel 13)`. That
+// position is the order the caller opened them in, which is the list's order.
+//
+// `version` is the protocol version that decoded that channel's stream, read per channel and not
+// once for the run: the rung speaks 26.1 to its own bots and 26.2 to the picker's, and one
+// version's table would read another's frames.
 //
 // AN EMPTY CHANNEL IS A FACT, NOT A PASS. The single-stream walk already answers that; here
 // the fact has a name, and the answer carries it in `empty` so a reader can see which client
@@ -465,21 +477,23 @@ export function auditClientChannels (channels) {
   const findings = []
   const empty = []
   let frames = 0
-  for (const channel of channels) {
+  for (let at = 0; at < channels.length; at++) {
+    const channel = channels[at]
     const label = channel?.label
     if (typeof label !== 'string' || label === '') {
       throw new TypeError('every channel needs a label naming the client that received it')
     }
+    const named = channelName(at, label)
     // The version is the channel's own, and auditClientFrames is what refuses one that is
     // missing: a channel that does not know what decoded it is not a channel this can read.
     const audit = auditClientFrames(channel.frames, { version: channel.version })
     frames += audit.frames
     if (audit.empty) {
-      empty.push(label)
+      empty.push(named)
       continue
     }
     for (const found of audit.findings) {
-      findings.push({ ...found, channel: label, message: label + ': ' + found.message })
+      findings.push({ ...found, channel: label, channelIndex: at + 1, message: named + ': ' + found.message })
     }
   }
   const audited = channels.length - empty.length

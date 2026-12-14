@@ -315,10 +315,11 @@ test('#1204 every channel is audited, and a finding names the client that receiv
   assert.equal(audit.findings.length, 1, JSON.stringify(audit.findings))
   // Which client, then which frame: a reader with fifty channels needs the first.
   assert.equal(audit.findings[0].channel, 'Bystander')
+  assert.equal(audit.findings[0].channelIndex, 2)
   assert.equal(audit.findings[0].name, 'scoreboard_score')
   assert.match(
     audit.findings[0].message,
-    /^Bystander: operation-without-record at frame 2 \(scoreboard_score\): /
+    /^Bystander \(channel 2\): operation-without-record at frame 2 \(scoreboard_score\): /
   )
   assert.match(audit.message, /3 channels/)
   assert.match(audit.message, /Bystander/)
@@ -335,9 +336,9 @@ test('#1204 a channel that received nothing is a fact about the run, not a pass'
   assert.equal(audit.ok, true, audit.message)
   assert.equal(audit.channels, 2)
   assert.equal(audit.audited, 1, 'the empty channel is not one this audit read')
-  assert.deepEqual(audit.empty, ['Late'], 'the answer names the channel that received nothing')
+  assert.deepEqual(audit.empty, ['Late (channel 2)'], 'the answer names the channel that received nothing')
   assert.deepEqual(audit.findings, [], 'and it is reported as a fact, not as a broken rule')
-  assert.match(audit.message, /Late/)
+  assert.match(audit.message, /Late \(channel 2\)/)
   assert.match(audit.message, /not audited/)
   assert.match(audit.message, /1 channel received nothing/)
 
@@ -355,6 +356,19 @@ test('#1204 a channel that received nothing is a fact about the run, not a pass'
   assert.equal(none.ok, false)
   assert.equal(none.channels, 0)
   assert.match(none.message, /no channel/)
+})
+
+test('#1204 two channels with one username are told apart by the channel the finding names', () => {
+  // Thirteen clients of the offline rung are called Attach, and a frame's position restarts at
+  // every channel: the label alone would leave a reader unable to say which stream broke a rule.
+  const audit = auditClientChannels([
+    { label: 'Attach', version: VERSION, frames: clean() },
+    { label: 'Attach', version: VERSION, frames: [login(6), centre(0, 0), score('TAB-BelowName')] }
+  ])
+  assert.equal(audit.ok, false)
+  assert.deepEqual(audit.findings.map(entry => [entry.channel, entry.channelIndex]), [['Attach', 2]])
+  assert.match(audit.findings[0].message, /^Attach \(channel 2\): /)
+  assert.doesNotMatch(audit.findings[0].message, /^Attach: /)
 })
 
 test('#1204 each channel is read against the version that decoded it', () => {

@@ -1373,22 +1373,13 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     // The bundle is the trigger, not the cause: whatever put the frame in the
     // cache, the replay writes the same bytes (#82).
     //
-    // #1204: and the two bodies are spawned first. A backend equips a body it has spawned, and
-    // a replay now withholds a body frame for a body the stream never creates, so an equipment
-    // frame for an id nothing spawned would be one the client never received — the failure this
-    // fixture raised when the audit was widened. The spawns are the fixture's, so the claim
-    // stays what it is: every entry of a bundled frame reaches the next client.
     const DETACHED_BUNDLE = [
       { entityId: 503, slots: [0, 1, 2, 3] },
       { entityId: 504, slots: [0, 1] }
     ]
-    for (const update of DETACHED_BUNDLE) fake.sendSpawnEntity({ entityId: update.entityId, x: 0, y: 64, z: 0 })
-    await waitFor(
-      () => DETACHED_BUNDLE.every(update =>
-        core.cache.snapshot().entities.some(entry =>
-          entry.name === 'spawn_entity' && entry.data?.entityId === update.entityId)),
-      'the two detached bodies in the cache'
-    )
+    // #1204 and #1216: these two bodies are never spawned, and `entity_equipment` is not a frame
+    // the replay withholds — a client applies one to a body it holds and says nothing when it holds
+    // none, so no observation names it. The bundle is the trigger, not the cause.
     fake.sendEquipmentBundle({ updates: DETACHED_BUNDLE })
     await waitFor(
       () => core.cache.snapshot().generic.filter(entry => entry.name === 'entity_equipment').length >= 2,
