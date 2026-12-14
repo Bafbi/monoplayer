@@ -1876,7 +1876,7 @@ export function createMonoplayer ({
     // #260: an idle transfer is bound to the active body's cache before it begins.
     // One left bound to a body an earlier move left behind would snapshot the
     // wrong state.
-    if (move.phase === 'idle') move = createTransfer({ session, cache })
+    if (moveCanBeReplaced()) move = createTransfer({ session, cache })
     const begun = move.begin({ target, kind, reason })
     if (begun.began !== true) return { began: false, reason: begun.reason }
     // #260: the snapshot the move now holds is this body's state.
@@ -1963,6 +1963,7 @@ export function createMonoplayer ({
         // this connection, so it is detached rather than left frozen.
         log('reconfigurationRestoreTimeout', { timeoutMs })
         restoreReplayPending = false
+        move.discard()
         try { frontLeg.end('transfer_restore_timeout') } catch { /* already gone */ }
         detachPlayer({ reason: 'transfer_restore_timeout' })
         return
@@ -2187,6 +2188,7 @@ export function createMonoplayer ({
       // transfer.fail() just put back in the cache.
       frontPlayReady = true
       restoreReplayPending = false
+      move.discard()
       sendTransferRestoredNotice()
     }
     metrics.reconfigurationsRestored++
@@ -2880,7 +2882,7 @@ export function createMonoplayer ({
         pose
       })
     }
-    return { attached: true, replayed, frames: synthesized.frames }
+    return { attached: true, replayed, frames: synthesized.frames, snapshot: source }
   }
 
 // --- #258: the landing, from the claim to the body ---
@@ -2911,15 +2913,27 @@ export function createMonoplayer ({
     return pickSlug(target.host + ':' + target.port)
   }
 
+  // #1116: a move may be replaced only when it holds no snapshot still owed to
+  // the client. claimRestore sets the phase to idle while the held snapshot is
+  // still owed, so the phase alone is not enough.
+  function moveCanBeReplaced () {
+    return move.phase === 'idle' && move.snapshot === null
+  }
+
   function activateBody (body) {
     if (activeBody === body) return cache
     activeBody = body
     cache = bodies.cacheFor(body)
     // A move keeps the transfer it started, because that transfer holds the
     // snapshot a failed target is restored to (#22). That covers the move in
-    // flight and the restore still waiting for its dial. Any other switch starts a
-    // transfer on the cache it will snapshot.
-    if (moveKind === null && move.phase === 'idle') move = createTransfer({ session, cache })
+    // flight and the restore still waiting for its dial. #1116: the restore's
+    // reconnect calls claimRestore, which sets the phase to idle while the held
+    // snapshot is still owed to the client. A frame from that reconnect can
+    // activate another body. Keep a move while it still holds a snapshot.
+    // Create one only when `move.snapshot === null`.
+    if (moveKind === null && moveCanBeReplaced()) {
+      move = createTransfer({ session, cache })
+    }
     log('bodyCache', { body, bodies: bodies.stats().count })
     return cache
   }
