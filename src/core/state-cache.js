@@ -13,7 +13,8 @@
 //   entity    - keyed by entity and slot: the newest frame per entity, per
 //               metadata index; raw frames, replayed as captured
 //   inventory - latest window frame per windowId
-//   latest    - latest volatile state frame (health, abilities, ...) per name
+//   latest    - latest volatile state frame (health, abilities, ...) per name,
+//               and per selector where one name carries several frames (#1213)
 //   generic   - FIFO ring for everything else state-bearing
 //
 // Whether a frame is cacheable comes from clientbound-policy.js. Per-leg
@@ -84,19 +85,75 @@ const ENTITY_FRAMES = new Set([
 
 const INVENTORY_FRAMES = new Set(['window_items', 'set_slot'])
 
-// Volatile frame-to-frame state where only the newest value matters. This map
-// holds one frame per name, so it may only carry names whose last frame
-// supersedes the rest: KEYED_OPERATION_FRAMES below is the family that does not,
-// and the audit in test/core/state-cache.test.js refuses one here.
+// #1213: volatile frame-to-frame state where only the newest value matters, and
+// what identifies one value. Frame name alone is not that: it is enough only for
+// a name whose every frame is one value for the player.
+//
+// A name is declared on exactly one of the two sides below, and a name on neither
+// is not in the domain. The audit in test/core/state-cache.test.js reads both
+// tables, so a name added to one without a row fails, and so does a row whose
+// name the policy files somewhere other than here.
+//
+// One slot per name, then, for these: each frame replaces the value the previous
+// one left, so the last one is the whole state and the ones before it are dead
+// weight. The reason beside each name is why that is true for that name.
+export const LATEST_ONE_PER_PLAYER = new Map([
+  // The fakes' spelling of the frame 26.x calls `update_health`, which the policy
+  // files in `generic` today: a live lane's health statement sits in the FIFO
+  // ring, and this row is the legacy name a fixture sends. Placing the 26.x name
+  // here is #1217, which this ticket did not take (#1213's fence is this domain's
+  // own keying).
+  ['health', { reason: 'one health, food and saturation triple for the player the client is, and the newest frame replaces all three' }],
+  ['experience', { reason: 'one progress and level pair for the player: a later frame states the whole pair, not a step in it' }],
+  ['abilities', { reason: 'one flags and two speeds for the player: the frame carries all three, so a later one supersedes the earlier' }],
+  ['held_item_slot', { reason: 'one selected hotbar slot for the player, which the newest frame names' }],
+  ['advancements', { reason: 'a full-state replace frame: a later one resets, adds and progresses the whole map, so a raw replay would hand a client the older map and lose the newer one' }]
+])
+
+// A name that carries unrelated frames under one name needs a selector, and the
+// selector is the field that tells them apart. `game_state_change` is fourteen
+// of them: a rain level, a chunk wait, the respawn screen, and the game mode
+// itself, and its reason byte says which one a frame is.
+//
+// One slot per name was the defect (#1213). The newest of any of those fourteen
+// evicted the mode the backend stated, so a claiming client landed in whatever
+// mode its client defaults to, and a region change or a respawn fixed it by
+// making the backend say the mode again. That is what the owner reported.
+//
+// The slot is one value per (name, selector): a second statement of the same
+// reason replaces the first, and a different reason keeps its own slot.
+//
+// `select` is the field this name is keyed by, and it is one field name rather
+// than a list because no frame needs two. A row's other key is `reason`, the
+// argument, as in every declaration table here. KEYED_OPERATION_FRAMES spells its
+// field `operation` because there the field carries an operation code; this one
+// says which of a name's unrelated frames a frame is. The frame that would need
+// two, an entity and its event, is `entity_status` in 26.x, and it is a one-shot
+// the client plays and does not store, so no state domain keys it at all.
+export const LATEST_SELECTORS = new Map([
+  ['game_state_change', {
+    select: 'reason',
+    reason: 'a mapper of fourteen values, and only change_game_mode states the game mode. The float beside it carries the mode ordinal for that reason, a rain or thunder level for the two level reasons, a flag for limited_crafting, and nothing the client reads for the rest. So the reason identifies the state and the float does not: keying on the float would split one state into as many slots as a backend sends frames'
+  }]
+])
+
+// The names the domain holds, derived from the two declarations so no third list
+// can drift from them.
+//
+// KEYED_OPERATION_FRAMES below is the other family a name may not join: an
+// operation on a record the client keeps is not a value a later frame replaces,
+// and the audit refuses one here.
+//
+// Two names left this set in #1213, and neither is a behaviour change: `food`
+// and `entity_event`. No version this tree speaks carries either (26.x states
+// health, food and saturation together in `update_health`, and the frame
+// `entity_event` stood for is `entity_status`, a one-shot the client plays and
+// does not store), and clientbound-policy.js answers neither, so `classifyPlay`
+// filed both in `drop` before this domain was consulted. Each was a slot nothing
+// could fill, so the claim beside it was one no case could hold.
 export const LATEST_FRAMES = new Set([
-  'health',
-  'food',
-  'experience',
-  'abilities',
-  'held_item_slot',
-  'game_state_change',
-  'entity_event',
-  'advancements' // full-state replace frame; latest wins, which a raw replay would drop
+  ...LATEST_ONE_PER_PLAYER.keys(),
+  ...LATEST_SELECTORS.keys()
 ])
 
 // The fields a frame uses to select between adding a record and updating one,
@@ -111,10 +168,10 @@ export const OPERATION_SELECTORS = new Set(['action', 'mode', 'operation'])
 // id, and how the cache treats each one.
 //
 // A recency bound is right only where a later frame supersedes the earlier one.
-// One frame per name in `latest` and one FIFO in `generic` are bounds of that
-// shape. A frame that names an id and carries an operation is not. An `UPDATE`
-// whose `ADD` the bound evicted is a disconnect for one family and a silently
-// skipped body for the other. So the disposition is declared per name rather
+// One slot per name in `latest`, one per selector where a name carries several,
+// and one FIFO in `generic` are bounds of that shape. A frame that names an id
+// and carries an operation is not. An `UPDATE` whose `ADD` the bound evicted is
+// a disconnect for one family and a silently skipped body for the other. So the disposition is declared per name rather
 // than left to whichever domain the classifier happens to reach.
 //
 //   live-only              never cached, never replayed, still relayed live, so
@@ -221,6 +278,14 @@ export function createStateCache (overrides = {}) {
     maxEntityFrames: 32768,
     maxInventories: 32,
     maxInventorySlots: 512,
+    // #1213: how many slots one selector-keyed name may hold before the least
+    // recently written reason is dropped. The bound is per name, never across
+    // names, so a backend that invents reasons cannot evict the health or the
+    // abilities a replay needs. The widest selector the domain holds is
+    // game_state_change's reason, fourteen values in the 26.x table, so 64 clears
+    // any real stream and still catches one that is not state at all. A name with
+    // no selector holds one slot, so this bound can only bite a selectored name.
+    maxLatestSlots: 64,
     maxGeneric: 512,
     blockBreakFrames: false, // dig animations are transient noise unless asked for
     ...overrides
@@ -242,7 +307,11 @@ export function createStateCache (overrides = {}) {
   // window frame, so an attaching client would replay one slot and no base.
   const inventoryBase = new Map() // windowId -> {name, buffer, data}
   const inventorySlots = new Map() // 'windowId:slot' -> {name, buffer, data}
-  const latest = new Map() // frame name -> {name, buffer, data}
+  // #1213: frame name -> Map<slot, entry>. A name with no selector has one slot,
+  // because one value per player is the whole state; a name with a selector has
+  // one slot per selector value, because two reasons are two unrelated states
+  // that happened to share a name.
+  const latest = new Map()
   // #213: entity state by entity and slot, not by arrival order.
   //
   // `entity_metadata` is a map of indexes: the client merges each `{key, value}`
@@ -509,6 +578,72 @@ export function createStateCache (overrides = {}) {
     return { flushed, reason }
   }
 
+  // The slot one latest frame occupies (#1213). A name in LATEST_SELECTORS is a
+  // family of unrelated frames, so the slot is the selector's values joined; a
+  // name with no selector is one value per player, and its slot is the name, which
+  // is exactly the key the domain used before it had a second one.
+  //
+  // A frame whose selector field is missing keeps one shared slot instead of being
+  // dropped, the way an entity frame naming no metadata index does: it still
+  // replays, and the newest frame of that shape wins in it. The value is keyed
+  // as the leg decoded them, so a fake that spells a mapper by its number and a
+  // live leg that spells it by its name occupy two slots. That costs a slot and
+  // never the order, because a replay states the newest of them last.
+  function latestSlot (name, data = {}) {
+    const row = LATEST_SELECTORS.get(name)
+    if (row === undefined) return name
+    return name + ':' + (data?.[row.select] ?? 'unknown')
+  }
+
+  // Write one latest frame into its slot. push and restore share this, so the
+  // keying rule cannot drift between the two — the same reason the entity domain
+  // has one `placeEntity` for both (#213).
+  function placeLatest (entry) {
+    let slots = latest.get(entry.name)
+    if (slots === undefined) {
+      slots = new Map()
+      latest.set(entry.name, slots)
+    }
+    const slot = latestSlot(entry.name, entry.data)
+    slots.delete(slot) // refresh the slot, so the bound drops the least recently written
+    slots.set(slot, entry)
+    return slots
+  }
+
+  // The bound is per name (#1213). One slot per name for a name that is one value
+  // per player, so the bound cannot bite it; one slot per reason for a name that
+  // carries a family, and the least recently written reason goes once the name is
+  // past its cap.
+  function boundLatest (name, slots) {
+    if (!LATEST_SELECTORS.has(name)) return
+    while (slots.size > opts.maxLatestSlots) {
+      slots.delete(slots.keys().next().value)
+      metrics.evictions.latest++
+    }
+  }
+
+  // The latest frames as one flat list, in capture order. Every slot holds its
+  // newest frame, so ordering by the sequence those frames carry is the order the
+  // slots were last written — and for a name with no selector it is exactly the
+  // order that name replayed in while the domain was keyed by name alone, which is
+  // why #1213 changes no replay order any client depended on.
+  function latestFrames () {
+    const frames = []
+    for (const slots of latest.values()) {
+      for (const entry of slots.values()) frames.push(entry)
+    }
+    return frames.sort(compareCapture)
+  }
+
+  // The slots the domain holds, which is the memory it spends and what
+  // stats().sizes.latest reports as frames. Derived from the map rather than
+  // counted beside it, so no second copy of the rule can drift.
+  function latestSlotCount () {
+    let count = 0
+    for (const slots of latest.values()) count += slots.size
+    return count
+  }
+
   function boundedInsert (map, key, entry, max, overflowKind) {
     if (map.has(key)) map.delete(key) // refresh insertion order
     map.set(key, entry)
@@ -613,7 +748,7 @@ export function createStateCache (overrides = {}) {
           cached = true
           break
         case 'latest':
-          boundedInsert(latest, name, entry, LATEST_FRAMES.size, 'latest')
+          boundLatest(name, placeLatest(entry))
           cached = true
           break
         case 'generic':
@@ -703,7 +838,7 @@ export function createStateCache (overrides = {}) {
       // would rebuild a body with no spawn behind it.
       entityDropped: [...droppedEntities.keys()],
       inventories: inventoryFrames(),
-      latest: [...latest.values()],
+      latest: latestFrames(),
       generic: [...rings.generic]
     }
   }
@@ -738,7 +873,8 @@ export function createStateCache (overrides = {}) {
         blocks: rings.block.length,
         entities: entities.size,
         inventories: inventoryBase.size + inventorySlots.size,
-        latest: latest.size,
+        // Frames, not names: a selectored name holds one frame per selector (#1213).
+        latest: latestSlotCount(),
         generic: rings.generic.length
       },
       metrics
@@ -820,9 +956,14 @@ export function createStateCache (overrides = {}) {
         inventorySlots.set(`${windowId}:${entry.data?.slot ?? 'cursor'}`, entry)
       }
     }
+    // Rebuilt through the same keying push uses, so a restored snapshot cannot
+    // land a reason in another reason's slot. A snapshot taken before #1213
+    // carries at most one entry per name, which restores into that name's one slot.
+    // The bound is not re-applied here, for the reason the entity domain's is not:
+    // the snapshot came from this cache, so it already fits.
     for (const entry of snapshot.latest) {
       keep(entry)
-      latest.set(entry.name, entry)
+      placeLatest(entry)
     }
     for (const entry of snapshot.generic) rings.generic.push(keep(entry))
 

@@ -42,8 +42,9 @@ const domainTotal = summary => REPLAY_DOMAINS.reduce((sum, domain) => sum + summ
 test('#1040 a declaration the replay restates is still counted where it lives', () => {
   // #1040: the replay states the pose's chunk instead of the cached centre, and the frame
   // it writes is a copy of the cache's entry, so membership in the replay cannot be
-  // identity. The centre is the `latest` domain's (one frame per name), and that domain's
-  // count is what the attach record reports.
+  // identity. The centre is the `latest` domain's (one frame per name, or per selector
+  // where a name carries several, #1213), and that domain's count is what the attach
+  // record reports.
   const centre = { ...entry('update_view_position', { chunkX: 10, chunkZ: 10 }), seq: 7 }
   const shot = snapshot({ latest: [centre], pose: { x: -20.5, y: 64, z: 40.5 } }) // chunk -2, 2
   const summary = replaySummary(shot)

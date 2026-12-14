@@ -78,9 +78,10 @@ this page repeats none of them:
   `block` (FIFO ring), `entity` (keyed by entity and by entity slot — one per
   metadata index, one per effect id, one `destroy`, one per other entity frame;
   every entity frame the policy accepts, except the relative-move frames),
-  `inventory` (newest per windowId), `latest` (health/food/
-  abilities/experience/held_item_slot/game_state_change/entity_event/
-  advancements — newest wins), `generic` (anything else state-bearing, FIFO).
+  `inventory` (newest per windowId), `latest` (the volatile values a client
+  keeps one of — the names are declared in `LATEST_ONE_PER_PLAYER` and
+  `LATEST_SELECTORS`, each with the reason it is there), `generic` (anything
+  else state-bearing, FIFO).
 - The entity domain holds the raw frame per slot, so an attach replays bytes: it
   locates a metadata index, it never rebuilds a frame. One `entity_metadata`
   frame writes one slot per index it carries and is still one entry in
@@ -104,13 +105,37 @@ this page repeats none of them:
   26.x has no separate dimension-change frame: `respawn` carries the new
   dimension. The flush is the cache's own hook, because a respawn is ordinary
   play state and no other module sees it.
+- `latest` keeps one value per player, or one per selector where one name
+  carries several unrelated frames (#1213). `game_state_change` is the second
+  kind: one name, fourteen reasons, and only `change_game_mode` states a game
+  mode. Keying by name alone let a chunk wait or a rain level evict the mode the
+  backend stated, so a claiming client landed in its default until a region change
+  made the backend say the mode again.
+- A slot is written rather than appended to, so the newest statement of one reason
+  replaces the one before it. The entries leave the cache in capture order, which
+  is the order the domain replayed in before it had a second key. A frame whose
+  selector field is missing shares one slot with the frames of that shape rather
+  than being dropped. The slot bound is per name, so a stream of invented reasons
+  spends only the slots its own name holds, and cannot evict the health or the
+  abilities a replay needs. That bound is a backstop, not a size an operator tunes.
+  A backend sends the reasons the protocol table names, which are well under the
+  cap; what the cap catches is a stream that is not state at all.
+- The operation-selector audit (`KEYED_OPERATION_FRAMES`) cannot see that shape,
+  and `reason` is not the only way to miss it: that table answers whether a frame
+  may cross at all, and every disposition it declares keeps a name out of
+  `latest` or pins it to the generic ring. So a name that belongs in this domain
+  is declared here instead. `test/core/state-cache.test.js` holds each declared
+  selector to the protocol table as a mapper, a value space rather than the float
+  beside it, and holds every other name in the domain to a case that proves one
+  slot holds the newest frame.
 - `snapshot()` carries the warm flag and the capture sequence, and `restore(snapshot)`
   puts a snapshot back entry-for-entry (#22). A restore that lost the warm flag
   would file every new frame into the join prefix, and one that renumbered the
   entries would reorder the entity/generic merge join-synth builds. The entity
   section of a snapshot is flat and in capture order even though the domain is a
-  keyed map: `restore` rebuilds the map from that array through the same keying
-  the capture path uses.
+  keyed map, and the `latest` section is flat for the same reason now that one of
+  its names is keyed twice: `restore` rebuilds both maps from those arrays through
+  the same keying the capture path uses.
 - Not cacheable: whatever `clientbound-policy.js` answers `cache: false` for —
   per-leg mechanics, live-only chat and per-request answers, every blocked
   connection-control frame, and the id-keyed families below. That table is the
