@@ -395,7 +395,8 @@ test('the restored cache is released once, on the dial that follows the restore'
 test('#1116 a restore after a failed second hop replays the held snapshot, not the live cache', () => {
   const rig = makeSeamless()
   warmACore(rig)
-  attach(rig)
+  const attached = attach(rig)
+  const attachCut = rig.core.cache.snapshot()
 
   // First hop: base -> sky-2, so the second move's source body is sky-2.
   rig.backendLeg.deliver({ state: 'play', ...transfer() })
@@ -447,6 +448,8 @@ test('#1116 a restore after a failed second hop replays the held snapshot, not t
   const replayed = rig.frontLeg.frames().slice(restoreMark).filter(frame => frame.name === 'abilities')
   assert.deepEqual(replayed.map(frame => frame.buffer.toString()), [BUFFER('sky2-abilities').toString()],
     'the restore replays the held snapshot frame the live cache does not hold')
+  assert.deepEqual(attached.snapshot.prefix, attachCut.prefix,
+    'the replay result carries the snapshot it replayed')
 
   // #1248: the next reconfiguration binds the active base cache, not sky-2's.
   const basePrefix = rig.core.cache.snapshot().prefix.map(frame => frame.name)

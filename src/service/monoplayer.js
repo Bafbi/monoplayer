@@ -2883,7 +2883,7 @@ export function createMonoplayer ({
         pose
       })
     }
-    return { attached: true, replayed, frames: synthesized.frames }
+    return { attached: true, replayed, frames: synthesized.frames, snapshot: source }
   }
 
 // --- #258: the landing, from the claim to the body ---
