@@ -1,12 +1,16 @@
+import { CACHE_FIELDS } from '../core/state-cache.js'
+
 // Small readiness helpers shared by the live CLI and the ladder runner.
 export function cacheStatsLine (stats, elapsedMs) {
-  return {
+  const line = {
     elapsedMs,
     warm: stats.warm === true,
-    sizes: stats.sizes,
-    framesCached: stats.metrics.framesCached,
-    framesDropped: stats.metrics.framesDropped
+    sizes: stats.sizes
   }
+  // The cache's own counters, through the same list the heartbeat's `bodies[]` row reads
+  // (#1231), so the pod log line and the body's row cannot name different fields.
+  for (const field of CACHE_FIELDS) line[field] = stats.metrics[field]
+  return line
 }
 
 // Wait until the core cache holds the backend configuration frames and the
