@@ -71,7 +71,7 @@ export function nameOfLabel (label) {
 }
 
 export function stateOfLabel (label) {
-  const match = String(label ?? '').match(/^(.+?):(\d+) - (unclaimed|claimed|down)\b/)
+  const match = String(label ?? '').match(/^(.+?):(\d+) - (available|unclaimed|claimed|down)\b/)
   return match === null ? null : match[3]
 }
 
@@ -123,7 +123,7 @@ export function judgeHeld (status) {
 }
 
 // The first dialog: the front's offer, one button per row (pickerDialog, src/core/picker.js).
-export function judgeLevelOne (screen, { needle = '', state = 'down' } = {}) {
+export function judgeLevelOne (screen, { needle = '', state = 'available' } = {}) {
   const labels = labelsOf(screen)
   const expect = simple(PICKER_SCREEN) + ' titled ' + JSON.stringify(PICKER_TITLE) +
     ', one button per offered row, and a row ending " - ' + state + '"'
@@ -419,7 +419,7 @@ export function formatDocument (document) {
 }
 
 const USAGE = [
-  'usage: node tools/driver/picker-read.mjs [--row LABEL] [--state down] [--report FILE] [--json]',
+  'usage: node tools/driver/picker-read.mjs [--row LABEL] [--state available] [--report FILE] [--json]',
   '       node tools/driver/picker-read.mjs --log FILE [--row LABEL]',
   '',
   'Holds one client in the picker and takes #720\'s reading: the screen of a client the',
@@ -433,7 +433,7 @@ const USAGE = [
   '  ssh -N -L 25599:127.0.0.1:25599 bafbi@nath.tail41e568.ts.net',
   '',
   '  --row LABEL     the substring of the row to press (default paper.monoplayer-dev)',
-  '  --state WORD    the state word that row must read (default down: nobody claimed it)',
+  '  --state WORD    the state word that row must read (default available: nobody claimed it)',
   '  --log FILE      read a saved front log instead of running kubectl',
   '  --namespace NS  the lane whose front is read (default monoplayer-dev)',
   '  --since WINDOW  how much of that log to read (default 30m)',
@@ -474,7 +474,7 @@ function readFront ({ log, namespace, since }) {
 function parseArgs (argv) {
   const options = {
     row: 'paper.monoplayer-dev',
-    state: 'down',
+    state: 'available',
     log: null,
     namespace: 'monoplayer-dev',
     since: '30m',

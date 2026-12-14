@@ -428,7 +428,7 @@ test('#265 the picker reader offers the allowed-server list, and names the sourc
   assert.deepEqual(offered(), {
     source: 'seed',
     reason: null,
-    rows: [{ name: 'paper:25565', state: 'down', driver: null, spectators: 0 }]
+    rows: [{ name: 'paper:25565', state: 'available', driver: null, spectators: 0 }]
   })
   // The list is read at each offer, so an edit made from the panel is what the next
   // join sees. The picker is not a snapshot taken at start.

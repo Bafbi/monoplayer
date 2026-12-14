@@ -992,9 +992,9 @@ first dial and its target warms in five seconds.
   The row is read as a client reads it. A fresh join lists the driven body as
   `<address> - claimed (Pilot), 2 watching`: the driver from the claim, the spectators
   from the channels on that body. The row for the body this lane does not serve reads
-  `down`, because a row is what the lane can offer and not what it has dialled. The
-  claim on that row is still held by a connection whose dial failed (#295), so the
-  state is the body's and not the claim's.
+  `down`, because this lane holds a body it cannot give up, so nothing enters that row
+  (#1209). The claim on that row is still held by a connection whose dial failed (#295),
+  so the state is the body's and not the claim's.
 
   The same client then picks that row and clicks `Spectate`. That is refused in one
   sentence naming the server and saying this lane is not serving it, and the client is
@@ -1095,13 +1095,14 @@ first dial and its target warms in five seconds.
 
   The two spectators are ended with the body, because a body that ends takes every
   channel on it. The client that asked stays: it is shown the list again, and the row it
-  ended reads `<address> - down`. A sixteenth client joins once those channels are gone
-  and reads the same row, unchanged, so the row is the body's state and not a count
+  ended reads `<address> - available`. A sixteenth client joins once those channels are
+  gone and reads the same row, unchanged, so the row is the body's state and not a count
   taken mid-teardown. The lane still serves that body, and `claimedBody` still names it,
-  so the row is a body that is down rather than a server the lane forgot.
+  so the row names the body it ended rather than a server the lane forgot: `available`
+  is the row's word for a body no session stands on and no claim holds (#1209).
 
   A body that ended is a body a claim dials back, and that is the last thing the
-  assertion proves. A seventeenth client reads the `down` row, clicks `Claim`, and the
+  assertion proves. A seventeenth client reads the `available` row, clicks `Claim`, and the
   body's server takes its second login. The session leaves `down` through the same dial
   a cold lane uses, the client lands in the body, and the claim names that client.
   Without this a body a player ended would be gone until the lane restarted, and no rung
@@ -1128,11 +1129,11 @@ first dial and its target warms in five seconds.
   core's own record says why (`unclaimed: true`). The run then waits past the session's
   one-second delay and finds the fake's login count unchanged, so nothing dialled a body
   nobody claims. The same client asks for the same row again and reads
-  `<address> - down`, which is the row's own word after the fault rather than a label
+  `<address> - available`, which is the row's own word after the fault rather than a label
   cached from before it.
 
   A claim is what pays for a dial: the client clicks `Claim` on that row, the body's
-  server takes its third login, and the client lands in the body it read as down.
+  server takes its third login, and the client lands in the body it read as available.
 
   What it cannot prove: the claimed half of the pair. A claim is held by a client
   standing in the body, and keeping that client through the fault is #334.

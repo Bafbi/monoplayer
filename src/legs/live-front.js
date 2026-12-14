@@ -2404,8 +2404,9 @@ function createFrontLeg ({
         state: asked.state ?? null
       })
       // The verb acted on the body, so this client stays where it was and is shown
-      // the list again: the row it just ended reads `down`, and the next choice is
-      // its own. A client ended here would be paying for the lane's act, and the
+      // the list again: the row it just ended reads `available`, because the session
+      // went with it and a claim is what dials another one (#1209), and the next
+      // choice is its own. A client ended here would be paying for the lane's act, and the
       // row is the proof it was carried out.
       sendPickerDialog(client)
       return
