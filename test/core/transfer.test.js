@@ -204,3 +204,89 @@ test('#264 the machine has two kinds, and neither is an operator', () => {
   assert.deepEqual(Object.keys(TRANSFER_KINDS).sort(), ['RECONFIGURE', 'TRANSFER'])
 })
 
+// #628: the move coordinator record owns the move in flight. Its fields are
+// read through getters, and the lane's one answer is its own view.
+test('#628 the record holds origin, target, restore point, deadline and attempt id', () => {
+  const { session, transfer } = rig()
+  const target = { host: 'sky-2.excalia.fr', port: 25565 }
+  transfer.begin({ target, origin: 'base-body', attemptId: 7 })
+  transfer.setDeadline(12_345)
+
+  assert.equal(transfer.phase, 'in_flight')
+  assert.equal(transfer.kind, TRANSFER_KINDS.TRANSFER)
+  assert.equal(transfer.origin, 'base-body')
+  assert.deepEqual(transfer.target, target)
+  assert.equal(transfer.deadline, 12_345)
+  assert.equal(transfer.attemptId, 7)
+  assert.equal(transfer.restorePending, false)
+  assert.deepEqual(transfer.restorePoint, {
+    snapshot: transfer.snapshot,
+    pose: session.currentPose
+  })
+  assert.deepEqual(transfer.view, { phase: 'in_flight', kind: 'transfer', restorePending: false })
+
+  transfer.startClientRound()
+  transfer.markTargetLogin()
+  assert.equal(transfer.clientReconfiguring, true)
+  assert.equal(transfer.clientLeftPlay, true)
+  assert.equal(transfer.targetLoginReady, true)
+
+  assert.equal(transfer.commit().committed, true)
+  assert.equal(transfer.phase, 'idle')
+  assert.equal(transfer.kind, null)
+  assert.equal(transfer.origin, null)
+  assert.equal(transfer.target, null)
+  assert.equal(transfer.restorePoint, null)
+  assert.equal(transfer.deadline, null)
+  assert.equal(transfer.attemptId, null)
+  assert.equal(transfer.clientReconfiguring, false)
+  assert.equal(transfer.clientLeftPlay, false)
+  assert.equal(transfer.targetLoginReady, false)
+  assert.deepEqual(transfer.view, { phase: 'idle', kind: null, restorePending: false })
+})
+
+test('#628 restore pending is its own view, and discard clears every move view', () => {
+  const { transfer } = rig()
+  transfer.begin({ target: { host: 'sky-2.excalia.fr', port: 25565 } })
+  transfer.startClientRound()
+  const failed = transfer.fail({ reason: 'target_unreachable' })
+
+  assert.equal(transfer.phase, 'restored')
+  assert.equal(transfer.kind, null, 'a failed move is not in flight')
+  assert.equal(transfer.restorePending, false, 'the restore round starts after fail')
+  assert.notEqual(failed.snapshot, null)
+  assert.notEqual(transfer.restorePoint, null, 'the restore point stays until it is spent')
+
+  transfer.startRestoreReplay()
+  assert.equal(transfer.restorePending, true)
+  assert.deepEqual(transfer.view, { phase: 'restored', kind: null, restorePending: true })
+
+  assert.equal(transfer.claimRestore(), true)
+  assert.equal(transfer.phase, 'idle')
+  assert.equal(transfer.restorePending, true, 'the snapshot is still owed after the dial')
+  assert.notEqual(transfer.snapshot, null)
+
+  assert.equal(transfer.discard().dropped, true)
+  assert.equal(transfer.restorePending, false)
+  assert.equal(transfer.clientReconfiguring, false)
+  assert.equal(transfer.clientLeftPlay, false)
+  assert.equal(transfer.targetLoginReady, false)
+  assert.equal(transfer.snapshot, null)
+  assert.deepEqual(transfer.view, { phase: 'idle', kind: null, restorePending: false })
+})
+
+test('#628 a finished restore leaves idle phase and still owes the dial its cache reset', () => {
+  const { transfer } = rig()
+  transfer.begin({ target: { host: 'sky-2.excalia.fr', port: 25565 } })
+  transfer.startClientRound()
+  transfer.fail({ reason: 'target_unreachable' })
+  transfer.startRestoreReplay()
+  transfer.clientFinishedConfiguration()
+
+  assert.equal(transfer.discard().dropped, true)
+  assert.equal(transfer.phase, 'idle')
+  assert.equal(transfer.restored, true, 'the restore claim is still owed to the reconnect dial')
+  assert.equal(transfer.claimRestore(), true)
+  assert.equal(transfer.restored, false)
+})
+
