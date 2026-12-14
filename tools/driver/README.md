@@ -89,7 +89,7 @@ lane it uses, are in [deploy/driver/README.md](../../deploy/driver/README.md).
 
 | Command | What it does |
 |---|---|
-| `status` | screen (class/title/narration), level/player, connected, the server address the client joined, position, yaw/pitch, health, food, dimension, loaded chunks, rendered sections, FPS, held item, and `hit`: what the crosshair is on, as `entity`, `block` or `miss` |
+| `status` | screen (class/title/narration), level/player, connected, the server address the client joined, position, yaw/pitch, health, food, dimension, loaded chunks, rendered sections, FPS, held item, `attackDown`/`useDown`: which mouse buttons are held, and `hit`: what the crosshair is on, as `entity`, `block` or `miss` |
 | `screen` | current screen class, title, narration, and every widget it draws or hands a click to (label/class/active/visible/x/y/width/height), a container's children included; disconnect screens also report `reason` |
 | `click <label>` | press the first visible button whose label contains `<label>` (case-insensitive); `{"label":".."}` or `{"index":n}` in raw JSON also work by exact label or position. The candidates are the rows `screen` reports, and `n` counts that list's visible buttons |
 | `clickAt <x> <y>` | press whatever the screen gives a click at that point to, the point a `screen` read reported. When nothing there takes a click, it refuses with the rows it read |
@@ -475,7 +475,7 @@ Every answer of the three actions is the same shape:
   "stoppedAt": null,
   "stopped": null,
   "samples": 128,
-  "bytes": 77568,
+  "bytes": 82048,
   "firstT": "2026-12-14T15:30:58.003Z",
   "lastT": "2026-12-14T15:32:01.502Z"
 }
@@ -495,6 +495,8 @@ lists over one client state drift and nothing notices (#1210's own refactor). A 
 ```json
 {
   "t": "2026-12-14T15:31:02.418Z",
+  "attackDown": false,
+  "useDown": false,
   "screen": "none",
   "screenTitle": null,
   "screenNarration": null,
@@ -535,6 +537,14 @@ journal's records carry epoch milliseconds, so whoever joins the two files conve
 `entitiesNear` is how many bodies the client's level held within the same 64 blocks `entities`
 reports by default: a count, not the sorted rows. `hit` is the field [above](#what-the-crosshair-is-on-1212).
 
+`attackDown` and `useDown` are the client's own attack and use bindings, read on the same client
+thread as everything else in the record (#1215): a record that says `useDown` with a `hit` of kind
+`entity` and a `screen` of `none`, beside a front journal with no `use_entity`, is a right click the
+client made and the lane did not see. It narrows the recorder's blind spot and does not close it: a
+sample is one moment per interval, so a tap shorter than the interval is still missed, and an
+event-driven recorder is a second mixin rather than a field. Run `--limits` and quote what it prints
+beside any session read this way.
+
 **The record is written whether or not there is a world, and whether or not a screen is up.** A
 sample on a pause screen or a disconnect screen is the evidence for the first of the three causes,
 so nothing here is skipped for being uninteresting.
@@ -551,7 +561,7 @@ node tools/driver/observation.mjs monoplayer-observation.jsonl
 ```
 
 ```
-2026-12-14T15:31:02.418Z  none  minecraft:overworld  (-20.61, 99.00, -2002.65)  yaw 373.9  pitch 5.4  hp 20  food 18  held empty  hit entity 27 minecraft:villager 2.34 blocks in reach  near 3  fps 121
+2026-12-14T15:31:02.418Z  none  minecraft:overworld  (-20.61, 99.00, -2002.65)  yaw 373.9  pitch 5.4  hp 20  food 18  held empty  buttons none  hit entity 27 minecraft:villager 2.34 blocks in reach  near 3  fps 121
 ```
 
 `--raw` prints the records themselves, unchanged, for `tools/journal.mjs` or `jq`. `--limit <n>`

@@ -18,7 +18,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { blockAfter } from '../support/source-scan.js'
-import { describeSample, dimensionName, readObservation, lastSamples, SAMPLE_LIMITS } from '../../src/driver/observation.js'
+import { describeButtons, describeSample, dimensionName, readObservation, lastSamples, SAMPLE_LIMITS } from '../../src/driver/observation.js'
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const SERVER = 'tools/driver/src/main/java/eu/monoplayer/driver/DriverServer.java'
@@ -283,7 +283,7 @@ test('the page record is the payload the reader and the mod agree on', () => {
   // Every field describeSample reads, held to the record the page documents: the entities-doc
   // precedent, because a field renamed in the mod and left behind in the reader prints a dash in
   // every line of a session with nothing red.
-  for (const key of ['t', 'screen', 'dimension', 'pos', 'yaw', 'pitch', 'health', 'food', 'held', 'hit', 'entitiesNear', 'fps']) {
+  for (const key of ['t', 'attackDown', 'useDown', 'screen', 'dimension', 'pos', 'yaw', 'pitch', 'health', 'food', 'held', 'hit', 'entitiesNear', 'fps']) {
     assert.ok(key in example, 'the reader reads ' + key + ' and the page record does not carry it')
   }
   for (const key of ['x', 'y', 'z']) {
@@ -299,6 +299,58 @@ test('the page record is the payload the reader and the mod agree on', () => {
   const pageLine = read(README).split('\n').find(entry => entry.startsWith(example.t))
   assert.ok(pageLine, README + ' shows the line the reader prints for the record it documents')
   assert.equal(pageLine, line, 'the page line is the reader\'s line, character for character')
+})
+
+test('every record says which mouse buttons are held', () => {
+  // #1215: the recorder samples one moment per interval, so the click it cannot see is the one that
+  // fell between two records. A record that says "use held, hit an entity, no screen" beside a front
+  // journal with no use_entity is the owner's finding in one file. Two booleans and no second mixin:
+  // the mod already sets and reads mc.options.keyUp in move.
+  const status = method('private JsonObject status(')
+  const writes = [...status.matchAll(/out\.addProperty\("([a-zA-Z]+)"/g)].map(([, key]) => key)
+  // First in the payload and not inside a branch. A record is written from a pause screen and from a
+  // client that never joined a world, so a field a conditional can drop is a field absent from the
+  // one kind of sample that explains the most.
+  assert.deepEqual(writes.slice(0, 2), ['attackDown', 'useDown'],
+    'the buttons are the first two fields, so no branch can drop them from a record')
+  assert.match(status, /addProperty\("attackDown", mc\.options\.keyAttack\.isDown\(\)\)/,
+    'the attack button is the client own binding, read')
+  assert.match(status, /addProperty\("useDown", mc\.options\.keyUse\.isDown\(\)\)/,
+    'and the use button the same way')
+  assert.doesNotMatch(status, /\.setDown\(/, 'the payload reads both keys and presses neither')
+  for (const write of status.split('\n').filter(entry => /addProperty\("(?:attackDown|useDown)"/.test(entry))) {
+    assert.match(write, /isDown\(\)/, 'each field is a read of the key it names, and never a press')
+  }
+  // The limit sits where the field lives, in the words the issue uses: this narrows the gap and does
+  // not close it, and the design that closes it is a second mixin rather than a field.
+  const above = status.slice(0, status.indexOf('"attackDown"'))
+  assert.match(above, /shorter than the interval/,
+    'the comment on the field says a tap shorter than the interval still falls between two records')
+  assert.match(above, /mixin/i,
+    'and that an event-driven recorder is a second mixin, which is its own decision')
+  // The column, and the three states a session can be in. A record older than this field prints a
+  // dash, the same way any field the record does not carry does, so an old session is still a session.
+  assert.equal(describeButtons({ attackDown: true, useDown: false }), 'buttons attack')
+  assert.equal(describeButtons({ attackDown: false, useDown: true }), 'buttons use')
+  assert.equal(describeButtons({ attackDown: true, useDown: true }), 'buttons attack+use')
+  assert.equal(describeButtons({ attackDown: false, useDown: false }), 'buttons none')
+  assert.equal(describeButtons({}), 'buttons -')
+  // The word is not held: describeSample already prints `held` for the held item, and one word for
+  // two things on one line is a line a person reads wrong.
+  assert.match(read('src/driver/observation.js'), /'held ' \+ field\(record\.held\)/,
+    'held stays the held item')
+  const line = describeSample(recordExample())
+  assert.match(line, / buttons \S+ /, 'the line carries the buttons between the item and the crosshair')
+  assert.ok(line.indexOf('buttons') > line.indexOf('held '), 'after the held item')
+  assert.ok(line.indexOf('buttons') < line.indexOf('hit '), 'and before what the crosshair is on')
+  // The limit --limits prints, beside the interval sentence it already printed: two presses in one
+  // interval, a screen that releases every key, and the mod's own break and place, which hold these
+  // same keys down.
+  const limits = SAMPLE_LIMITS.join(' ')
+  assert.match(limits, /state and not a press/, 'the reader says a held button is state, not a press')
+  assert.match(limits, /two presses inside one interval/, 'and that two presses in one interval collapse')
+  assert.match(limits, /screen up/, 'and that a screen releases every key')
+  assert.match(read(CLI), /SAMPLE_LIMITS/, 'and the command prints them')
 })
 
 test('the helper forwards an action it checked', () => {

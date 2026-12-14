@@ -336,6 +336,23 @@ public final class DriverServer {
 
     private JsonObject status() {
         JsonObject out = new JsonObject();
+        // #1215: the two mouse buttons the client holds at this instant, read on the client thread
+        // everything else in this payload is read on, from the same bindings the client's own attack
+        // and use paths read. The mod already sets and reads mc.options.keyUp for move, so this is a
+        // read of a surface it writes, and no second mixin and no new dependency.
+        //
+        // A sample is one moment per interval and not a click, so this narrows the recorder's blind
+        // spot and does not close it: a tap shorter than the interval still falls between two
+        // records, an absent press here is not an absent press, and two presses inside one interval
+        // read as one held button or as none. An event-driven recorder (Minecraft.startAttack /
+        // startUseItem, or MouseHandler.onButton) is the only design that sees every press, and it
+        // needs a second mixin: tools/driver/README.md's Safety section and docs/testing-ladder.md
+        // both fence that, so it is its own decision and not a field.
+        //
+        // First in the payload, so no branch can drop them: a record on a pause screen and a record
+        // from a client that never joined a world are the samples that explain the most.
+        out.addProperty("attackDown", mc.options.keyAttack.isDown());
+        out.addProperty("useDown", mc.options.keyUse.isDown());
         Screen current = mc.gui.screen();
         out.addProperty("screen", current == null ? "none" : current.getClass().getName());
         out.addProperty("screenTitle", current == null ? null : current.getTitle().getString());
