@@ -386,6 +386,15 @@ test('#1242 assigning an existing origin to a property after construction is ref
     new RegExp(file + ':' + finding.line).test(finding.message)), JSON.stringify(findings))
 })
 
+test('#1242 spreading a carrier handle is refused', () => {
+  const file = FIXTURES + '/spread-carrier-origin.js'
+  const findings = lintText(file)
+  assert.ok(findings.length >= 1, 'the spread carrier is refused: ' + JSON.stringify(findings))
+  assert.ok(findings.some(finding =>
+    /starting or restoring a move/.test(finding.message) &&
+    new RegExp(file + ':' + finding.line).test(finding.message)), JSON.stringify(findings))
+})
+
 test('#1242 spreading an origin binding directly is refused', () => {
   const file = FIXTURES + '/direct-origin-spread.js'
   const findings = lintText(file)

@@ -790,7 +790,14 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
           for (const origin of origins) {
             const def = originDefs.get(origin)
             if (def === undefined) continue
-            if (def.properties !== undefined && def.methods === undefined) continue
+            if (def.properties !== undefined && def.methods === undefined) {
+              const property = node.parent
+              const carrierOption = property?.type === 'Property' &&
+                property.parent?.type === 'ObjectExpression' &&
+                property.parent.parent?.type === 'CallExpression' &&
+                property.parent.parent.arguments.includes(property.parent)
+              if (carrierOption) continue
+            }
             report(node, def.entry, def.label, verb)
           }
         },
