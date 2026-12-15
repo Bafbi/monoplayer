@@ -1629,7 +1629,11 @@ export function createMonoplayer ({
       return { sent: false, kind: null, id }
     }
     const [add, removal] = noticeFrames({ text, id })
-    let failed = false
+    let caughtError = null
+    const failNotice = error => {
+      metrics.noticeFallbacks++
+      log('proxyNoticeFailed', { reason, id, error })
+    }
     // The add may have landed before the removal failed. A removal is idempotent,
     // because it deletes an id the client may never have held, so a retry is the
     // only way back to a clean advancement state. Retry only the channels whose
@@ -1681,17 +1685,13 @@ export function createMonoplayer ({
         failedChannels.push(null)
       }
     } catch (error) {
-      failed = true
-      metrics.noticeFallbacks++
-      log('proxyNoticeFailed', { reason, id, error: String(error?.message ?? error) })
+      caughtError = error
+      failNotice(String(error?.message ?? error))
       retryRemoval(null)
       failedChannels.push(null)
     }
-    if (!failed && failureReason !== null) {
-      failed = true
-      metrics.noticeFallbacks++
-      log('proxyNoticeFailed', { reason, id, error: failureReason })
-    }
+    if (caughtError === null && failureReason !== null) failNotice(failureReason)
+    const failed = caughtError !== null || failureReason !== null
     if (!failed) {
       metrics.noticesSent++
       log('proxyNotice', { reason, kind: 'toast', id })
@@ -2907,11 +2907,11 @@ export function createMonoplayer ({
         // #736: the leg answers one outcome per selected channel. A frame no channel wrote
         // is counted here, and the receipt names why. `write_threw` carries the thrown error
         // and lands where a throw does, on the same counter and line (#739, docs/telemetry.md).
-        // A plain refusal does not forget the entity: re-owing would climb this counter once
+        // A plain refusal does not forget the entity. Re-owing would climb this counter once
         // per sweep on a channel the front no longer reports, which `owed()` already drops.
-        // The two causes where the client is still there are the cost of that, and they are
-        // #800. A throw is different: the channel still has a client, so the next pass destroys
-        // the id it never received a body for, and spawns it again.
+        // The two causes where the client is still there are the cost of that. They are #800.
+        // A throw is different. The channel still has a client, so the next pass destroys the
+        // id it never received a body for. Then it spawns it again.
         if (!writtenOutcome(outcomes)) {
           const refused = outcomes.find(outcome => outcome?.outcome === WRITE_OUTCOMES.REFUSED)
           const threw = refused?.reason === 'write_threw'
@@ -3681,7 +3681,7 @@ export function createMonoplayer ({
     // cached frames written, the synthesized position excluded. `frames` is every written
     // outcome, the position included. `queued`, `withheld` and `refused` are the
     // non-written outcomes, with the position included in `refused`. The count the replay
-    // built is neither of these and this record no longer publishes it: what a client is
+    // built is neither of these and this record no longer publishes it. What a client is
     // missing is the outcome, and a frame nobody received is not a fact about this socket.
     const { frames, replayed, queued, withheld, refused } = replayOutcomesFor(synthesized.frames, {
       name,

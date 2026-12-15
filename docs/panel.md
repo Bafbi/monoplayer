@@ -192,7 +192,7 @@ admitted itself names no body. Those rows say so in words instead of printing a 
 or a blank (#263 D2).
 
 **The `Last attach` card draws the attach stream's delivery, then the counts the record
-carries beside it.** `replayed` is the cached frames written. `refused` is the
+carries beside it.** `replayed` is the written outcomes for cached frames. `refused` is the
 selected-channel writes the front leg refused or threw on. `synthesizedPositions` is the
 count of join positions the replay invented: `replayed` never counts one, and `refused`
 counts one the leg refused.
