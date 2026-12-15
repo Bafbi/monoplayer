@@ -52,10 +52,10 @@ function filesUnder (root) {
     const name = path.join(root, entry.name)
     if (entry.isDirectory()) found.push(...filesUnder(name))
     else if (SOURCE.test(entry.name)) {
-      // find listed a symlinked .js entry too; follow it to a file, but keep
-      // find's rule of not descending a symlinked directory.
-      const target = fs.statSync(name, { throwIfNoEntry: false })
-      if (target?.isFile()) found.push(name)
+      // find listed a symlinked .js entry too, and readFileSync later fails on
+      // a dangling one instead of silently skipping it. A symlinked directory
+      // is not descended, matching find's rule.
+      found.push(name)
     }
   }
   return found
