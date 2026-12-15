@@ -13,8 +13,8 @@
 //   the exemption  a channel is never told about the player it speaks for, so the body's
 //                  own stream carries no spawn and the parity rung's premise survives.
 //   the honesty    a frame no channel wrote is not counted, and a refused write is its own
-//                  event: a thrown writer owes the entity again on the next pass, and a
-//                  legacy false is a refusal that does not (#736, #1244).
+//                  event. A thrown writer owes the entity again on the next pass. A legacy
+//                  false is a refusal that does not (#736, #1244).
 //
 // Seam: the fake-integration rig (test/support/harness.js). What a socket hides is exactly
 // which channel a frame went to and in what order, and the fake front leg records both
@@ -192,7 +192,7 @@ test('#736 a spawn the leg answers false for is a refusal, not a frame the clien
   const write = rig.frontLeg.write.bind(rig.frontLeg)
   // A legacy leg's answer for a frame it did not take: `false`, and the frame is dropped.
   // The fake answers `undefined`, which the core reads as taken, so a refusal is this one
-  // patched method — the shape test/service/replay-refused.test.js uses.
+  // patched method, the shape test/service/replay-refused.test.js uses.
   rig.frontLeg.write = (name, packet, options = {}) =>
     name === 'spawn_entity' ? false : write(name, packet, options)
 

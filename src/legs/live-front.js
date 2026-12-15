@@ -3249,7 +3249,7 @@ function createFrontLeg ({
   // the queue bound, or disposed with the connection. The receipt the write returned
   // is the same object, so a caller holding it sees the settlement.
   function settleQueuedReconfiguration (entry, outcome, reason = null, error = null) {
-    if (entry === null || entry.settled === true) return false
+    if (entry === null || entry.settled === true) return
     entry.settled = true
     entry.receipt.outcome = outcome
     entry.receipt.reason = reason
@@ -3266,7 +3266,6 @@ function createFrontLeg ({
         })
       }
     }
-    return true
   }
 
   function disposePendingReconfiguration (client) {

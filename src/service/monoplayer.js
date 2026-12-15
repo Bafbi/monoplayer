@@ -1629,7 +1629,7 @@ export function createMonoplayer ({
       return { sent: false, kind: null, id }
     }
     const [add, removal] = noticeFrames({ text, id })
-    let failed = null
+    let failed = false
     // The add may have landed before the removal failed. A removal is idempotent,
     // because it deletes an id the client may never have held, so a retry is the
     // only way back to a clean advancement state. Retry only the channels whose
@@ -1650,7 +1650,7 @@ export function createMonoplayer ({
         return false
       }
     }
-    let failure = null
+    let failureReason = null
     let toastDelivered = false
     const failedChannels = []
     try {
@@ -1660,7 +1660,7 @@ export function createMonoplayer ({
       for (const accepted of added) {
         const channel = accepted?.channel ?? null
         if (accepted?.outcome !== WRITE_OUTCOMES.WRITTEN) {
-          failure ??= accepted?.error ?? accepted?.reason ?? 'write_refused'
+          failureReason ??= accepted?.error ?? accepted?.reason ?? 'write_refused'
           failedChannels.push(channel)
           continue
         }
@@ -1673,26 +1673,26 @@ export function createMonoplayer ({
           toastDelivered = true
           continue
         }
-        failure ??= cleanup?.error ?? cleanup?.reason ?? 'write_refused'
+        failureReason ??= cleanup?.error ?? cleanup?.reason ?? 'write_refused'
         failedChannels.push(channel)
       }
       if (added.length === 0) {
-        failure ??= 'write_refused'
+        failureReason ??= 'write_refused'
         failedChannels.push(null)
       }
     } catch (error) {
-      failed = error
+      failed = true
       metrics.noticeFallbacks++
       log('proxyNoticeFailed', { reason, id, error: String(error?.message ?? error) })
       retryRemoval(null)
       failedChannels.push(null)
     }
-    if (failed === null && failure !== null) {
-      failed = failure
+    if (!failed && failureReason !== null) {
+      failed = true
       metrics.noticeFallbacks++
-      log('proxyNoticeFailed', { reason, id, error: failure })
+      log('proxyNoticeFailed', { reason, id, error: failureReason })
     }
-    if (failed === null) {
+    if (!failed) {
       metrics.noticesSent++
       log('proxyNotice', { reason, kind: 'toast', id })
       return { sent: true, kind: 'toast', id }
@@ -2568,19 +2568,19 @@ export function createMonoplayer ({
   // flush that settles a queued attempt. `written` says whether it had written by
   // the time this call returned.
   function writeFrontRawCounted (buffer, meta, options = {}, onWritten = null, onRefused = null) {
-    let writtenCounted = false
+    let written = false
     let refusedCounted = false
     let pendingQueued = 0
     let firstRefused = null
     const maybeRefused = () => {
-      if (writtenCounted || refusedCounted || pendingQueued > 0 || firstRefused === null) return
+      if (written || refusedCounted || pendingQueued > 0 || firstRefused === null) return
       refusedCounted = true
       onRefused?.(firstRefused)
     }
     const settle = outcome => {
       if (outcome?.outcome === WRITE_OUTCOMES.WRITTEN) {
-        if (!writtenCounted) {
-          writtenCounted = true
+        if (!written) {
+          written = true
           onWritten?.()
         }
         return
@@ -2598,12 +2598,8 @@ export function createMonoplayer ({
     }
     const outcomes = writeFrontRaw(buffer, meta, { ...options, onSettle })
     pendingQueued = outcomes.filter(outcome => outcome?.outcome === WRITE_OUTCOMES.QUEUED).length
-    let written = false
     for (const outcome of outcomes) {
-      if (outcome?.outcome === WRITE_OUTCOMES.WRITTEN) {
-        written = true
-        settle(outcome)
-      }
+      if (outcome?.outcome === WRITE_OUTCOMES.WRITTEN) settle(outcome)
     }
     if (!written) {
       for (const outcome of outcomes) {
@@ -2909,7 +2905,7 @@ export function createMonoplayer ({
           continue
         }
         // #736: the leg answers one outcome per selected channel. A frame no channel wrote
-        // is counted here, and the receipt names why; `write_threw` carries the thrown error
+        // is counted here, and the receipt names why. `write_threw` carries the thrown error
         // and lands where a throw does, on the same counter and line (#739, docs/telemetry.md).
         // A plain refusal does not forget the entity: re-owing would climb this counter once
         // per sweep on a channel the front no longer reports, which `owed()` already drops.
@@ -2969,10 +2965,10 @@ export function createMonoplayer ({
     frontTeleportSeq = synthesized.teleportId
 
     // #717, #739, #1125, #1244: `replayOutcomesFor` tallies one outcome per selected
-    // channel for each frame. Only a written outcome is a replayed frame; queued, withheld,
-    // refused and thrown writes are counted apart and named on their own lines. A write that
-    // throws is the same event for the client as a refusal, because the frame did not leave
-    // (`docs/telemetry.md`).
+    // channel for each frame. Only a written outcome is a replayed frame. Queued, withheld
+    // and refused outcomes are counted apart, and a withheld or refused outcome is logged on
+    // its own line. A write that throws is the same event for the client as a refusal,
+    // because the frame did not leave (`docs/telemetry.md`).
     //
     // Attempting the rest of the stream is the decision, and this is where it lives. A
     // dead socket does not throw on this path: the library returns and the frame is
@@ -3033,7 +3029,7 @@ export function createMonoplayer ({
       reason,
       // #717, #1125, #1244: the cached frames with a written outcome, and every frame
       // that did not: queued, withheld, refused or thrown on (#739). The outcomes are
-      // disjoint per selected channel, and `positionsSynthesized` says what was invented
+      // disjoint per selected channel, and `synthesizedPositions` says what was invented
       // either way.
       replayed,
       queued,
@@ -3065,7 +3061,7 @@ export function createMonoplayer ({
     // attach was built from, refusals included (#717): a parity rung derives what the
     // client should have decoded from it, so filtering it would make a client with a
     // hole match every rung that compares the two. `replayed`, `queued`, `withheld` and
-    // `refused` say what each selected channel got.
+    // `refused` count the outcomes for those frames.
     // `snapshot` is a value and not a view of the cache: it stays the state this
     // replay was built from as later traffic arrives (#597 keeps the cache's own
     // reading on `laneState`).
@@ -3681,9 +3677,9 @@ export function createMonoplayer ({
     frontTeleportSeq = synthesized.teleportId
     // #737, #1125, #1244: the counts the attach record carries (#717, #739), read on this
     // path too, so a reader comparing the two records does not have to know which meaning
-    // each name holds. Each count is one selected-channel outcome: `replayed` is the
-    // cached frames written, the synthesized position excluded; `frames` is every written
-    // outcome, the position included; `queued`, `withheld` and `refused` are the
+    // each name holds. Each count is one selected-channel outcome. `replayed` is the
+    // cached frames written, the synthesized position excluded. `frames` is every written
+    // outcome, the position included. `queued`, `withheld` and `refused` are the
     // non-written outcomes, with the position included in `refused`. The count the replay
     // built is neither of these and this record no longer publishes it: what a client is
     // missing is the outcome, and a frame nobody received is not a fact about this socket.
