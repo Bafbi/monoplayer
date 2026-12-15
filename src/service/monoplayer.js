@@ -2897,9 +2897,9 @@ export function createMonoplayer ({
     let written = 0
     for (const update of updates) {
       for (const frame of update.frames) {
-        let delivered
+        let outcomes
         try {
-          delivered = writtenOutcome(writeFrontPacket(frame.name, frame.packet, { channel: update.channel }))
+          outcomes = writeFrontPacket(frame.name, frame.packet, { channel: update.channel })
         } catch (error) {
           metrics.virtualPlayersRefused++
           log('virtualPlayerRefused', {
@@ -2919,14 +2919,25 @@ export function createMonoplayer ({
         // `front.stateRefused`), or the #541 interceptor dropped it. This branch cannot see
         // which, and none of the three is a frame a client was told, so it lands where the
         // throw above lands: the same counter, the same line, and `error` as the separator
-        // (docs/telemetry.md, #739).
-        //
-        // No `forget`, unlike the throw: re-owing would climb this counter once per sweep on
-        // a channel the front no longer reports, which `owed()` already drops. The two causes
-        // where the client is still there are the cost of that, and they are #800.
-        if (delivered === false) {
+        // (docs/telemetry.md, #739). #1244: the real leg now answers a thrown writer as a
+        // refused/write_threw receipt, so the receipt carries that error and still owes the
+        // entity again.
+        if (!writtenOutcome(outcomes)) {
+          const refused = outcomes.find(outcome => outcome?.outcome === WRITE_OUTCOMES.REFUSED)
+          const threw = refused?.reason === 'write_threw'
           metrics.virtualPlayersRefused++
-          log('virtualPlayerRefused', { reason, channel: update.channel, frame: frame.name })
+          log('virtualPlayerRefused', {
+            reason,
+            channel: update.channel,
+            frame: frame.name,
+            ...(threw ? { error: String(refused.error ?? 'write_threw').slice(0, 200) } : {})
+          })
+          // No `forget` for a plain false: re-owing would climb this counter once per sweep on
+          // a channel the front no longer reports, which `owed()` already drops. The two causes
+          // where the client is still there are the cost of that, and they are #800. A throw
+          // is different: the channel still has a client, so the next pass destroys the id it
+          // never received a body for, and spawns it again.
+          if (threw) virtualPlayers.forget({ channel: update.channel })
           continue
         }
         written++

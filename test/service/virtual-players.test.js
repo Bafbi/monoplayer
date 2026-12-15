@@ -155,6 +155,37 @@ test('#635 a spawn the leg refused is owed again, and is not counted as told', a
   assert.equal(rig.core.metrics.virtualPlayersSpawned, 1)
 })
 
+test('#1244 a write_threw receipt on a spawn is owed again and keeps its error', async () => {
+  const logLines = []
+  const rig = makeCore({ config: config(), logLines })
+  await landABody(rig, CLAIMED)
+  rig.core.attachPlayer({ name: 'Pilot', uuid: PUPPET })
+  const write = rig.frontLeg.write.bind(rig.frontLeg)
+  rig.frontLeg.write = (name, packet, options = {}) => {
+    if (name === 'spawn_entity') {
+      return [{ channel: options.channel ?? null, outcome: 'refused', reason: 'write_threw', error: 'the socket is gone' }]
+    }
+    return write(name, packet, options)
+  }
+
+  rig.core.spectateView({ name: 'Watcher', uuid: WATCHER, channel: CHANNEL })
+  assert.equal(rig.core.metrics.virtualPlayersSpawned, 0, 'a frame nobody received is not counted as told')
+  assert.equal(rig.core.metrics.virtualPlayersRefused, 1)
+  const refused = logLines.filter(line => line.event === 'virtualPlayerRefused')
+  assert.equal(refused.length, 1)
+  assert.equal(refused[0].frame, 'spawn_entity')
+  assert.equal(refused[0].channel, CHANNEL)
+  assert.equal(refused[0].error, 'the socket is gone', 'the receipt keeps the thrown writer error')
+
+  rig.frontLeg.write = write
+  rig.clock.tick(50)
+  rig.frontLeg.serverbound({ name: 'position', data: { x: 2, y: 2, z: 2 } })
+  assert.equal(entityFrames(rig.frontLeg, 'spawn_entity').length, 1)
+  assert.equal(entityFrames(rig.frontLeg, 'entity_destroy').length, 1,
+    'the id it never received a body for is destroyed first, then spawned')
+  assert.equal(rig.core.metrics.virtualPlayersSpawned, 1)
+})
+
 test('#736 a spawn the leg answers false for is a refusal, not a frame the client was told', async () => {
   const logLines = []
   const rig = makeCore({ config: config(), logLines })
