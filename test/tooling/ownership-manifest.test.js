@@ -243,6 +243,50 @@ test('#1242 a later assignment resolves to the origin and to an aliased operatio
   assert.equal(findings.filter(finding => /writing a raw frame to a front client/.test(finding.message)).length, 1)
 })
 
+test('#1242 computed access on an origin or namespace is refused', () => {
+  const file = FIXTURES + '/computed-access.js'
+  const findings = lintText(file)
+  assert.equal(findings.length, 4, 'the computed call, write and namespace call are refused: ' + JSON.stringify(findings))
+  for (const finding of findings) {
+    assert.match(finding.message, new RegExp(file + ':' + finding.line))
+  }
+  assert.equal(findings.filter(finding => /recording or releasing a claim/.test(finding.message)).length, 2)
+  assert.equal(findings.filter(finding => /starting or restoring a move/.test(finding.message)).length, 1)
+  assert.equal(findings.filter(finding => /writing a raw frame to a front client/.test(finding.message)).length, 1)
+})
+
+test('#1242 destructuring from an origin or namespace resolves and unresolved projections fail closed', () => {
+  const origin = FIXTURES + '/destructured-from-origin.js'
+  const originFindings = lintText(origin)
+  assert.equal(originFindings.length, 1, 'the destructured origin method is refused: ' + JSON.stringify(originFindings))
+  assert.match(originFindings[0].message, new RegExp(origin + ':' + originFindings[0].line))
+  assert.match(originFindings[0].message, /recording or releasing a claim/)
+
+  const namespace = FIXTURES + '/destructured-from-namespace.js'
+  const namespaceFindings = lintText(namespace)
+  assert.equal(namespaceFindings.length, 1, 'the destructured namespace symbol is refused: ' + JSON.stringify(namespaceFindings))
+  assert.match(namespaceFindings[0].message, new RegExp(namespace + ':' + namespaceFindings[0].line))
+  assert.match(namespaceFindings[0].message, /writing a raw frame to a front client/)
+
+  const unresolved = FIXTURES + '/destructured-unresolved.js'
+  const unresolvedFindings = lintText(unresolved)
+  assert.equal(unresolvedFindings.length, 2, 'both unresolved projections fail closed: ' + JSON.stringify(unresolvedFindings))
+  for (const finding of unresolvedFindings) {
+    assert.match(finding.message, new RegExp(unresolved + ':' + finding.line))
+  }
+})
+
+test('#1242 a key reassigned by destructuring fails closed', () => {
+  const file = FIXTURES + '/dynamic-key-reassigned.js'
+  const findings = lintText(file)
+  assert.equal(findings.length, 2, 'both keyed mutations fail closed: ' + JSON.stringify(findings))
+  for (const finding of findings) {
+    assert.match(finding.message, new RegExp(file + ':' + finding.line))
+    assert.match(finding.message, /recording or releasing a claim/)
+    assert.match(finding.message, /mutates/)
+  }
+})
+
 test('#1242 namespace aliases resolve to the operation and its factory', () => {
   const file = FIXTURES + '/namespace-alias.js'
   const findings = lintText(file)
