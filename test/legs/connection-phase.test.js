@@ -8,13 +8,16 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import net from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
 import mc from 'minecraft-protocol'
 
-import { createConfigPathInterceptor, createOfflineFrontLeg } from '../../src/legs/live-front.js'
+import { createConfigPathInterceptor, createLiveFrontLeg, createOfflineFrontLeg } from '../../src/legs/live-front.js'
 import { readConfigurationBaseline } from '../../src/legs/configuration-baseline.js'
 import { offlineUuid } from '../../src/legs/offline-identity.js'
 import { buildCustomClickAction } from '../../src/core/dialog-codec.js'
 import { PICK_QUIT_ID, verbIdFor } from '../../src/core/picker.js'
+import { withSessionserver } from '../support/sessionserver.js'
 import { settleUntil } from '../support/settle.js'
 import { fakeClock } from '../support/harness.js'
 
@@ -87,7 +90,7 @@ async function withPickerLane (run, {
   }
 }
 
-async function withDriverLane (run, { onPhase = null } = {}) {
+async function withDriverLane (run, { onPhase = null, wireMode = 'off', wireCheck = null } = {}) {
   const lines = []
   const bots = []
   const leg = createOfflineFrontLeg({
@@ -96,7 +99,8 @@ async function withDriverLane (run, { onPhase = null } = {}) {
     version: VERSION,
     offlineWhitelist: [offlineUuid(NAME)],
     getSnapshotConfig: () => FEATURE_FLAGS,
-    wireMode: 'off',
+    wireMode,
+    wireCheck,
     onPhase,
     log: (event, fields) => lines.push({ event, fields })
   })
@@ -266,6 +270,86 @@ test('#1245 startReconfiguration refuses an ended connection before writing', as
       { started: false, reason: 'disposed' })
     assert.equal(leg.metrics.reconfigurations, before, 'no start_configuration was written')
     assert.equal(records(lines, 'frontReconfigureRefused').at(-1)?.reason, 'disposed')
+  })
+})
+
+test('#1245 a rejected finish reports no awaiting_finish transition to the body', async () => {
+  const phases = []
+  let rejectFinish = false
+  await withDriverLane(async ({ leg, lines }) => {
+    assert.equal(leg.startReconfiguration({ reason: 'test' }).started, true)
+    await settleUntil(() => phases.some(change => change.event === 'acknowledge'),
+      'the client to acknowledge the round')
+    const phaseMark = phases.length
+    const lineMark = lines.length
+    rejectFinish = true
+    const finish = configWriter.createPacketBuffer({ name: 'finish_configuration', params: {} })
+    const answer = leg.writeRaw(finish,
+      { state: 'configuration', name: 'finish_configuration' },
+      { outcomes: true })
+    assert.deepEqual({ outcome: answer[0].outcome, reason: answer[0].reason },
+      { outcome: 'refused', reason: 'wire_rejected' })
+    assert.equal(phases.slice(phaseMark).some(change => change.to === 'awaiting_finish'), false,
+      'a rejected finish reported no awaiting_finish transition')
+    assert.equal(records(lines.slice(lineMark), 'connectionPhase')
+      .filter(change => change.transition === 'finish').length, 0)
+    assert.equal(records(lines.slice(lineMark), 'configFinishedByCore').length, 0)
+  }, {
+    onPhase: change => phases.push(change),
+    wireMode: 'throw',
+    wireCheck: payload => {
+      if (rejectFinish && payload.state === 'configuration' && payload.name === 'finish_configuration') {
+        return { ok: false, code: 'leftover_bytes' }
+      }
+      return { ok: true }
+    }
+  })
+})
+
+test('#1245 a late online login callback after close reaches no review or picker', async () => {
+  const PLAYER = '0d8ea4d6-0b44-472b-b0d3-bb3db38c2a44'
+  let releaseSession = null
+  const heldAnswer = callback => {
+    releaseSession = () => callback(null, { id: PLAYER.replace(/-/g, ''), name: NAME })
+  }
+  await withSessionserver(heldAnswer, async () => {
+    const lines = []
+    const leg = createLiveFrontLeg({
+      host: '127.0.0.1',
+      port: 0,
+      version: VERSION,
+      attachWhitelistFile: path.join(os.tmpdir(), 'monoplayer-1245-nobody.json'),
+      configurationBaseline: BASELINE,
+      pickerServers: () => ({ source: 'allowed', reason: null, rows: [{ name: SERVER }] }),
+      getSnapshotConfig: () => BASELINE.replayFrames,
+      wireMode: 'off',
+      log: (event, fields) => lines.push({ event, fields })
+    })
+    let bot = null
+    try {
+      const { port } = await leg.listen()
+      leg.setLoginStartHandler(() => ({ allowed: true, picker: true }))
+      bot = mc.createClient({
+        host: '127.0.0.1', port, username: NAME, version: VERSION, auth: 'offline', keepAlive: false
+      })
+      bot.on('error', () => {})
+      await settleUntil(() => releaseSession !== null, 'the sessionserver to hold the login reply', 15_000)
+
+      const closing = leg.close()
+      releaseSession()
+      await closing
+      await new Promise(resolve => setTimeout(resolve, 25))
+
+      assert.equal(records(lines, 'frontLoginReview').length, 0,
+        'the closed connection was not reviewed')
+      assert.equal(records(lines, 'pickerServed').length, 0,
+        'the closed connection served no picker')
+      assert.equal(leg.metrics.allowed, 0)
+      assert.equal(leg.metrics.pickers, 0)
+    } finally {
+      try { bot?.socket?.destroy() } catch { /* the client was already gone */ }
+      await leg.close()
+    }
   })
 })
 

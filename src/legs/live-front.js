@@ -1469,9 +1469,10 @@ function createFrontLeg ({
   // compress + success writes.
   function handleBeforeLogin (client) {
     // #1121: the library's online hasJoined reply can arrive after the socket ended, and
-    // it calls loginClient without checking client.ended. Return before the review and
-    // before any state so a connection whose one 'end' event already ran leaves no entry.
-    if (client.ended === true) return
+    // it calls loginClient without checking client.ended. #1245: leg.close() also disposes
+    // admitted connections before their sockets emit end. Return before the review and
+    // before any state so neither a closed phase nor an ended socket reaches the core.
+    if (isConnectionDisposed(client)) return
     loginReviewed.add(client)
     const username = client.username
     const uuid = client.uuid
@@ -3706,17 +3707,18 @@ function createFrontLeg ({
     // about, so it is asked here with the leg's other per-socket rules.
     const closed = refuseClosedSocket(client, { path: 'raw', name: meta?.name ?? null, state: meta?.state ?? null })
     if (closed !== null) return writeResult(client, WRITE_OUTCOMES.REFUSED, closed)
-    // #16: the core's own finish_configuration ends the client's
-    // configuration phase. The interceptor must drop the library's deferred
-    // finish so the client never sees two of them.
-    if (meta?.state === 'configuration' && meta?.name === 'finish_configuration') {
-      if (ctx?.interceptor?.finishFromCore()) {
-        record(client, 'configFinishedByCore', { username: client.username ?? null })
-      }
-      ctx?.phase?.finishWritten()
-    }
+    const finishFrame = meta?.state === 'configuration' && meta?.name === 'finish_configuration'
     const sent = emitCheckedRaw({ client, buffer, meta, wireCheck, wireMode, stats: wireStats, log: recordFor(client) })
     if (sent) {
+      // #16: the core's own finish_configuration ends the client's configuration
+      // phase. The notification follows the successful write, so a rejected or
+      // throwing writer never reports an awaiting_finish the client did not receive.
+      if (finishFrame) {
+        if (ctx?.interceptor?.finishFromCore()) {
+          record(client, 'configFinishedByCore', { username: client.username ?? null })
+        }
+        ctx?.phase?.finishWritten()
+      }
       noteDelivered(client, meta, { bytes: buffer.length, buffer, path })
       return writeResult(client, WRITE_OUTCOMES.WRITTEN)
     }
