@@ -147,63 +147,98 @@ test('#1244 a refused dialog write counts neither a relay nor a re-send', () => 
   assert.equal(resend.core.pendingDialog.held, true, 'the held dialog stays held')
 })
 
-test('#1244 a queued resource pack counts its relay only when its receipt settles written', () => {
-  const PACK_UUID = 'c1ee6e3e-0000-4000-8000-00000000c1ee'
-  const packFrame = name => ({
-    state: 'play',
-    name,
-    buffer: Buffer.from('pack:' + name),
-    data: { uuid: PACK_UUID, url: 'https://example.invalid/pack.zip', hash: '', forced: false, prompt: null }
-  })
+const PACK_UUID = 'c1ee6e3e-0000-4000-8000-00000000c1ee'
+const packFrame = name => ({
+  state: 'configuration',
+  name,
+  buffer: Buffer.from('pack:' + name),
+  data: { uuid: PACK_UUID, url: 'https://example.invalid/pack.zip', hash: '', forced: false, prompt: null }
+})
+
+function configuringRig () {
   const rig = makeCore()
-  warmACore(rig)
+  rig.backendLeg.deliver({ state: 'configuration', name: 'registry_data', data: {} })
   rig.frontLeg.loginStart({ name: 'Bafbi', uuid: PLAYER })
-  rig.core.attachPlayer({ name: 'Bafbi', uuid: PLAYER, includeConfig: false })
+  assert.equal(rig.core.attachConfiguringPlayer({ name: 'Bafbi', uuid: PLAYER }).attached, true)
+  return rig
+}
+
+function settleQueued (entry, outcome) {
+  entry.receipt.outcome = outcome
+  entry.receipt.reason = outcome === 'written' ? null : 'socket_ended'
+  entry.onSettle(entry.receipt)
+}
+
+test('#1244 a queued configuration resource pack counts its relay only when its receipt settles written', () => {
+  const rig = configuringRig()
   const queued = []
   rig.frontLeg.writeRaw = (buffer, meta, options = {}) => {
     const receipt = { channel: 'driver', outcome: 'queued', reason: null }
-    queued.push({ receipt, onSettle: options.onSettle, name: meta?.name ?? null })
+    queued.push({ receipt, onSettle: options.onSettle, name: meta?.name ?? null, state: meta?.state ?? null })
     return [receipt]
-  }
-  const settle = (entry, outcome) => {
-    entry.receipt.outcome = outcome
-    entry.receipt.reason = outcome === 'written' ? null : 'socket_ended'
-    entry.onSettle(entry.receipt)
   }
 
   rig.backendLeg.deliver(packFrame('add_resource_pack'))
   assert.equal(queued.length, 1, 'the configuration pack was queued')
+  assert.equal(queued[0].state, 'configuration', 'the queued frame is a configuration frame')
   assert.equal(rig.core.metrics.resourcePacksRelayed, 0, 'a queued pack is not relayed yet')
   assert.equal(rig.core.logs().filter(line => line.includes('resourcePackRelayRefused')).length, 0,
     'a queued pack is not logged as refused')
-  settle(queued[0], 'written')
+  settleQueued(queued[0], 'written')
   assert.equal(rig.core.metrics.resourcePacksRelayed, 1,
     'the added pack counts once when its queue receipt settles written')
   assert.equal(rig.core.logs().filter(line => line.includes('resourcePackRelayed')).length, 1)
 
   rig.backendLeg.deliver(packFrame('remove_resource_pack'))
   assert.equal(queued.length, 2, 'the removal was queued too')
-  settle(queued[1], 'written')
+  assert.equal(queued[1].state, 'configuration')
+  settleQueued(queued[1], 'written')
   assert.equal(rig.core.metrics.resourcePacksRelayed, 2,
     'the removed pack also counts once on a written settlement')
 
-  const refused = makeCore()
-  warmACore(refused)
-  refused.frontLeg.loginStart({ name: 'Bafbi', uuid: PLAYER })
-  refused.core.attachPlayer({ name: 'Bafbi', uuid: PLAYER, includeConfig: false })
+  const refused = configuringRig()
   const refusedQueue = []
   refused.frontLeg.writeRaw = (buffer, meta, options = {}) => {
     const receipt = { channel: 'driver', outcome: 'queued', reason: null }
-    refusedQueue.push({ receipt, onSettle: options.onSettle })
+    refusedQueue.push({ receipt, onSettle: options.onSettle, state: meta?.state ?? null })
     return [receipt]
   }
   refused.backendLeg.deliver(packFrame('add_resource_pack'))
+  assert.equal(refusedQueue[0].state, 'configuration')
   assert.equal(refused.core.metrics.resourcePacksRelayed, 0)
-  settle(refusedQueue[0], 'refused')
+  settleQueued(refusedQueue[0], 'refused')
   assert.equal(refused.core.metrics.resourcePacksRelayed, 0,
-    'a refused settlement does not count as relayed')
+    'a refused addition settlement does not count as relayed')
   assert.equal(refused.core.logs().filter(line => line.includes('resourcePackRelayRefused')).length, 1,
-    'the refused settlement is logged once')
+    'the refused addition settlement is logged once')
+
+  refused.backendLeg.deliver(packFrame('remove_resource_pack'))
+  assert.equal(refusedQueue.length, 2, 'the configuration removal was queued too')
+  assert.equal(refusedQueue[1].state, 'configuration')
+  settleQueued(refusedQueue[1], 'refused')
+  assert.equal(refused.core.metrics.resourcePacksRelayed, 0,
+    'a refused removal settlement does not count as relayed')
+  assert.equal(refused.core.logs().filter(line => line.includes('resourcePackRelayed')).length, 0)
+})
+
+test('#1244 a queued driver and a refused spectator report one pack relay when the driver settles written', () => {
+  const rig = configuringRig()
+  let queued = null
+  rig.frontLeg.writeRaw = (buffer, meta, options = {}) => {
+    const receipt = { channel: 'driver', outcome: 'queued', reason: null }
+    queued = { receipt, onSettle: options.onSettle }
+    return [receipt, { channel: 'spectator', outcome: 'refused', reason: 'state_mismatch' }]
+  }
+  rig.backendLeg.deliver(packFrame('add_resource_pack'))
+  assert.equal(rig.core.metrics.resourcePacksRelayed, 0)
+  assert.equal(rig.core.logs().filter(line => line.includes('resourcePackRelayRefused')).length, 0,
+    'the spectator refusal waits while the driver attempt is queued')
+  settleQueued(queued, 'written')
+  assert.equal(rig.core.metrics.resourcePacksRelayed, 1,
+    'the driver flush counts the pack as relayed once')
+  assert.equal(rig.core.logs().filter(line => line.includes('resourcePackRelayed')).length, 1)
+  assert.equal(rig.core.logs().filter(line => line.includes('resourcePackRelayRefused')).length, 0,
+    'and the settled relay is never also reported as refused')
 })
 
 test('#1244 a frame written on one channel and withheld from another counts both outcomes', () => {

@@ -2569,6 +2569,13 @@ export function createMonoplayer ({
     let writtenCounted = false
     let refusedCounted = false
     let seenWritten = false
+    let pendingQueued = 0
+    let firstRefused = null
+    const maybeRefused = () => {
+      if (seenWritten || refusedCounted || pendingQueued > 0 || firstRefused === null) return
+      refusedCounted = true
+      onRefused?.(firstRefused)
+    }
     const settle = outcome => {
       if (outcome?.outcome === WRITE_OUTCOMES.WRITTEN) {
         seenWritten = true
@@ -2578,14 +2585,21 @@ export function createMonoplayer ({
         }
         return true
       }
-      if (outcome?.outcome === WRITE_OUTCOMES.REFUSED && !seenWritten && !refusedCounted) {
-        refusedCounted = true
-        onRefused?.(outcome)
+      if (outcome?.outcome === WRITE_OUTCOMES.REFUSED && firstRefused === null) {
+        firstRefused = outcome
       }
       return false
     }
+    const onSettle = outcome => {
+      if (outcome?.outcome === WRITE_OUTCOMES.WRITTEN || outcome?.outcome === WRITE_OUTCOMES.REFUSED) {
+        if (pendingQueued > 0) pendingQueued--
+      }
+      settle(outcome)
+      maybeRefused()
+    }
     const listens = typeof onWritten === 'function' || typeof onRefused === 'function'
-    const outcomes = writeFrontRaw(buffer, meta, listens ? { ...options, onSettle: settle } : options)
+    const outcomes = writeFrontRaw(buffer, meta, listens ? { ...options, onSettle } : options)
+    pendingQueued = outcomes.filter(outcome => outcome?.outcome === WRITE_OUTCOMES.QUEUED).length
     let written = false
     for (const outcome of outcomes) {
       if (outcome?.outcome === WRITE_OUTCOMES.WRITTEN) {
@@ -2600,6 +2614,7 @@ export function createMonoplayer ({
           break
         }
       }
+      maybeRefused()
     }
     return { outcomes, written }
   }
