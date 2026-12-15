@@ -2508,6 +2508,44 @@ export function createMonoplayer ({
     return outcomes.some(outcome => outcome.outcome === WRITE_OUTCOMES.WRITTEN)
   }
 
+  // #1244: one replay frame's per-channel outcomes, tallied and logged in one place.
+  // Every outcome is counted; a frame written to one channel and withheld from another
+  // contributes to both counts rather than hiding one behind the other.
+  function tallyReplayOutcomes (outcomes, { name, channel = null, reason, frame }) {
+    const tally = { written: 0, queued: 0, withheld: 0, refused: 0 }
+    for (const outcome of outcomes) {
+      if (outcome.outcome === WRITE_OUTCOMES.WRITTEN) {
+        tally.written++
+        continue
+      }
+      if (outcome.outcome === WRITE_OUTCOMES.QUEUED) {
+        tally.queued++
+        continue
+      }
+      const targetChannel = outcome.channel ?? channel
+      if (outcome.outcome === WRITE_OUTCOMES.WITHHELD) {
+        tally.withheld++
+        log('replayFrameWithheld', {
+          name,
+          reason,
+          frame,
+          channel: targetChannel,
+          withheld: outcome.reason
+        })
+        continue
+      }
+      tally.refused++
+      log('replayFrameRefused', {
+        name,
+        reason,
+        frame,
+        channel: targetChannel,
+        ...(outcome.reason === null || outcome.reason === undefined ? {} : { outcomeReason: outcome.reason })
+      })
+    }
+    return tally
+  }
+
   function writeSynthFrame (frame, { channel = null } = {}) {
     if (frame.synth === 'position') {
       return normalizeWriteOutcomes(frontLeg.write(frame.name, frame.packet, { synth: true, channel, outcomes: true }))
@@ -2802,50 +2840,15 @@ export function createMonoplayer ({
         // is the point (docs/adr/a-refused-replay-frame-is-not-retried.md).
         continue
       }
-      let wrote = false
-      let sawQueued = false
-      let sawWithheld = false
-      let sawRefused = false
-      for (const outcome of outcomes) {
-        if (outcome.outcome === WRITE_OUTCOMES.WRITTEN) {
-          if (!wrote) {
-            wrote = true
-            // The invented position is the one frame here `replayed` does not count: it
-            // was never in the cache, and `positionsSynthesized` counts it as invented. The
-            // test is `writeSynthFrame`'s own, because `synthAttach` decides the kind and
-            // answers only the totals.
-            if (frame.synth !== 'position') replayed++
-          }
-        } else if (outcome.outcome === WRITE_OUTCOMES.QUEUED) {
-          sawQueued = true
-        } else if (outcome.outcome === WRITE_OUTCOMES.WITHHELD) {
-          sawWithheld = true
-          log('replayFrameWithheld', {
-            name,
-            reason,
-            frame: frame.name,
-            channel: outcome.channel,
-            withheld: outcome.reason
-          })
-        } else {
-          sawRefused = true
-          log('replayFrameRefused', {
-            name,
-            reason,
-            frame: frame.name,
-            channel: outcome.channel,
-            outcomeReason: outcome.reason
-          })
-        }
-      }
-      // One frame has one projection into the attach record, so the domain sum keeps
-      // equalling `replayed` on a multi-channel body. Refused wins over withheld, which
-      // wins over queued, and a written frame is replayed.
-      if (!wrote) {
-        if (sawRefused) refused++
-        else if (sawWithheld) withheld++
-        else if (sawQueued) queued++
-      }
+      const tally = tallyReplayOutcomes(outcomes, { name, channel: null, reason, frame: frame.name })
+      // The invented position is the one frame here `replayed` does not count: it was
+      // never in the cache, and `positionsSynthesized` counts it as invented. The test is
+      // `writeSynthFrame`'s own, because `synthAttach` decides the kind and answers only
+      // the totals.
+      if (frame.synth !== 'position') replayed += tally.written
+      queued += tally.queued
+      withheld += tally.withheld
+      refused += tally.refused
     }
     metrics.framesReplayed += replayed
     metrics.replayFramesQueued += queued
@@ -3573,47 +3576,15 @@ export function createMonoplayer ({
         // (docs/adr/a-refused-replay-frame-is-not-retried.md).
         continue
       }
-      let wrote = false
-      let sawQueued = false
-      let sawWithheld = false
-      let sawRefused = false
-      for (const outcome of outcomes) {
-        if (outcome.outcome === WRITE_OUTCOMES.WRITTEN) {
-          if (!wrote) {
-            wrote = true
-            frames++
-            // The invented position is the one frame here `replayed` does not count: it
-            // was never in the cache, and the test is `writeSynthFrame`'s own, so this
-            // pair counts what the attach record counts.
-            if (frame.synth !== 'position') replayed++
-          }
-        } else if (outcome.outcome === WRITE_OUTCOMES.QUEUED) {
-          sawQueued = true
-        } else if (outcome.outcome === WRITE_OUTCOMES.WITHHELD) {
-          sawWithheld = true
-          log('replayFrameWithheld', {
-            name,
-            channel,
-            reason: 'spectate',
-            frame: frame.name,
-            withheld: outcome.reason
-          })
-        } else {
-          sawRefused = true
-          log('replayFrameRefused', {
-            name,
-            channel,
-            reason: 'spectate',
-            frame: frame.name,
-            outcomeReason: outcome.reason
-          })
-        }
-      }
-      if (!wrote) {
-        if (sawRefused) refused++
-        else if (sawWithheld) withheld++
-        else if (sawQueued) queued++
-      }
+      const tally = tallyReplayOutcomes(outcomes, { name, channel, reason: 'spectate', frame: frame.name })
+      frames += tally.written
+      // The invented position is the one frame here `replayed` does not count: it was
+      // never in the cache, and the test is `writeSynthFrame`'s own, so this pair counts
+      // what the attach record counts.
+      if (frame.synth !== 'position') replayed += tally.written
+      queued += tally.queued
+      withheld += tally.withheld
+      refused += tally.refused
     }
     // #614: the channel is a channel of the body from here, which is what the held
     // packs are offered on and what the relay counts while it watches. Recorded before

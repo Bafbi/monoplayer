@@ -84,3 +84,24 @@ test('#1244 one written, queued, withheld and refused frame through the same att
   assert.equal(event.withheld, 1)
   assert.equal(event.refused, 1)
 })
+
+test('#1244 a frame written on one channel and withheld from another counts both outcomes', () => {
+  const control = warmRig()
+  control.rig.core.attachPlayer({ name: 'Bafbi', uuid: PLAYER })
+  const controlRecord = attachRecord(control.logLines)
+
+  const { rig, logLines } = warmRig()
+  rig.frontLeg.write = () => [{ channel: 'driver', outcome: 'written', reason: null }]
+  rig.frontLeg.writeRaw = () => [
+    { channel: 'driver', outcome: 'written', reason: null },
+    { channel: 'watcher', outcome: 'withheld', reason: 'view_range' }
+  ]
+  rig.core.attachPlayer({ name: 'Bafbi', uuid: PLAYER })
+  const record = attachRecord(logLines)
+  assert.equal(record.withheld, controlRecord.replayed,
+    'every cached frame was also withheld from the watching channel, and counted')
+  assert.equal(record.replayed, controlRecord.replayed,
+    'and every written outcome still counts as replayed')
+  assert.equal(rig.core.metrics.replayFramesWithheld, controlRecord.replayed)
+  assert.equal(logLines.filter(line => line.event === 'replayFrameWithheld').length, controlRecord.replayed)
+})

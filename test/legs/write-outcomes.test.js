@@ -113,6 +113,14 @@ test('#1244 one attached channel answers written, withheld, refused and queued o
     assert.deepEqual(refused, [{ channel, outcome: 'refused', reason: 'state_mismatch' }])
     assert.equal(leg.channels[0].delivered.frames, beforeWithhold)
 
+    // A named channel with no socket still gets its own refused outcome.
+    const missing = leg.writeRaw(
+      playFrame('keep_alive', { keepAliveId: 2n }),
+      { state: 'play', name: 'keep_alive' },
+      { channel: 'missing-channel', outcomes: true }
+    )
+    assert.deepEqual(missing, [{ channel: 'missing-channel', outcome: 'refused', reason: 'no_channel' }])
+
     // Queued: a configuration frame offered while the round waits for its acknowledgment.
     assert.equal(leg.startReconfiguration({ reason: 'test' }).started, true)
     const queued = leg.writeRaw(
@@ -133,6 +141,15 @@ test('#1244 one attached channel answers written, withheld, refused and queued o
     assert.equal(leg.metrics.reconfigurationFramesQueued, 1)
     assert.equal(leg.metrics.reconfigurationFramesFlushed, 1)
     assert.equal(leg.metrics.reconfigurationFramesDropped, 0)
+  })
+})
+
+test('#1244 the legacy boolean answer counts only a written outcome', async () => {
+  await withDrivingClient(async ({ leg }) => {
+    assert.equal(leg.startReconfiguration({ reason: 'test' }).started, true)
+    const answer = leg.writeRaw(FEATURE_FLAGS, { state: 'configuration', name: 'feature_flags' })
+    assert.equal(answer, false, 'a queued frame is not written, so the boolean answer is false')
+    assert.equal(leg.metrics.reconfigurationFramesQueued, 1)
   })
 })
 

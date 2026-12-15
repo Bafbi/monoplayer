@@ -1602,8 +1602,8 @@ function createFrontLeg ({
     return { channel: held === null ? null : held.id, outcome, reason }
   }
 
-  function writeAccepted (result) {
-    return result?.outcome === WRITE_OUTCOMES.WRITTEN || result?.outcome === WRITE_OUTCOMES.QUEUED
+  function writeWritten (result) {
+    return result?.outcome === WRITE_OUTCOMES.WRITTEN
   }
 
   // One clientbound write, to every channel on the body or to one of them. The two
@@ -1625,7 +1625,10 @@ function createFrontLeg ({
     const outcomes = []
     if (channel !== null) {
       const client = clientOfChannel(channel)
-      if (client === null) return outcomes
+      if (client === null) {
+        outcomes.push({ channel, outcome: WRITE_OUTCOMES.REFUSED, reason: 'no_channel' })
+        return outcomes
+      }
       const held = channels.of(channel)
       const withheld = bodyFrameWithheld({ role: held?.role ?? null, view: held?.view ?? null, name, header, single: true })
       if (withheld !== null) {
@@ -1633,7 +1636,12 @@ function createFrontLeg ({
         outcomes.push({ channel, outcome: WRITE_OUTCOMES.WITHHELD, reason: withheld })
         return outcomes
       }
-      const result = deliver(client)
+      let result
+      try {
+        result = deliver(client)
+      } catch {
+        result = { channel, outcome: WRITE_OUTCOMES.REFUSED, reason: 'write_threw' }
+      }
       if (result.outcome === WRITE_OUTCOMES.WRITTEN) noteSquare(channel, header)
       outcomes.push(result)
       return outcomes
@@ -1649,7 +1657,12 @@ function createFrontLeg ({
         outcomes.push({ channel: target.channel.id, outcome: WRITE_OUTCOMES.WITHHELD, reason: withheld })
         continue
       }
-      const result = deliver(target.client)
+      let result
+      try {
+        result = deliver(target.client)
+      } catch {
+        result = { channel: target.channel.id, outcome: WRITE_OUTCOMES.REFUSED, reason: 'write_threw' }
+      }
       if (result.outcome === WRITE_OUTCOMES.WRITTEN) noteSquare(target.channel.id, header)
       outcomes.push(result)
     }
@@ -1916,7 +1929,7 @@ function createFrontLeg ({
       // #1143: the third argument is the addressing bag, and the path rides in it: the
       // replay the interceptor writes is the cache's, and the picker's recording is the
       // proxy's own, so the journal knows which of the two it is recording.
-      writeRaw: (buffer, meta, options) => writeAccepted(writeRawTo(client, buffer, meta, options?.path ?? null)),
+      writeRaw: (buffer, meta, options) => writeWritten(writeRawTo(client, buffer, meta, options?.path ?? null)),
       isConfigurationState: () => client.state === 'configuration',
       cachedConfigFrames,
       // #16: the client can parse a configuration frame from here on. The core
@@ -2100,7 +2113,7 @@ function createFrontLeg ({
     // for the caller they have. This one has to guard it for the caller it does not.
     let written = false
     try {
-      written = writeAccepted(writeRawTo(client, encoded.buffer, { state: 'configuration', name: 'keep_alive' }, 'synth'))
+      written = writeWritten(writeRawTo(client, encoded.buffer, { state: 'configuration', name: 'keep_alive' }, 'synth'))
     } catch (error) {
       record(client, 'pickerKeepAliveFailed', { state: 'configuration', error: String(error?.message ?? error).slice(0, 200) })
       clearPickerKeepAlive(client)
@@ -2178,7 +2191,7 @@ function createFrontLeg ({
       // reader that no backend sent this dialog, which is the difference between a lane
       // serving its own picker and a lane relaying a server's.
       try {
-        written = writeAccepted(writeRawTo(client, encoded.buffer, { state: 'configuration', name: 'show_dialog' }, 'synth'))
+        written = writeWritten(writeRawTo(client, encoded.buffer, { state: 'configuration', name: 'show_dialog' }, 'synth'))
       } catch (thrown) {
         error = String(thrown?.message ?? thrown).slice(0, 200)
       }
@@ -2292,7 +2305,7 @@ function createFrontLeg ({
     } else {
       try {
         // #1143: the leg's own dialog, as the picker's is.
-        written = writeAccepted(writeRawTo(client, encoded.buffer, { state: 'configuration', name: 'show_dialog' }, 'synth'))
+        written = writeWritten(writeRawTo(client, encoded.buffer, { state: 'configuration', name: 'show_dialog' }, 'synth'))
       } catch (thrown) {
         error = String(thrown?.message ?? thrown).slice(0, 200)
       }
@@ -2734,7 +2747,7 @@ function createFrontLeg ({
     for (const frame of frames) {
       // #1143: a body's cached configuration, written into a client mid-phase: the cache
       // held the bytes, so it is a replay and keeps its body.
-      if (writeAccepted(writeRawTo(client, frame.buffer, { state: 'configuration', name: frame.name }, 'replay'))) written++
+      if (writeWritten(writeRawTo(client, frame.buffer, { state: 'configuration', name: frame.name }, 'replay'))) written++
     }
     return { frames: frames.length, written }
   }
@@ -2945,6 +2958,9 @@ function createFrontLeg ({
         uuid: client.uuid ?? null,
         frames: watched.frames ?? null,
         replayed: watched.replayed ?? null,
+        queued: watched.queued ?? null,
+        withheld: watched.withheld ?? null,
+        refused: watched.refused ?? null,
         // #618: whether this landing was handed a skin at all, which is the front's fact
         // and not the core's. `spectateView`'s `ownSkin` is the other one — the entry was
         // written — and the two differ while the switch is off.
@@ -3654,7 +3670,7 @@ function createFrontLeg ({
         name,
         state: PACKET_PATH_STATE
       })
-      return outcomes ? answer : answer.some(writeAccepted)
+      return outcomes ? answer : answer.some(writeWritten)
     },
     writeRaw (buffer, meta, { channel = null, path = null, outcomes = false } = {}) {
       const answer = deliverEach(channel, client => writeRawTo(client, buffer, meta, path), {
@@ -3662,7 +3678,7 @@ function createFrontLeg ({
         buffer,
         state: meta?.state ?? null
       })
-      return outcomes ? answer : answer.some(writeAccepted)
+      return outcomes ? answer : answer.some(writeWritten)
     },
     end (reason) {
       // A body that ends ends every channel watching it: the driver and its
