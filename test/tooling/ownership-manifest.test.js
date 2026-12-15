@@ -386,6 +386,16 @@ test('#1242 assigning an existing origin to a property after construction is ref
     new RegExp(file + ':' + finding.line).test(finding.message)), JSON.stringify(findings))
 })
 
+test('#1242 a spread wrapper holding an existing origin is refused', () => {
+  const file = FIXTURES + '/spread-wrapper-origin.js'
+  const findings = lintText(file)
+  assert.ok(findings.length >= 1, 'the spread wrapper origin is refused: ' + JSON.stringify(findings))
+  assert.ok(findings.some(finding =>
+    /recording or releasing a claim/.test(finding.message) &&
+    /stores/.test(finding.message) &&
+    new RegExp(file + ':' + finding.line).test(finding.message)), JSON.stringify(findings))
+})
+
 test('#1242 storing an existing origin through Object.assign is refused', () => {
   const file = FIXTURES + '/object-assign-stored-origin.js'
   const findings = lintText(file)

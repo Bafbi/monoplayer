@@ -432,6 +432,10 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
         let sawWrapper = wrapper.type === 'ObjectExpression' || wrapper.type === 'ArrayExpression'
         while (current.parent) {
           const parent = current.parent
+          if (parent.type === 'SpreadElement' && parent.argument === current) {
+            current = parent
+            continue
+          }
           if (parent.type === 'ObjectExpression' || parent.type === 'ArrayExpression') {
             const children = parent.type === 'ObjectExpression' ? parent.properties : parent.elements
             if (children.includes(current)) {
