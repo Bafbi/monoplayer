@@ -1129,9 +1129,10 @@ export function createMonoplayer ({
         attached: isAttached()
       })
       if (!canReceiveControl(state)) return { relayed: false, dropped: dropped.dropped }
-      const relayed = writtenOutcome(writeFrontRaw(buffer, { state, name }))
-      if (relayed) metrics.resourcePacksRelayed++
-      return { relayed, dropped: dropped.dropped }
+      const result = writeFrontRawCounted(buffer, { state, name }, {}, () => {
+        metrics.resourcePacksRelayed++
+      })
+      return { relayed: result.written, dropped: dropped.dropped }
     }
     const added = pendingPacks.add({ state, name, buffer, data })
     // #1123: the bound made room for this frame by dropping what it held longest. One record per
@@ -1189,17 +1190,17 @@ export function createMonoplayer ({
       }
     }
     if (canReceiveControl(state)) {
-      if (!writtenOutcome(writeFrontRaw(buffer, { state, name }))) {
+      const result = writeFrontRawCounted(buffer, { state, name }, {}, () => {
+        metrics.resourcePacksRelayed++
+        log('resourcePackRelayed', { state, uuid })
+        emit('resource_pack', { state, uuid, attached: true })
+      }, refused => {
         // The front refused the state it was written in. The pack stays held,
         // so the client's own configuration phase or its replay offers it
         // again; counting it as relayed here would say a client saw it.
-        log('resourcePackRelayRefused', { state, uuid })
-        return { relayed: false, answered: false }
-      }
-      metrics.resourcePacksRelayed++
-      log('resourcePackRelayed', { state, uuid })
-      emit('resource_pack', { state, uuid, attached: true })
-      return { relayed: true, answered: false }
+        log('resourcePackRelayRefused', { state, uuid, reason: refused.reason ?? null })
+      })
+      return { relayed: result.written, answered: false }
     }
     // A client is attached but cannot take the frame in this state yet: an
     // early-attach client still in its own configuration when a play-state pack
@@ -1636,37 +1637,50 @@ export function createMonoplayer ({
     let failed = null
     // The add may have landed before the removal failed. A removal is idempotent,
     // because it deletes an id the client may never have held, so a retry is the
-    // only way back to a clean advancement state.
-    const retryRemoval = () => {
+    // only way back to a clean advancement state. Retry only the channels whose
+    // add landed, so a failed add never leaves a removal aimed at another channel.
+    const retryRemoval = channel => {
       try {
-        const retried = writeFrontPacket(removal.name, removal.packet, { synth: true })
+        const retried = writeFrontPacket(removal.name, removal.packet, { synth: true, channel })
         if (!writtenOutcome(retried)) {
           // Both writes failed after the add landed, so the client keeps this one
           // advancement until its state is rebuilt. The id is never reused, so no
           // later notice names it.
           metrics.noticeGhosts++
-          log('proxyNoticeGhost', { reason, id, error: 'write_refused' })
+          log('proxyNoticeGhost', { reason, id, channel, error: 'write_refused' })
         }
       } catch (cleanupError) {
         metrics.noticeGhosts++
-        log('proxyNoticeGhost', { reason, id, error: String(cleanupError?.message ?? cleanupError) })
+        log('proxyNoticeGhost', { reason, id, channel, error: String(cleanupError?.message ?? cleanupError) })
       }
     }
+    let failure = null
     try {
       const added = writeFrontPacket(add.name, add.packet, { synth: true })
       const removed = writeFrontPacket(removal.name, removal.packet, { synth: true })
-      if (!writtenOutcome(added) || !writtenOutcome(removed)) {
-        const refused = [...added, ...removed].find(outcome => outcome?.outcome !== WRITE_OUTCOMES.WRITTEN)
-        failed = new Error(refused?.error ?? refused?.reason ?? 'write_refused')
-        metrics.noticeFallbacks++
-        log('proxyNoticeFailed', { reason, id, error: failed.message })
-        if (!writtenOutcome(removed)) retryRemoval()
+      const removals = new Map(removed.map(outcome => [outcome?.channel ?? null, outcome]))
+      for (const accepted of added) {
+        if (accepted?.outcome !== WRITE_OUTCOMES.WRITTEN) {
+          failure ??= accepted?.error ?? accepted?.reason ?? 'write_refused'
+          continue
+        }
+        const channel = accepted.channel ?? null
+        const cleanup = removals.get(channel)
+        if (cleanup?.outcome === WRITE_OUTCOMES.WRITTEN) continue
+        failure ??= cleanup?.error ?? cleanup?.reason ?? 'write_refused'
+        retryRemoval(channel)
       }
+      if (added.length === 0) failure ??= 'write_refused'
     } catch (error) {
       failed = error
       metrics.noticeFallbacks++
       log('proxyNoticeFailed', { reason, id, error: String(error?.message ?? error) })
-      retryRemoval()
+      retryRemoval(null)
+    }
+    if (failed === null && failure !== null) {
+      failed = new Error(failure)
+      metrics.noticeFallbacks++
+      log('proxyNoticeFailed', { reason, id, error: failure })
     }
     if (failed === null) {
       metrics.noticesSent++
@@ -2551,20 +2565,40 @@ export function createMonoplayer ({
   // `onWritten` runs exactly once, now for an immediate written outcome or on the
   // flush that settles a queued attempt. `written` says whether it had written by
   // the time this call returned.
-  function writeFrontRawCounted (buffer, meta, options = {}, onWritten = null) {
-    let counted = false
+  function writeFrontRawCounted (buffer, meta, options = {}, onWritten = null, onRefused = null) {
+    let writtenCounted = false
+    let refusedCounted = false
+    let seenWritten = false
     const settle = outcome => {
-      if (counted || outcome?.outcome !== WRITE_OUTCOMES.WRITTEN) return false
-      counted = true
-      onWritten?.()
-      return true
+      if (outcome?.outcome === WRITE_OUTCOMES.WRITTEN) {
+        seenWritten = true
+        if (!writtenCounted) {
+          writtenCounted = true
+          onWritten?.()
+        }
+        return true
+      }
+      if (outcome?.outcome === WRITE_OUTCOMES.REFUSED && !seenWritten && !refusedCounted) {
+        refusedCounted = true
+        onRefused?.(outcome)
+      }
+      return false
     }
-    const outcomes = writeFrontRaw(buffer, meta, onWritten === null ? options : { ...options, onSettle: settle })
+    const listens = typeof onWritten === 'function' || typeof onRefused === 'function'
+    const outcomes = writeFrontRaw(buffer, meta, listens ? { ...options, onSettle: settle } : options)
     let written = false
     for (const outcome of outcomes) {
       if (outcome?.outcome === WRITE_OUTCOMES.WRITTEN) {
         written = true
         settle(outcome)
+      }
+    }
+    if (!written) {
+      for (const outcome of outcomes) {
+        if (outcome?.outcome === WRITE_OUTCOMES.REFUSED) {
+          settle(outcome)
+          break
+        }
       }
     }
     return { outcomes, written }

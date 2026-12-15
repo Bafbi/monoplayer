@@ -3349,6 +3349,7 @@ function createFrontLeg ({
     // function's to restate. #1244: each queued attempt settles once from the flush's
     // outcome, and only a written outcome advances the channel record and its square.
     let flushed = 0
+    let dropped = pending.dropped
     for (const entry of pending.frames) {
       let result
       let error = null
@@ -3365,6 +3366,8 @@ function createFrontLeg ({
       if (result.outcome === WRITE_OUTCOMES.WRITTEN) {
         noteSquare(channelFor(client)?.id ?? null, frameHeader(entry.meta?.name ?? null, entry.buffer))
         flushed++
+      } else {
+        dropped++
       }
       settleQueuedReconfiguration(entry, result.outcome === WRITE_OUTCOMES.WRITTEN
         ? WRITE_OUTCOMES.WRITTEN
@@ -3373,7 +3376,7 @@ function createFrontLeg ({
     record(client, 'frontReconfigurationAcknowledged', {
       username: client.username ?? null,
       flushedFrames: flushed,
-      droppedFrames: pending.dropped
+      droppedFrames: dropped
     })
     return { acknowledged: true, flushed }
   }
