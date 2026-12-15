@@ -27,6 +27,8 @@ const SERVER = 'sky:25565'
 const BASELINE = readConfigurationBaseline()
 
 const configWriter = mc.createSerializer({ state: 'configuration', isServer: true, version: VERSION })
+const playWriter = mc.createSerializer({ state: 'play', isServer: true, version: VERSION })
+const PLAY_KEEP_ALIVE = playWriter.createPacketBuffer({ name: 'keep_alive', params: { keepAliveId: 1n } })
 const FEATURE_FLAGS = [{
   name: 'feature_flags',
   buffer: configWriter.createPacketBuffer({
@@ -304,6 +306,48 @@ test('#1245 startReconfiguration refuses an ended connection before writing', as
       { started: false, reason: 'disposed' })
     assert.equal(leg.metrics.reconfigurations, before, 'no start_configuration was written')
     assert.equal(records(lines, 'frontReconfigureRefused').at(-1)?.reason, 'disposed')
+  })
+})
+
+test('#1245 an acknowledgment callback sees the configuration table and no play frame reaches the socket', async () => {
+  const checked = []
+  let lane = null
+  let ackRan = false
+  let checkedMark = 0
+  let configOutcome = null
+  let playOutcome = null
+  await withDriverLane(async ({ leg }) => {
+    lane = leg
+    assert.equal(leg.startReconfiguration({ reason: 'callback' }).started, true)
+    await settleUntil(() => ackRan, 'the acknowledgment callback')
+    assert.equal(configOutcome[0].outcome, 'written',
+      'a configuration frame from the callback matches the configuration table')
+    assert.deepEqual({ outcome: playOutcome[0].outcome, reason: playOutcome[0].reason },
+      { outcome: 'refused', reason: 'state_mismatch' },
+      'a play frame from the callback is refused in the configuration table')
+    assert.deepEqual(checked.slice(checkedMark), [{ state: 'configuration', name: 'feature_flags' }],
+      'only the configuration frame reached the wire check; no play frame reached the socket')
+  }, {
+    wireMode: 'warn',
+    wireCheck: payload => {
+      checked.push({ state: payload.state, name: payload.name })
+      return { ok: true }
+    },
+    onPhase: change => {
+      if (change.event !== 'acknowledge' || lane === null) return
+      ackRan = true
+      checkedMark = checked.length
+      configOutcome = lane.writeRaw(
+        FEATURE_FLAGS_BUFFER,
+        { state: 'configuration', name: 'feature_flags' },
+        { outcomes: true }
+      )
+      playOutcome = lane.writeRaw(
+        PLAY_KEEP_ALIVE,
+        { state: 'play', name: 'keep_alive' },
+        { outcomes: true }
+      )
+    }
   })
 })
 

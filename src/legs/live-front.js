@@ -3435,12 +3435,21 @@ function createFrontLeg ({
   function acknowledgeReconfiguration (client) {
     const ctx = clients.get(client)
     if (!ctx?.phase?.opening) return { acknowledged: false }
-    const pending = ctx.phase.acknowledge()
+    let stateError = null
+    const pending = ctx.phase.acknowledge({
+      // #1245: the writer switches to the configuration table before the
+      // acknowledge transition reports configuring to a callback.
+      beforeTransition: () => {
+        try {
+          client.state = 'configuration'
+        } catch (error) {
+          stateError = error
+        }
+      }
+    })
     if (pending.acknowledged !== true) return { acknowledged: false }
-    try {
-      client.state = 'configuration'
-    } catch (error) {
-      record(client, 'frontReconfigureStateFailed', { error: String(error?.message ?? error).slice(0, 200) })
+    if (stateError !== null) {
+      record(client, 'frontReconfigureStateFailed', { error: String(stateError?.message ?? stateError).slice(0, 200) })
       ctx.phase.abortRound()
       for (const entry of pending.entries) {
         settleQueuedReconfiguration(entry, WRITE_OUTCOMES.REFUSED, 'state_failed')

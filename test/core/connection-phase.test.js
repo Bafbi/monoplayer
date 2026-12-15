@@ -176,6 +176,21 @@ test('#1245 the queue is only accepted while the round opens, and overflow names
   assert.equal(phase.phase, P.CONFIGURING)
 })
 
+test('#1245 acknowledge runs the writer hook before reporting configuring', () => {
+  const order = []
+  const clock = timerClock()
+  const phase = createConnectionPhase({
+    clock,
+    onPhase: change => {
+      if (change.event === 'acknowledge') order.push(change.from + '->' + change.to)
+    }
+  })
+  recordToPlay(phase)
+  phase.openRound()
+  assert.equal(phase.acknowledge({ beforeTransition: () => order.push('before') }).acknowledged, true)
+  assert.deepEqual(order, ['before', 'opening->configuring'])
+})
+
 test('#1245 a write queued from the opening callback stays in the queue until disposal', () => {
   const clock = timerClock()
   const entry = { name: 'from_opening_callback' }

@@ -122,10 +122,16 @@ export function createConnectionPhase ({
     return true
   }
 
-  function acknowledge () {
+  function acknowledge ({ beforeTransition = null } = {}) {
     if (phase !== P.OPENING || queueClosed) {
       return { acknowledged: false, entries: [], dropped: 0 }
     }
+    if (beforeTransition !== null && typeof beforeTransition !== 'function') {
+      throw new TypeError('beforeTransition must be null or a function')
+    }
+    // The writer switches its state before the transition reports configuring to
+    // the callback, so a frame chosen inside that callback sees the new state.
+    beforeTransition?.()
     const entries = queue
     const dropped = overflowDropped
     queue = []
