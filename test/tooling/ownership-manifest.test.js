@@ -378,6 +378,39 @@ test('#1242 storing a plain operation symbol in a wrapper is a finding', () => {
   }
 })
 
+test('#1242 conditional built-in, operation and factory aliases fail closed', () => {
+  const builtinFile = FIXTURES + '/builtin-conditional-alias.js'
+  const builtinFindings = lintText(builtinFile)
+  assert.equal(builtinFindings.length, 2, 'both conditional built-in aliases are refused: ' + JSON.stringify(builtinFindings))
+  for (const finding of builtinFindings) {
+    assert.match(finding.message, new RegExp(builtinFile + ':' + finding.line))
+    assert.match(finding.message, /recording or releasing a claim/)
+    assert.match(finding.message, /mutates/)
+  }
+
+  const aliasFile = FIXTURES + '/conditional-alias.js'
+  const aliasFindings = lintText(aliasFile)
+  assert.equal(aliasFindings.length, 5, 'all five conditional aliases are refused: ' + JSON.stringify(aliasFindings))
+  for (const finding of aliasFindings) {
+    assert.match(finding.message, new RegExp(aliasFile + ':' + finding.line))
+    assert.match(finding.message, /calls/)
+  }
+  assert.equal(aliasFindings.filter(finding => /writing a raw frame to a front client/.test(finding.message)).length, 2)
+  assert.equal(aliasFindings.filter(finding => /recording or releasing a claim/.test(finding.message)).length, 3)
+})
+
+test('#1242 immediate wrappers resolve to their origin or operation', () => {
+  const file = FIXTURES + '/immediate-wrapper.js'
+  const findings = lintText(file)
+  assert.equal(findings.length, 2, 'both immediate wrapper projections are refused: ' + JSON.stringify(findings))
+  for (const finding of findings) {
+    assert.match(finding.message, new RegExp(file + ':' + finding.line))
+    assert.match(finding.message, /calls/)
+  }
+  assert.equal(findings.filter(finding => /recording or releasing a claim/.test(finding.message)).length, 1)
+  assert.equal(findings.filter(finding => /writing a raw frame to a front client/.test(finding.message)).length, 1)
+})
+
 test('#1242 namespace aliases resolve to the operation and its factory', () => {
   const file = FIXTURES + '/namespace-alias.js'
   const findings = lintText(file)

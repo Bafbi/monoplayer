@@ -307,6 +307,53 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
         return current
       }
 
+      const projectLiteralValue = (expression, path) => {
+        let current = expression
+        for (const segment of path) {
+          if (current?.type === 'ArrayExpression') {
+            const index = typeof segment === 'number'
+              ? segment
+              : typeof segment === 'string' && /^\d+$/.test(segment) ? Number(segment) : null
+            if (index === null) return null
+            const element = current.elements[index]
+            if (!element || element.type === 'SpreadElement') return null
+            current = element
+            continue
+          }
+          if (current?.type === 'ObjectExpression') {
+            let found = null
+            for (const property of current.properties) {
+              if (property.type !== 'Property') return null
+              const key = property.computed ? expressionKey(property.key) : propertyKey(property.key)
+              if (key === segment) {
+                found = property.value
+                break
+              }
+            }
+            if (found === null) return null
+            current = found
+            continue
+          }
+          return null
+        }
+        return current
+      }
+
+      const literalMemberProjection = expression => {
+        let current = expression
+        if (current?.type === 'ChainExpression') current = current.expression
+        if (current?.type !== 'MemberExpression') return null
+        const path = []
+        while (current?.type === 'MemberExpression') {
+          const key = memberKey(current)
+          if (key === null) return null
+          path.unshift(key)
+          current = current.object?.type === 'ChainExpression' ? current.object.expression : current.object
+        }
+        if (current?.type !== 'ObjectExpression' && current?.type !== 'ArrayExpression') return null
+        return projectLiteralValue(current, path)
+      }
+
       const valueExpressions = variable => {
         const expressions = []
         for (const def of variable.defs) {
@@ -412,6 +459,41 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
         return [...keys][0]
       }
 
+      const resolveValueExpression = (expression, fromImport, fromNamespace, seen) => {
+        if (expression === null || expression === undefined) return null
+        if (expression.type === 'ChainExpression') {
+          return resolveValueExpression(expression.expression, fromImport, fromNamespace, seen)
+        }
+        if (expression.type === 'ConditionalExpression') {
+          const consequent = resolveValueExpression(expression.consequent, fromImport, fromNamespace, seen)
+          return consequent !== null
+            ? consequent
+            : resolveValueExpression(expression.alternate, fromImport, fromNamespace, seen)
+        }
+        if (expression.type === 'LogicalExpression') {
+          const left = resolveValueExpression(expression.left, fromImport, fromNamespace, seen)
+          return left !== null
+            ? left
+            : resolveValueExpression(expression.right, fromImport, fromNamespace, seen)
+        }
+        if (expression.type === 'SequenceExpression') {
+          return expression.expressions.length === 0
+            ? null
+            : resolveValueExpression(expression.expressions[expression.expressions.length - 1],
+              fromImport, fromNamespace, seen)
+        }
+        if (expression.type === 'Identifier') {
+          return resolveVariable(variableFor(expression), fromImport, fromNamespace, seen)
+        }
+        if (expression.type !== 'MemberExpression') return null
+        const namespace = namespaceMember(expression.object)
+        if (namespace === null) return null
+        const key = expression.computed
+          ? expressionKey(expression.property)
+          : expression.property.type === 'Identifier' ? expression.property.name : null
+        return key === null ? null : fromNamespace(namespace, key)
+      }
+
       const resolveVariable = (variable, fromImport, fromNamespace, seen = new Set()) => {
         if (variable === null || seen.has(variable)) return null
         const nextSeen = new Set(seen)
@@ -433,20 +515,8 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
           if (result !== null) return result
         }
         for (const init of valueExpressions(variable)) {
-          if (init.type === 'Identifier') {
-            const result = resolveVariable(variableFor(init), fromImport, fromNamespace, nextSeen)
-            if (result !== null) return result
-          }
-          if (init.type === 'MemberExpression') {
-            const namespace = namespaceMember(init.object)
-            if (namespace === null) continue
-            const key = init.computed
-              ? expressionKey(init.property)
-              : init.property.type === 'Identifier' ? init.property.name : null
-            if (key === null) continue
-            const result = fromNamespace(namespace, key)
-            if (result !== null) return result
-          }
+          const result = resolveValueExpression(init, fromImport, fromNamespace, nextSeen)
+          if (result !== null) return result
         }
         return null
       }
@@ -464,6 +534,19 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
       const factoryCallLabel = callee => {
         if (callee === null || callee === undefined) return null
         if (callee.type === 'ChainExpression') return factoryCallLabel(callee.expression)
+        if (callee.type === 'ConditionalExpression') {
+          const consequent = factoryCallLabel(callee.consequent)
+          return consequent !== null ? consequent : factoryCallLabel(callee.alternate)
+        }
+        if (callee.type === 'LogicalExpression') {
+          const left = factoryCallLabel(callee.left)
+          return left !== null ? left : factoryCallLabel(callee.right)
+        }
+        if (callee.type === 'SequenceExpression') {
+          return callee.expressions.length === 0
+            ? null
+            : factoryCallLabel(callee.expressions[callee.expressions.length - 1])
+        }
         if (callee.type === 'Identifier') return factoryOfVariable(variableFor(callee))
         if (callee.type === 'MemberExpression') {
           const namespace = namespaceMember(callee.object)
@@ -489,6 +572,11 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
         ? expressionKey(node.property)
         : node.property.type === 'Identifier' ? node.property.name : null
 
+      const literalProjectionTarget = node => {
+        const literal = literalMemberProjection(node)
+        return literal === null ? null : plainTargetOfExpression(literal)
+      }
+
       const localReference = node => {
         if (node?.type === 'ChainExpression') return localReference(node.expression)
         if (node?.type === 'Identifier') return { base: node, path: [] }
@@ -506,10 +594,26 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
         if (expression.type === 'Identifier') {
           return originOfProjectedVariable(variableFor(expression), path, seen)
         }
+        if (expression.type === 'ConditionalExpression') {
+          const consequent = originOfProjectedValue(expression.consequent, path, seen)
+          return consequent !== null
+            ? consequent
+            : originOfProjectedValue(expression.alternate, path, seen)
+        }
+        if (expression.type === 'LogicalExpression') {
+          const left = originOfProjectedValue(expression.left, path, seen)
+          return left !== null
+            ? left
+            : originOfProjectedValue(expression.right, path, seen)
+        }
         if (expression.type === 'MemberExpression') {
           const ref = localReference(expression)
-          if (ref === null) return null
-          return originOfProjectedVariable(variableFor(ref.base), [...ref.path, ...path], seen)
+          if (ref !== null) {
+            const projected = originOfProjectedVariable(variableFor(ref.base), [...ref.path, ...path], seen)
+            if (projected !== null) return projected
+          }
+          const literal = literalMemberProjection(expression)
+          return literal === null ? null : originOfProjectedValue(literal, path, seen)
         }
         if (expression.type === 'ObjectExpression' || expression.type === 'ArrayExpression') {
           const projected = projectExpression(expression, path)
@@ -561,6 +665,8 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
             const projected = originOfProjectedVariable(variableFor(ref.base), ref.path, seen)
             if (projected !== null) return projected
           }
+          const literal = literalMemberProjection(expression)
+          if (literal !== null) return originOfExpression(literal, seen)
           return null
         }
         if (expression.type !== 'CallExpression') return null
@@ -594,6 +700,18 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
           nextSeen.add(variable)
           for (const value of valueExpressions(variable)) {
             for (const item of originsInValue(value, nextSeen)) origins.add(item)
+          }
+          return origins
+        }
+        if (expression.type === 'ConditionalExpression') {
+          for (const branch of [expression.consequent, expression.alternate]) {
+            for (const item of originsInValue(branch, seen)) origins.add(item)
+          }
+          return origins
+        }
+        if (expression.type === 'LogicalExpression') {
+          for (const branch of [expression.left, expression.right]) {
+            for (const item of originsInValue(branch, seen)) origins.add(item)
           }
           return origins
         }
@@ -691,11 +809,33 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
       const plainTargetOfExpression = expression => {
         if (expression === null || expression === undefined) return null
         if (expression.type === 'ChainExpression') return plainTargetOfExpression(expression.expression)
+        if (expression.type === 'ConditionalExpression') {
+          const consequent = plainTargetOfExpression(expression.consequent)
+          return consequent !== null
+            ? consequent
+            : plainTargetOfExpression(expression.alternate)
+        }
+        if (expression.type === 'LogicalExpression') {
+          const left = plainTargetOfExpression(expression.left)
+          return left !== null
+            ? left
+            : plainTargetOfExpression(expression.right)
+        }
+        if (expression.type === 'SequenceExpression') {
+          return expression.expressions.length === 0
+            ? null
+            : plainTargetOfExpression(expression.expressions[expression.expressions.length - 1])
+        }
         if (expression.type === 'Identifier') {
           const variable = variableFor(expression)
           return variable === null ? null : aliasTarget(variable)
         }
         if (expression.type !== 'MemberExpression') return null
+        const literal = literalMemberProjection(expression)
+        if (literal !== null) {
+          const projected = plainTargetOfExpression(literal)
+          if (projected !== null) return projected
+        }
         const namespace = namespaceMember(expression.object)
         if (namespace === null) return null
         const key = memberKey(expression)
@@ -773,6 +913,11 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
           }
           return names
         }
+        if (expression.type === 'SequenceExpression') {
+          return expression.expressions.length === 0
+            ? names
+            : builtinObjectNamesOfExpression(expression.expressions[expression.expressions.length - 1], seen)
+        }
         if (expression.type !== 'Identifier') return names
         const variable = variableFor(expression)
         if (variable === null || variable.defs.length === 0) {
@@ -793,6 +938,23 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
         if (expression === null || expression === undefined) return targets
         if (expression.type === 'ChainExpression') {
           return builtinTargetsOfExpression(expression.expression, seen)
+        }
+        if (expression.type === 'ConditionalExpression') {
+          for (const branch of [expression.consequent, expression.alternate]) {
+            for (const target of builtinTargetsOfExpression(branch, seen)) targets.push(target)
+          }
+          return targets
+        }
+        if (expression.type === 'LogicalExpression') {
+          for (const branch of [expression.left, expression.right]) {
+            for (const target of builtinTargetsOfExpression(branch, seen)) targets.push(target)
+          }
+          return targets
+        }
+        if (expression.type === 'SequenceExpression') {
+          return expression.expressions.length === 0
+            ? targets
+            : builtinTargetsOfExpression(expression.expressions[expression.expressions.length - 1], seen)
         }
         if (expression.type === 'Identifier') {
           const variable = variableFor(expression)
@@ -899,7 +1061,15 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
             for (const entry of entries) report(node, entry, namespace.module, computedVerb)
             return
           }
-          if (!node.computed) return
+          if (!node.computed) {
+            const verb = useVerb(node)
+            if (verb === null) return
+            const target = literalProjectionTarget(node)
+            if (target !== null && file !== target.entry.owner) {
+              report(node, target.entry, target.symbol, verb)
+            }
+            return
+          }
           const origin = originOfExpression(node.object)
           if (origin === null) {
             if (originOfExpression(node) !== null) return
@@ -935,6 +1105,14 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
           const def = originMutationCall(node.callee, node.arguments)
           if (def !== null && file !== def.entry.owner) {
             report(node.arguments[0], def.entry, def.label, 'mutates')
+          }
+          if (node.callee.type === 'ConditionalExpression' ||
+            node.callee.type === 'LogicalExpression' ||
+            node.callee.type === 'SequenceExpression') {
+            const target = plainTargetOfExpression(node.callee)
+            if (target !== null && file !== target.entry.owner) {
+              report(node.callee, target.entry, target.symbol, 'calls')
+            }
           }
           reportOrigin(node.callee, 'calls')
         },
