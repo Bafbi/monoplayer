@@ -462,6 +462,74 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
       }
       const guardedHelperNames = new Set(
         [...guardedHelperKeys.values()].flatMap(set => [...set]))
+      const directHelperCallOfExpression = (expression, seen = new Set()) => {
+        if (expression === null || expression === undefined) return null
+        if (expression.type === 'ChainExpression') {
+          return directHelperCallOfExpression(expression.expression, seen)
+        }
+        if (expression.type === 'Identifier') {
+          const variable = variableFor(expression)
+          if (variable === null || seen.has(variable)) return null
+          const nextSeen = new Set(seen)
+          nextSeen.add(variable)
+          for (const value of variableValues(variable)) {
+            const result = directHelperCallOfExpression(value, nextSeen)
+            if (result !== null) return result
+          }
+          return null
+        }
+        if (expression.type !== 'MemberExpression') return null
+        const key = memberPropertyKey(expression)
+        if (key === null) return null
+        for (const name of builtinObjectNames(expression.object)) {
+          if (guardedHelperKeys.get(name)?.has(key) === true) return { name, key }
+        }
+        return null
+      }
+      const originsDeep = (expression, seen = new Set()) => {
+        const origins = new Set()
+        const add = (node, visited) => {
+          if (node === null || node === undefined) return
+          if (node.type === 'SpreadElement') {
+            add(node.argument, visited)
+            return
+          }
+          if (node.type === 'ArrayExpression') {
+            for (const element of node.elements) add(element, visited)
+            return
+          }
+          if (node.type === 'ObjectExpression') {
+            for (const property of node.properties) {
+              add(property.type === 'SpreadElement' ? property.argument : property.value, visited)
+            }
+            return
+          }
+          if (node.type === 'ConditionalExpression') {
+            add(node.consequent, visited)
+            add(node.alternate, visited)
+            return
+          }
+          if (node.type === 'LogicalExpression') {
+            add(node.left, visited)
+            add(node.right, visited)
+            return
+          }
+          if (node.type === 'SequenceExpression') {
+            add(node.expressions[node.expressions.length - 1], visited)
+            return
+          }
+          for (const origin of originAll(node, visited)) origins.add(origin)
+          if (node.type === 'Identifier') {
+            const variable = variableFor(node)
+            if (variable === null || visited.has(variable)) return
+            const nextVisited = new Set(visited)
+            nextVisited.add(variable)
+            for (const value of variableValues(variable)) add(value, nextVisited)
+          }
+        }
+        add(expression, seen)
+        return origins
+      }
       const isGuardedHelperLike = (expression, seen = new Set()) => {
         if (expression === null || expression === undefined) return false
         if (expression.type === 'ChainExpression') return isGuardedHelperLike(expression.expression, seen)
@@ -768,6 +836,13 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
             for (const argument of node.arguments) {
               if (argument.type === 'SpreadElement') continue
               if (originAll(argument).size > 0) reportStoredOrigin(argument, argument)
+            }
+          } else if (directHelperCallOfExpression(node.callee) !== null) {
+            for (const argument of node.arguments.slice(1)) {
+              for (const origin of originsDeep(argument)) {
+                const def = originDefs.get(origin)
+                if (def !== undefined) report(argument, def.entry, def.label, 'stores')
+              }
             }
           }
           reportOrigin(node.callee, 'calls')
