@@ -433,6 +433,30 @@ test('#1242 call, apply and bind on guarded built-in helpers fail closed', () =>
   }
 })
 
+test('#1242 spread arguments to guarded built-ins fail closed', () => {
+  const file = FIXTURES + '/builtin-spread.js'
+  const findings = lintText(file)
+  assert.equal(findings.length, 3, 'all three spread calls are refused: ' + JSON.stringify(findings))
+  for (const finding of findings) {
+    assert.match(finding.message, new RegExp(file + ':' + finding.line))
+    assert.match(finding.message, /recording or releasing a claim/)
+    assert.match(finding.message, /mutates/)
+  }
+})
+
+test('#1242 call, apply and bind on guarded factories fail closed', () => {
+  const file = FIXTURES + '/factory-invoke-forms.js'
+  const findings = lintText(file)
+  assert.equal(findings.length, 5, 'all five factory invocation forms are refused: ' + JSON.stringify(findings))
+  for (const finding of findings) {
+    assert.match(finding.message, new RegExp(file + ':' + finding.line))
+    assert.match(finding.message, /calls/)
+  }
+  assert.equal(findings.filter(finding => /recording or releasing a claim/.test(finding.message)).length, 3)
+  assert.equal(findings.filter(finding => /selecting or resetting a body cache/.test(finding.message)).length, 1)
+  assert.equal(findings.filter(finding => /starting or restoring a move/.test(finding.message)).length, 1)
+})
+
 test('#1242 namespace aliases resolve to the operation and its factory', () => {
   const file = FIXTURES + '/namespace-alias.js'
   const findings = lintText(file)

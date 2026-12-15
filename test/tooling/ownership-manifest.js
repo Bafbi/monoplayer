@@ -562,6 +562,41 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
         return null
       }
 
+      const factoryInvocationOfExpression = (expression, seen = new Set()) => {
+        if (expression === null || expression === undefined) return null
+        if (expression.type === 'ChainExpression') {
+          return factoryInvocationOfExpression(expression.expression, seen)
+        }
+        if (expression.type === 'ConditionalExpression') {
+          const consequent = factoryInvocationOfExpression(expression.consequent, seen)
+          return consequent !== null
+            ? consequent
+            : factoryInvocationOfExpression(expression.alternate, seen)
+        }
+        if (expression.type === 'LogicalExpression') {
+          const left = factoryInvocationOfExpression(expression.left, seen)
+          return left !== null ? left : factoryInvocationOfExpression(expression.right, seen)
+        }
+        if (expression.type === 'Identifier') {
+          const variable = variableFor(expression)
+          if (variable === null || seen.has(variable)) return null
+          const nextSeen = new Set(seen)
+          nextSeen.add(variable)
+          for (const value of valueExpressions(variable)) {
+            const result = factoryInvocationOfExpression(value, nextSeen)
+            if (result !== null) return result
+          }
+          return null
+        }
+        if (expression.type !== 'MemberExpression') return null
+        const method = memberKey(expression)
+        if (method !== 'call' && method !== 'apply' && method !== 'bind') return null
+        const label = factoryCallLabel(expression.object)
+        if (label === null) return null
+        const def = originDefs.get(label)
+        return def === undefined ? null : { entry: def.entry, label: def.label }
+      }
+
       const originDefFor = (origin, method) => {
         const def = originDefs.get(origin)
         if (def === undefined || def.methods === undefined || !Object.hasOwn(def.methods, method)) return null
@@ -1068,6 +1103,77 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
         return null
       }
 
+      const containsSpreadArgument = (expression, seen = new Set()) => {
+        if (expression === null || expression === undefined) return false
+        if (expression.type === 'ChainExpression') return containsSpreadArgument(expression.expression, seen)
+        if (expression.type === 'ArrayExpression') {
+          return expression.elements.some(element => element === null || element.type === 'SpreadElement')
+        }
+        if (expression.type === 'ConditionalExpression') {
+          return containsSpreadArgument(expression.consequent, seen) ||
+            containsSpreadArgument(expression.alternate, seen)
+        }
+        if (expression.type === 'LogicalExpression') {
+          return containsSpreadArgument(expression.left, seen) ||
+            containsSpreadArgument(expression.right, seen)
+        }
+        if (expression.type !== 'Identifier') return false
+        const variable = variableFor(expression)
+        if (variable === null || seen.has(variable)) return false
+        const nextSeen = new Set(seen)
+        nextSeen.add(variable)
+        for (const value of valueExpressions(variable)) {
+          if (containsSpreadArgument(value, nextSeen)) return true
+        }
+        return false
+      }
+
+      const guardedSpreadEntries = (callee, args) => {
+        const targets = builtinTargetsOfExpression(callee)
+        const guarded = targets.some(target =>
+          target.method === null ||
+          (target.object === 'Object' &&
+            (target.method === 'assign' || target.method === 'defineProperty' ||
+              target.method === 'defineProperties')) ||
+          (target.object === 'Reflect' && target.method === 'set'))
+        if (!guarded) return null
+        let spread = args.some(arg => arg.type === 'SpreadElement')
+        for (const target of targets) {
+          if ((target.boundArgs ?? []).some(arg => arg.type === 'SpreadElement')) spread = true
+          if (target.invoke === 'apply' && containsSpreadArgument(args[1])) spread = true
+        }
+        if (!spread) return null
+        const origins = new Set()
+        const collect = expression => {
+          const value = expression?.type === 'SpreadElement' ? expression.argument : expression
+          if (value === null || value === undefined) return
+          for (const origin of originsInValue(value)) origins.add(origin)
+        }
+        for (const arg of args) collect(arg)
+        for (const target of targets) {
+          for (const arg of target.boundArgs ?? []) collect(arg)
+        }
+        const entries = new Map()
+        for (const origin of origins) {
+          const def = originDefs.get(origin)
+          if (def !== undefined) {
+            entries.set(def.entry.operation + '|' + def.label, {
+              entry: def.entry,
+              symbol: def.label
+            })
+          }
+        }
+        if (entries.size === 0) {
+          for (const entry of manifest) {
+            entries.set(entry.operation + '|' + entry.owner, {
+              entry,
+              symbol: entry.owner
+            })
+          }
+        }
+        return [...entries.values()]
+      }
+
       const reportOrigin = (node, verb) => {
         const member = originMember(node)
         if (member === null || file === member.def.entry.owner) return
@@ -1153,9 +1259,33 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
           }
         },
         CallExpression (node) {
+          const factoryInvocation = factoryInvocationOfExpression(node.callee)
+          if (factoryInvocation !== null && file !== factoryInvocation.entry.owner) {
+            report(node.callee, factoryInvocation.entry, factoryInvocation.label, 'calls')
+          }
+          if (factoryInvocation === null &&
+            node.arguments.some(arg => arg.type === 'SpreadElement')) {
+            const label = factoryCallLabel(node.callee)
+            if (label !== null) {
+              const factoryDef = originDefs.get(label)
+              if (factoryDef !== undefined && file !== factoryDef.entry.owner) {
+                report(node, factoryDef.entry, factoryDef.label, 'calls')
+              }
+            }
+          }
           const def = originMutationCall(node.callee, node.arguments)
           if (def !== null && file !== def.entry.owner) {
             report(node, def.entry, def.label, 'mutates')
+          }
+          if (def === null) {
+            const spreadEntries = guardedSpreadEntries(node.callee, node.arguments)
+            if (spreadEntries !== null) {
+              for (const item of spreadEntries) {
+                if (file !== item.entry.owner) {
+                  report(node, item.entry, item.symbol, 'mutates')
+                }
+              }
+            }
           }
           if (node.callee.type === 'ConditionalExpression' ||
             node.callee.type === 'LogicalExpression' ||
