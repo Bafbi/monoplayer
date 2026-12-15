@@ -13,8 +13,8 @@
 // named test did not run, or the test command timed out. Exit is 0 when every
 // mutation is killed, 1 when one survives, and 2 when one is invalid.
 //
-// The suite already simulates some mutations from the test side. This audit proves
-// a source line is load-bearing. Remove it, and the named case fails.
+// This audit proves a source line is load-bearing. Remove it, and the named case
+// fails.
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -59,10 +59,6 @@ export const MUTATIONS = [
 const DEFAULT_INCLUDE = ['src', 'test/support', 'package.json']
 
 function copyWorkspace ({ root, destination, testFile }) {
-  if (typeof destination !== 'string' || destination.length === 0) {
-    throw new Error('copyWorkspace needs a destination directory')
-  }
-  fs.mkdirSync(destination, { recursive: true })
   for (const item of [...DEFAULT_INCLUDE, testFile]) {
     const source = path.join(root, item)
     if (!fs.existsSync(source)) continue
@@ -72,7 +68,6 @@ function copyWorkspace ({ root, destination, testFile }) {
   if (fs.existsSync(modules)) {
     fs.symlinkSync(modules, path.join(destination, 'node_modules'), 'dir')
   }
-  return destination
 }
 
 // Apply one mutation inside the temporary workspace, never the repo root. A target
@@ -100,12 +95,7 @@ export function applyMutation (mutation, workspace) {
   if (typeof mutation.find !== 'string' || mutation.find.length === 0) {
     throw new Error('mutation marker is empty: ' + mutation.id)
   }
-  let source
-  try {
-    source = fs.readFileSync(target, 'utf8')
-  } catch (error) {
-    throw new Error('mutation file not found: ' + mutation.file + ' (' + String(error?.message ?? error) + ')')
-  }
+  const source = fs.readFileSync(target, 'utf8')
   const occurrences = source.split(mutation.find).length - 1
   if (occurrences === 0) throw new Error('mutation marker not found in ' + mutation.file + ': ' + mutation.id)
   if (occurrences > 1) {
@@ -209,13 +199,13 @@ function detailOf (result) {
   return 'exit ' + result.status + ': ' + lastLine.slice(0, 240)
 }
 
-function auditMutation (mutation, { root = ROOT, timeoutMs = 120_000 } = {}) {
+function auditMutation (mutation, { root, timeoutMs }) {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'monoplayer-seeded-bug-audit-'))
   try {
     copyWorkspace({ root, destination: workspace, testFile: mutation.expectedTest })
     const baseline = runExpectedTest(mutation, workspace, timeoutMs)
     const baselineOutcome = baseline.error ? 'error' : namedOutcome(baseline, mutation.expectedTestName)
-    if (baseline.error || baseline.status !== 0 || baselineOutcome !== 'pass') {
+    if (baseline.status !== 0 || baselineOutcome !== 'pass') {
       return resultOf(mutation, 'invalid', 'baseline expected test did not pass before mutation: ' + baselineOutcome + ' (' + detailOf(baseline) + ')')
     }
     try {

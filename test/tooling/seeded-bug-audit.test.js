@@ -27,8 +27,20 @@ function makeFixture (prefix, testFile, testLines) {
   return { root, source }
 }
 
+// One complete fixture mutation for the audit cases, with the fixture test defaults.
+function fixtureMutation (overrides) {
+  return {
+    bugClass: 'fixture mutation',
+    expectedTest: 'test/sample.test.js',
+    expectedTestName: 'value is one',
+    file: 'src/sample.js',
+    find: 'export const value = 1',
+    replace: 'export const value = 2',
+    ...overrides
+  }
+}
+
 test('seeded-bug audit: names mutations covering the required bug classes', () => {
-  assert.ok(MUTATIONS.length >= 3, 'the audit needs at least three named mutations')
   const ids = MUTATIONS.map(mutation => mutation.id)
   assert.equal(new Set(ids).size, ids.length, 'every mutation has its own id: ' + ids.join(', '))
   assert.deepEqual(
@@ -40,8 +52,6 @@ test('seeded-bug audit: names mutations covering the required bug classes', () =
   for (const mutation of MUTATIONS) {
     assert.equal(typeof mutation.id, 'string')
     assert.ok(mutation.id.length > 0)
-    assert.equal(typeof mutation.bugClass, 'string')
-    assert.ok(mutation.bugClass.length > 0, mutation.id + ' names its bug class')
     assert.match(mutation.expectedTest, /^test\/.+\.test\.js$/, mutation.id + ' names its test file')
     const testSource = fs.readFileSync(path.join(ROOT, mutation.expectedTest), 'utf8')
     assert.ok(testSource.includes(mutation.expectedTestName),
@@ -65,9 +75,7 @@ test('seeded-bug audit: applies a mutation only to a temporary copy', () => {
 
   applyMutation(spec, workspace)
   const after = fs.readFileSync(target, 'utf8')
-  assert.notEqual(after, before, 'the temporary copy changed')
-  assert.ok(after.includes(spec.replace), 'the replacement is in the copy')
-  assert.equal(after.split(spec.find).length - 1, 0, 'the original line is gone from the copy')
+  assert.equal(after, before.replace(spec.find, () => spec.replace), 'the replacement is in the copy')
   assert.equal(fs.readFileSync(sourceFile, 'utf8'), before, 'the working tree is untouched')
   assert.throws(() => applyMutation(spec, ROOT), /working tree/,
     'the repository root is refused')
@@ -91,9 +99,6 @@ test('seeded-bug audit: refuses a symlink that resolves outside the workspace', 
 
   const spec = {
     id: 'linked-source',
-    bugClass: 'fixture mutation',
-    expectedTest: 'test/sample.test.js',
-    expectedTestName: 'value is one',
     file: 'src/sample.js',
     find: 'export const value = 1',
     replace: 'export const value = 2'
@@ -113,16 +118,10 @@ test('seeded-bug audit: reports killed, survived, and invalid with the report sh
     ''
   ])
 
-  const base = {
-    bugClass: 'fixture mutation',
-    expectedTest: 'test/sample.test.js',
-    expectedTestName: 'value is one',
-    file: 'src/sample.js'
-  }
   const mutations = [
-    { ...base, id: 'kill-value', find: 'export const value = 1', replace: 'export const value = 2' },
-    { ...base, id: 'survive-value', find: 'export const value = 1', replace: 'export const value = 1 // still one' },
-    { ...base, id: 'missing-marker', find: 'export const value = 99', replace: 'export const value = 2' }
+    fixtureMutation({ id: 'kill-value' }),
+    fixtureMutation({ id: 'survive-value', replace: 'export const value = 1 // still one' }),
+    fixtureMutation({ id: 'missing-marker', find: 'export const value = 99' })
   ]
 
   const report = audit({ root, mutations })
@@ -158,15 +157,11 @@ test('seeded-bug audit: reports a timed-out test as invalid', () => {
     ''
   ])
 
-  const mutation = {
+  const mutation = fixtureMutation({
     id: 'slow-case',
-    bugClass: 'fixture mutation',
     expectedTest: 'test/slow.test.js',
-    expectedTestName: 'slow case',
-    file: 'src/sample.js',
-    find: 'export const value = 1',
-    replace: 'export const value = 2'
-  }
+    expectedTestName: 'slow case'
+  })
   const report = audit({ root, mutations: [mutation], timeoutMs: 50 })
   assert.equal(report.results[0].status, 'invalid')
   assert.match(report.results[0].detail, /timed out/)
