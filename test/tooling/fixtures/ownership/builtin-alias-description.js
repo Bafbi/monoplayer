@@ -1,0 +1,13 @@
+// Clean fixture for #1242: an aliased built-in mutation with an unlisted key is not a finding.
+import { createClaims as makeBoard } from '../../../../src/core/claims.js'
+
+export function describe (handler) {
+  const board = makeBoard()
+  const set = Reflect.set
+  set(board, 'description', handler)
+  const define = Object.defineProperty
+  define(board, 'description', { value: handler })
+  const assign = Object.assign
+  assign(board, { description: handler })
+  return board
+}

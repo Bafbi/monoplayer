@@ -270,7 +270,7 @@ test('#1242 destructuring from an origin or namespace resolves and unresolved pr
 
   const unresolved = FIXTURES + '/destructured-unresolved.js'
   const unresolvedFindings = lintText(unresolved)
-  assert.equal(unresolvedFindings.length, 2, 'both unresolved projections fail closed: ' + JSON.stringify(unresolvedFindings))
+  assert.equal(unresolvedFindings.length, 3, 'known origin and namespace projections fail closed: ' + JSON.stringify(unresolvedFindings))
   for (const finding of unresolvedFindings) {
     assert.match(finding.message, new RegExp(unresolved + ':' + finding.line))
   }
@@ -285,6 +285,33 @@ test('#1242 a key reassigned by destructuring fails closed', () => {
     assert.match(finding.message, /recording or releasing a claim/)
     assert.match(finding.message, /mutates/)
   }
+})
+
+test('#1242 computed destructuring resolves static keys and fails closed on a known origin', () => {
+  const file = FIXTURES + '/computed-destructuring.js'
+  const findings = lintText(file)
+  assert.equal(findings.length, 3, 'static origin, static namespace and dynamic origin are refused: ' + JSON.stringify(findings))
+  for (const finding of findings) {
+    assert.match(finding.message, new RegExp(file + ':' + finding.line))
+  }
+  assert.equal(findings.filter(finding => /recording or releasing a claim/.test(finding.message)).length, 2)
+  assert.equal(findings.filter(finding => /writing a raw frame to a front client/.test(finding.message)).length, 1)
+})
+
+test('#1242 computed and aliased built-in mutation helpers are refused', () => {
+  const file = FIXTURES + '/builtin-alias-mutation.js'
+  const findings = lintText(file)
+  assert.equal(findings.length, 6, 'all six built-in mutation calls are refused: ' + JSON.stringify(findings))
+  for (const finding of findings) {
+    assert.match(finding.message, new RegExp(file + ':' + finding.line))
+    assert.match(finding.message, /recording or releasing a claim/)
+    assert.match(finding.message, /mutates/)
+  }
+  assert.deepEqual(lintText(FIXTURES + '/builtin-alias-description.js'), [])
+})
+
+test('#1242 destructuring from an unrelated receiver is not a finding', () => {
+  assert.deepEqual(lintText(FIXTURES + '/unrelated-destructuring.js'), [])
 })
 
 test('#1242 namespace aliases resolve to the operation and its factory', () => {

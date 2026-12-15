@@ -21,8 +21,9 @@
 // the exclusions listed below.
 //
 // The limit is intra-file. The rule cannot know the origin of an object handed
-// in as a parameter without interprocedural analysis. It does not resolve
-// computed property access.
+// in as a parameter without interprocedural analysis. Computed property access
+// and computed destructuring resolve when the key is static and fail closed on
+// a known origin or namespace otherwise.
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -136,13 +137,6 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
       name: origin.factory.name,
       label: origin.label
     }))
-  const methodCandidates = [...originDefs.values()].flatMap(def =>
-    Object.keys(def.methods ?? {}).map(method => ({
-      method,
-      entry: def.entry,
-      symbol: def.label + '.' + method
-    })))
-
   return {
     meta: {
       type: 'problem',
@@ -229,17 +223,20 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
         return null
       }
 
-      const destructuredKey = (pattern, variableName) => {
+      const destructuredBinding = (pattern, variableName) => {
         for (const property of pattern.properties) {
-          if (property.type !== 'Property' || property.computed) continue
+          if (property.type !== 'Property') continue
           let local = property.value
           if (local.type === 'AssignmentPattern') local = local.left
           if (local.type !== 'Identifier' || local.name !== variableName) continue
-          const key = propertyKey(property.key)
-          if (key !== null) return key
+          const key = property.computed ? expressionKey(property.key) : propertyKey(property.key)
+          return { key }
         }
         return null
       }
+
+      const destructuredKey = (pattern, variableName) =>
+        destructuredBinding(pattern, variableName)?.key ?? null
 
       const patternPath = (root, target) => {
         if (root === target) return []
@@ -247,8 +244,8 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
         if (root.type === 'AssignmentPattern') return patternPath(root.left, target)
         if (root.type === 'ObjectPattern') {
           for (const property of root.properties) {
-            if (property.type !== 'Property' || property.computed) return null
-            const key = propertyKey(property.key)
+            if (property.type !== 'Property') return null
+            const key = property.computed ? expressionKey(property.key) : propertyKey(property.key)
             if (key === null) return null
             const rest = patternPath(property.value, target)
             if (rest !== null) return [key, ...rest]
@@ -289,11 +286,12 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
             if (current?.type !== 'ObjectExpression') return memberProjection(current, segment)
             let found = null
             for (const property of current.properties) {
-              if (property.type !== 'Property' || property.computed) {
+              if (property.type !== 'Property') {
                 found = null
                 break
               }
-              if (propertyKey(property.key) === segment) {
+              const key = property.computed ? expressionKey(property.key) : propertyKey(property.key)
+              if (key === segment) {
                 found = property.value
                 break
               }
@@ -339,12 +337,14 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
         return expressions
       }
 
-      const destructuredKeysOfVariable = variable => {
-        const keys = []
+      const destructuredProjectionsOfVariable = variable => {
+        const projections = []
         for (const def of variable.defs) {
           if (def.type !== 'Variable' || def.node?.id?.type !== 'ObjectPattern') continue
-          const key = destructuredKey(def.node.id, variable.name)
-          if (key !== null) keys.push(key)
+          const declarator = def.node
+          if (declarator.init === null || declarator.init === undefined) continue
+          const binding = destructuredBinding(declarator.id, variable.name)
+          if (binding !== null) projections.push({ key: binding.key, receiver: declarator.init })
         }
         for (const reference of variable.references) {
           if (!reference.isWrite()) continue
@@ -352,11 +352,11 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
           while (node.parent && node.parent.type !== 'AssignmentExpression') node = node.parent
           const assignment = node.parent
           if (assignment?.type !== 'AssignmentExpression' || assignment.left === reference.identifier) continue
-          const path = patternPath(assignment.left, reference.identifier)
-          if (path === null || path.length !== 1 || typeof path[0] !== 'string') continue
-          keys.push(path[0])
+          if (assignment.left.type !== 'ObjectPattern') continue
+          const binding = destructuredBinding(assignment.left, variable.name)
+          if (binding !== null) projections.push({ key: binding.key, receiver: assignment.right })
         }
-        return keys
+        return projections
       }
 
       const namespaceOfVariable = (variable, seen = new Set()) => {
@@ -590,12 +590,34 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
         return variable === null || variable.defs.length === 0
       }
 
+      const builtinTargetOfExpression = (expression, seen = new Set()) => {
+        if (expression === null || expression === undefined) return null
+        if (expression.type === 'ChainExpression') return builtinTargetOfExpression(expression.expression, seen)
+        if (expression.type === 'Identifier') {
+          const variable = variableFor(expression)
+          if (variable === null || seen.has(variable)) return null
+          const nextSeen = new Set(seen)
+          nextSeen.add(variable)
+          for (const value of valueExpressions(variable)) {
+            const result = builtinTargetOfExpression(value, nextSeen)
+            if (result !== null) return result
+          }
+          return null
+        }
+        if (expression.type !== 'MemberExpression') return null
+        const method = memberKey(expression)
+        if (method === null) return null
+        if (isBuiltin(expression.object, 'Object')) return { object: 'Object', method }
+        if (isBuiltin(expression.object, 'Reflect')) return { object: 'Reflect', method }
+        return null
+      }
+
       const objectKeys = node => {
         if (node?.type !== 'ObjectExpression') return null
         const keys = []
         for (const property of node.properties) {
-          if (property.type !== 'Property' || property.computed) return null
-          const key = propertyKey(property.key)
+          if (property.type !== 'Property') return null
+          const key = property.computed ? expressionKey(property.key) : propertyKey(property.key)
           if (key === null) return null
           keys.push(key)
         }
@@ -603,12 +625,12 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
       }
 
       const originMutationCall = (callee, args) => {
-        if (callee.type !== 'MemberExpression' || callee.computed ||
-          callee.object.type !== 'Identifier' || callee.property.type !== 'Identifier') return null
-        const method = callee.property.name
-        const objectCall = isBuiltin(callee.object, 'Object') &&
+        const target = builtinTargetOfExpression(callee)
+        if (target === null) return null
+        const method = target.method
+        const objectCall = target.object === 'Object' &&
           (method === 'assign' || method === 'defineProperty' || method === 'defineProperties')
-        const reflectCall = isBuiltin(callee.object, 'Reflect') && method === 'set'
+        const reflectCall = target.object === 'Reflect' && method === 'set'
         if (!objectCall && !reflectCall) return null
         const origin = originOfExpression(args[0])
         if (origin === null) return null
@@ -723,19 +745,51 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
               }
               if (target !== null) continue
               const candidates = new Map()
-              for (const key of destructuredKeysOfVariable(variable)) {
-                for (const candidate of methodCandidates) {
-                  if (candidate.method === key) {
-                    candidates.set(candidate.entry.operation + '|' + candidate.symbol, candidate)
+              for (const projection of destructuredProjectionsOfVariable(variable)) {
+                const receiverOrigin = originOfExpression(projection.receiver)
+                if (receiverOrigin !== null) {
+                  const def = originDefs.get(receiverOrigin)
+                  if (def !== undefined) {
+                    const methods = def.methods ?? {}
+                    const key = projection.key
+                    if (key !== null && Object.hasOwn(methods, key)) {
+                      candidates.set(def.entry.operation + '|' + def.label + '.' + key, {
+                        entry: def.entry,
+                        symbol: def.label + '.' + key
+                      })
+                    } else {
+                      const symbol = def.label + '.' + (key ?? '[...]')
+                      candidates.set(def.entry.operation + '|' + symbol, {
+                        entry: def.entry,
+                        symbol
+                      })
+                    }
                   }
+                  continue
                 }
-                for (const plain of plainTargets) {
-                  if (plain.symbol === key) {
-                    candidates.set(plain.entry.operation + '|' + plain.symbol, {
-                      entry: plain.entry,
-                      symbol: plain.symbol
+                const namespace = namespaceMember(projection.receiver)
+                if (namespace === null) continue
+                if (projection.key !== null) {
+                  const target = targetFor(namespace.module, projection.key)
+                  if (target !== null) {
+                    candidates.set(target.entry.operation + '|' + target.symbol, {
+                      entry: target.entry,
+                      symbol: target.symbol
                     })
+                    continue
                   }
+                  const factory = factoryIndex.find(item =>
+                    item.module === namespace.module && item.name === projection.key)
+                  if (factory !== undefined) continue
+                }
+                const entries = manifest.filter(entry =>
+                  entry.owner === namespace.module ||
+                  (entry.origins ?? []).some(origin => origin.factory?.module === namespace.module))
+                for (const entry of entries) {
+                  candidates.set(entry.operation + '|' + namespace.module, {
+                    entry,
+                    symbol: namespace.module
+                  })
                 }
               }
               for (const reference of variable.references) {
