@@ -201,6 +201,40 @@ test('#1245 a close during an opening round settles its queued write once across
   }, { onPhase: change => phases.push(change) })
 })
 
+test('#1245 a write queued from the opening callback settles once as refused on disposal', async () => {
+  let lane = null
+  let queuedReceipt = null
+  let settled = 0
+  let final = null
+  await withDriverLane(async ({ leg }) => {
+    lane = leg
+    assert.equal(leg.startReconfiguration({ reason: 'callback' }).started, true)
+    assert.notEqual(queuedReceipt, null, 'the opening callback queued a write')
+    assert.deepEqual({ outcome: queuedReceipt.outcome, reason: queuedReceipt.reason },
+      { outcome: 'queued', reason: null })
+    await leg.close()
+    assert.equal(settled, 1, 'disposal settled the queued write once')
+    assert.deepEqual(final, { outcome: 'refused', reason: 'disposed' })
+    assert.deepEqual({ outcome: queuedReceipt.outcome, reason: queuedReceipt.reason },
+      { outcome: 'refused', reason: 'disposed' })
+  }, {
+    onPhase: change => {
+      if (change.event !== 'open_round' || lane === null) return
+      queuedReceipt = lane.writeRaw(
+        FEATURE_FLAGS_BUFFER,
+        { state: 'configuration', name: 'feature_flags' },
+        {
+          outcomes: true,
+          onSettle: receipt => {
+            settled++
+            final = { outcome: receipt.outcome, reason: receipt.reason }
+          }
+        }
+      )[0]
+    }
+  })
+})
+
 test('#1245 cached replay stops on disposal and sends no finish to the writer', () => {
   let closed = false
   const written = []

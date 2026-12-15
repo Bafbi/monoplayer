@@ -176,6 +176,26 @@ test('#1245 the queue is only accepted while the round opens, and overflow names
   assert.equal(phase.phase, P.CONFIGURING)
 })
 
+test('#1245 a write queued from the opening callback stays in the queue until disposal', () => {
+  const clock = timerClock()
+  const entry = { name: 'from_opening_callback' }
+  let phase = null
+  let queued = null
+  phase = createConnectionPhase({
+    clock,
+    onPhase: change => {
+      if (change.event === 'open_round') queued = phase.write(entry)
+    }
+  })
+  recordToPlay(phase)
+  assert.equal(phase.openRound(), true)
+  assert.equal(queued.outcome, 'queued', 'the opening callback queued on the round it opened')
+  assert.equal(phase.queueLength, 1)
+  const closed = phase.dispose()
+  assert.deepEqual(closed.queued, [entry], 'disposal returns the callback queued write')
+  assert.deepEqual(phase.dispose().queued, [], 'and a second dispose settles nothing again')
+})
+
 test('#1245 draining the queue without disposing leaves the phase and timers open', () => {
   const clock = timerClock()
   const phase = recordToPlay(createConnectionPhase({ clock }))

@@ -111,12 +111,14 @@ export function createConnectionPhase ({
 
   function openRound () {
     if (!canOpenRound()) return false
-    transition('open_round')
+    // Reset the round state before the transition callback runs: the opening
+    // callback can submit a write, and it belongs to this round's queue.
     roundKind = 'reconfiguration'
     queue = []
     queueClosed = false
     overflowDropped = 0
     overflowLogged = false
+    transition('open_round')
     return true
   }
 
