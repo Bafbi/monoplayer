@@ -2552,6 +2552,8 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     // sockets that never speak. This rig is the cap's with a millisecond deadline
     // instead of a cap of one: the same silent socket, and a real attach beside
     // it that the deadline must not cut.
+    // #1280: 250 ms is a real expiry with room for a loaded host (the leg's own
+    // test uses 60 ms for this timer), and the survival wait below spans 2x it.
     const deadlineMs = 250
     deadlineFront = createOfflineFrontLeg({
       host: '127.0.0.1',

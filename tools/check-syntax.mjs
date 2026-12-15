@@ -7,7 +7,7 @@
 // ESM uses vm.SourceTextModule and CJS uses vm.compileFunction, so both module
 // systems keep the parse behaviour Node gives them: a .mjs file is a module, a
 // .cjs file is CommonJS, and a .js file follows the nearest package.json's
-// `type`, defaulting to CommonJS when there is none. Call it with
+// `type`, defaulting to CommonJS when there is no package file. Call it with
 // --experimental-vm-modules (and --disable-warning=ExperimentalWarning for clean
 // output). Every file produces one error line on failure, and no file is skipped.
 import fs from 'node:fs'
@@ -16,7 +16,7 @@ import vm from 'node:vm'
 import { pathToFileURL } from 'node:url'
 
 const SOURCE = /\.(?:js|mjs|cjs)$/
-export const DEFAULT_ROOTS = ['src', 'test', 'tools']
+const DEFAULT_ROOTS = ['src', 'test', 'tools']
 
 function moduleTypeOf (file) {
   const ext = path.extname(file)
@@ -26,12 +26,16 @@ function moduleTypeOf (file) {
   for (;;) {
     const pkg = path.join(dir, 'package.json')
     if (fs.existsSync(pkg)) {
+      let parsed
       try {
-        const type = JSON.parse(fs.readFileSync(pkg, 'utf8')).type
-        if (type === 'module') return 'module'
-        if (type === 'commonjs') return 'commonjs'
-      } catch { /* an unreadable nearest package still decides by its absence of type */ }
-      return 'commonjs'
+        parsed = JSON.parse(fs.readFileSync(pkg, 'utf8'))
+      } catch (error) {
+        throw new Error('cannot read ' + pkg + ': ' + String(error?.message ?? error))
+      }
+      const type = parsed?.type
+      if (type === 'module') return 'module'
+      if (type === undefined || type === 'commonjs') return 'commonjs'
+      throw new Error('unsupported package type ' + JSON.stringify(type) + ' in ' + pkg)
     }
     const parent = path.dirname(dir)
     if (parent === dir) return 'commonjs'
@@ -39,7 +43,7 @@ function moduleTypeOf (file) {
   }
 }
 
-export function filesUnder (root) {
+function filesUnder (root) {
   const found = []
   if (!fs.existsSync(root)) return found
   const stat = fs.statSync(root)
@@ -52,7 +56,7 @@ export function filesUnder (root) {
   return found
 }
 
-export function checkFile (file) {
+function checkFile (file) {
   const source = fs.readFileSync(file, 'utf8')
   // Node accepts a hashbang on the first line of a script or module; both vm
   // constructors expect that line to be a comment instead.
@@ -67,7 +71,7 @@ export function checkFile (file) {
   }
 }
 
-export function checkSyntax ({ roots = DEFAULT_ROOTS } = {}) {
+function checkSyntax (roots) {
   const files = roots.flatMap(filesUnder).sort()
   const errors = []
   for (const file of files) {
@@ -80,9 +84,9 @@ export function checkSyntax ({ roots = DEFAULT_ROOTS } = {}) {
   return { files, errors }
 }
 
-export function main (argv = []) {
+function main (argv = []) {
   const roots = argv.length > 0 ? argv : DEFAULT_ROOTS
-  const { errors } = checkSyntax({ roots })
+  const { errors } = checkSyntax(roots)
   for (const { file, message } of errors) process.stderr.write(file + ': ' + message + '\n')
   return errors.length === 0 ? 0 : 1
 }

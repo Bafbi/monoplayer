@@ -51,8 +51,7 @@ test('the unit rung runs every test directory except the spike', () => {
 test('the lint rung syntax-checks src, test, and tools in one process', () => {
   const lint = tasks.get('lint')
 
-  assert.match(lint.body, /node .*tools\/check-syntax\.mjs/, 'lint runs the syntax checker')
-  assert.doesNotMatch(lint.body, /xargs -0 -n1 node --check/, 'no process per file')
+  assert.match(lint.body, /node .*tools\/check-syntax\.mjs\s+&&/, 'lint runs the checker with its default roots')
   assert.doesNotMatch(lint.body, /node --check/, 'syntax parsing is one Node process')
 })
 

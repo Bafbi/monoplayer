@@ -9,12 +9,12 @@ import { fileURLToPath } from 'node:url'
 import { tempRoot } from '../support/temp.js'
 
 const TOOL = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'tools', 'check-syntax.mjs')
-const run = (...args) => spawnSync(process.execPath, [
+const runIn = (cwd, ...args) => spawnSync(process.execPath, [
   '--disable-warning=ExperimentalWarning',
   '--experimental-vm-modules',
   TOOL,
   ...args
-], { encoding: 'utf8' })
+], { encoding: 'utf8', cwd })
 const write = (dir, name, body) => {
   fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true })
   fs.writeFileSync(path.join(dir, name), body)
@@ -30,21 +30,24 @@ test('check-syntax accepts ESM, CJS, and a vendor script in one process', () => 
   write(dir, 'src/legacy/script.js', 'const one = 1\nmodule.exports = one\n')
   write(dir, 'tools/script.cjs', 'return;\n')
 
-  const result = run(dir)
+  const result = runIn(dir)
   assert.equal(result.status, 0, result.stderr)
 })
 
-test('check-syntax fails on ESM, CJS, and ignored vendor syntax errors, naming each file', () => {
+test('check-syntax fails on ESM, CJS, ignored vendor, and bad package syntax errors, naming each file', () => {
   const dir = tempRoot('monoplayer-syntax-bad-')
   write(dir, 'package.json', JSON.stringify({ type: 'module' }))
   write(dir, 'src/bad.mjs', 'export const broken = ;\n')
   write(dir, 'src/legacy/package.json', JSON.stringify({ type: 'commonjs' }))
   write(dir, 'src/legacy/bad.js', 'const broken = ;\n')
   write(dir, 'src/panel/public/vendor/bad.min.js', 'function () {\n')
+  write(dir, 'src/broken/package.json', '{ not json\n')
+  write(dir, 'src/broken/file.js', 'export const ok = 1\n')
 
-  const result = run(dir)
+  const result = runIn(dir, dir)
   assert.equal(result.status, 1, result.stderr)
   assert.match(result.stderr, /bad\.mjs:/, 'the ESM file is named')
   assert.match(result.stderr, /bad\.js:/, 'the CJS file is named')
   assert.match(result.stderr, /bad\.min\.js:/, 'the ignored vendor file is not skipped')
+  assert.match(result.stderr, /broken\/file\.js: cannot read .*broken\/package\.json/, 'a malformed package file fails instead of guessing CJS')
 })

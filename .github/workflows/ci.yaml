@@ -1,9 +1,9 @@
 # Default gate from mise.toml: `mise run check`.
 #
-# A pull request runs this workflow directly. A push to main runs it once, through
-# image.yaml's `workflow_call` call before the image build, so the same commit is
-# never gated twice (#1280). A deploy branch push is bot-written from an
-# already-green main and runs no gate of its own.
+# A pull request runs this workflow directly. A main push that image.yaml does not
+# ignore runs it once, through image.yaml's `workflow_call` call before the image
+# build, so such a commit is never gated twice (#1280). A deploy branch push is
+# bot-written from an already-green main and runs no gate of its own.
 
 name: ci
 

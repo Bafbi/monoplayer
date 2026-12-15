@@ -139,6 +139,31 @@ test('#261 a body nobody claims stays down when its session faults, and arms no 
   assert.equal(s.state, STATES.WARM)
 })
 
+test('#261 a body whose claim is held still reconnects, and stops when the claim goes', () => {
+  const clock = fakeClock()
+  let claimed = true
+  const s = createSession({ clock, reconnectDelayMs: 1000, claimHeld: () => claimed })
+  s.backendLogin({}); s.warmComplete({})
+  s.detach({ reason: 'player_quit' })
+
+  // Nobody is attached, and a claim is held: this is #295's parked claimant, and
+  // the body is kept for it exactly as it was before this rule.
+  const outcome = s.backendDown({ reason: 'body_fault' })
+  assert.equal(s.state, STATES.RECONNECTING)
+  assert.equal(outcome.scheduled, true)
+  assert.equal(clock.pending, 1)
+
+  // The claim ends while the retry is pending. The retry that fires has no body
+  // to come back to, so the attempt it spends is the last one.
+  claimed = false
+  clock.tick(1000)
+  assert.equal(s.state, STATES.BOOT)
+  const failed = s.backendDown({ reason: 'connection_refused' })
+  assert.equal(s.state, STATES.DOWN)
+  assert.equal(failed.scheduled, false)
+  assert.equal(clock.pending, 0)
+})
+
 test('#261 a lane with no claim board keeps today\'s reconnect contract', () => {
   const clock = fakeClock()
   const s = createSession({ clock, reconnectDelayMs: 1000 })
