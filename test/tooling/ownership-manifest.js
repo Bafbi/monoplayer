@@ -646,7 +646,35 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
           if (node.operator === 'delete') reportOrigin(node.argument, 'mutates')
         },
         ExportNamedDeclaration (node) {
-          if (node.source === null || node.source === undefined) return
+          if (node.source === null || node.source === undefined) {
+            for (const specifier of node.specifiers) {
+              if (specifier.type !== 'ExportSpecifier') continue
+              const local = specifier.local
+              if (local?.type !== 'Identifier') continue
+              const variable = variableFor(local)
+              if (variable === null) continue
+              let info = importInfoOfVariable(variable)
+              if (info === null) {
+                for (const value of variableValues(variable)) {
+                  if (value.type !== 'Identifier') continue
+                  const imported = variableFor(value)
+                  info = imported === null ? null : importInfoOfVariable(imported)
+                  if (info !== null) break
+                }
+              }
+              if (info === null) continue
+              if (info.kind === 'operation') {
+                report(specifier, info.target.entry, info.target.symbol, 're-exports', true)
+              } else if (info.kind === 'factory') {
+                report(specifier, info.def.entry, info.def.label, 're-exports', true)
+              } else {
+                for (const entry of moduleEntries(info.module)) {
+                  report(specifier, entry, entry.owner, 're-exports', true)
+                }
+              }
+            }
+            return
+          }
           const module = resolveModule(node.source.value)
           if (module === null) return
           for (const specifier of node.specifiers) {

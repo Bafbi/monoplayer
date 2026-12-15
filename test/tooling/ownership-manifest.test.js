@@ -512,6 +512,16 @@ test('#1242 re-exporting a guarded factory is refused even from an owner file', 
     /re-exports/.test(finding.message)), JSON.stringify(findings))
 })
 
+test('#1242 an owner file cannot locally re-export an imported guarded factory', () => {
+  const file = FIXTURES + '/reexport-local-from-owner.js'
+  const text = fs.readFileSync(path.join(ROOT, file), 'utf8')
+  const findings = lintText('src/legs/live-front.js', text)
+  assert.ok(findings.length >= 1, 'the local factory re-export is refused from the owner file: ' + JSON.stringify(findings))
+  assert.ok(findings.some(finding =>
+    /recording or releasing a claim/.test(finding.message) &&
+    /re-exports/.test(finding.message)), JSON.stringify(findings))
+})
+
 test('#1242 re-exporting guarded symbols and factories is refused', () => {
   const file = FIXTURES + '/reexport.js'
   const findings = lintText(file)
