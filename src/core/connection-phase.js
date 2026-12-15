@@ -82,7 +82,7 @@ export function createConnectionPhase ({
   let deadlineHandle = null
   let keepAliveHandle = null
 
-  function transition (event, beforeReport = null) {
+  function transition (event) {
     const edges = CONNECTION_TRANSITIONS[event]
     if (edges === undefined) {
       throw new TypeError('unknown connection transition ' + JSON.stringify(event))
@@ -93,9 +93,7 @@ export function createConnectionPhase ({
     }
     const from = phase
     phase = to
-    const change = { from, to, event, generation }
-    beforeReport?.(change)
-    onPhase?.(change)
+    onPhase?.({ from, to, event, generation })
     return { transitioned: true, from, to, event }
   }
 
@@ -124,15 +122,12 @@ export function createConnectionPhase ({
     return true
   }
 
-  function acknowledge ({ beforeTransition = null, beforeReport = null } = {}) {
+  function acknowledge ({ beforeTransition = null } = {}) {
     if (phase !== P.OPENING || queueClosed) {
       return { acknowledged: false, entries: [], dropped: 0 }
     }
     if (beforeTransition !== null && typeof beforeTransition !== 'function') {
       throw new TypeError('beforeTransition must be null or a function')
-    }
-    if (beforeReport !== null && typeof beforeReport !== 'function') {
-      throw new TypeError('beforeReport must be null or a function')
     }
     // The writer switches its state before the transition reports configuring to
     // the callback, so a frame chosen inside that callback sees the new state. A
@@ -142,7 +137,7 @@ export function createConnectionPhase ({
     const dropped = overflowDropped
     queue = []
     queueClosed = false
-    transition('acknowledge', change => beforeReport?.({ ...change, entries, dropped }))
+    transition('acknowledge')
     return { acknowledged: true, entries, dropped }
   }
 

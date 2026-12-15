@@ -438,6 +438,81 @@ test('#1245 an acknowledgment callback write follows frames already queued', asy
   })
 })
 
+test('#1245 a queued finish keeps the acknowledge phase reports consecutive', async () => {
+  const phases = []
+  await withDriverLane(async ({ leg }) => {
+    assert.equal(leg.startReconfiguration({ reason: 'finish_queue' }).started, true)
+    let settled = 0
+    let final = null
+    const receipt = leg.writeRaw(
+      FINISH_CONFIGURATION,
+      { state: 'configuration', name: 'finish_configuration' },
+      {
+        outcomes: true,
+        onSettle: settledReceipt => {
+          settled++
+          final = { outcome: settledReceipt.outcome, reason: settledReceipt.reason }
+        }
+      }
+    )[0]
+    assert.deepEqual({ outcome: receipt.outcome, reason: receipt.reason }, { outcome: 'queued', reason: null })
+    await settleUntil(() => settled === 1, 'the queued finish to flush')
+    assert.deepEqual(final, { outcome: 'written', reason: null })
+    const opening = phases.findIndex(change => change.event === 'open_round')
+    assert.ok(opening >= 0, 'the round opening was reported')
+    const after = phases.slice(opening)
+    for (let i = 1; i < after.length; i++) {
+      assert.equal(after[i].from, after[i - 1].to,
+        `phase reports are consecutive at ${i}: ${after.map(c => c.from + '->' + c.to).join(', ')}`)
+    }
+    const acknowledged = after.findIndex(change => change.event === 'acknowledge')
+    const finished = after.findIndex(change => change.event === 'finish')
+    assert.ok(acknowledged >= 0 && finished > acknowledged,
+      'the configuring report precedes the finish report: ' + after.map(c => c.event).join(', '))
+  }, { onPhase: change => phases.push(change) })
+})
+
+test('#1245 a rejected queued frame closes after acknowledge and reports nothing later', async () => {
+  const phases = []
+  let reject = false
+  await withDriverLane(async ({ leg }) => {
+    reject = true
+    assert.equal(leg.startReconfiguration({ reason: 'reject_queue' }).started, true)
+    let settled = 0
+    let final = null
+    const receipt = leg.writeRaw(
+      FEATURE_FLAGS_BUFFER,
+      { state: 'configuration', name: 'feature_flags' },
+      {
+        outcomes: true,
+        onSettle: settledReceipt => {
+          settled++
+          final = { outcome: settledReceipt.outcome, reason: settledReceipt.reason }
+        }
+      }
+    )[0]
+    assert.deepEqual({ outcome: receipt.outcome, reason: receipt.reason }, { outcome: 'queued', reason: null })
+    await settleUntil(() => settled === 1, 'the rejected queued frame to settle')
+    assert.deepEqual(final, { outcome: 'refused', reason: 'wire_rejected' })
+    const opening = phases.findIndex(change => change.event === 'open_round')
+    assert.ok(opening >= 0, 'the round opening was reported')
+    const after = phases.slice(opening)
+    assert.deepEqual(after.map(change => change.from + '->' + change.to),
+      ['play->opening', 'opening->configuring', 'configuring->closed'])
+    assert.equal(after.at(-1).event, 'close', 'no transition was reported after closed')
+    assert.equal(after.filter(change => change.event === 'close').length, 1)
+  }, {
+    onPhase: change => phases.push(change),
+    wireMode: 'throw',
+    wireCheck: payload => {
+      if (reject && payload.state === 'configuration' && payload.name === 'feature_flags') {
+        return { ok: false, code: 'leftover_bytes' }
+      }
+      return { ok: true }
+    }
+  })
+})
+
 test('#1245 spectate after close invokes no body callback or channel', async () => {
   let bodyCalls = 0
   await withPickerLane(async ({ leg, lines, connect }) => {

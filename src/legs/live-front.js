@@ -1205,7 +1205,8 @@ function createFrontLeg ({
       phase: newConnectionPhase(client),
       interceptor: null,
       loginAt: null,
-      channel: undefined
+      channel: undefined,
+      ackDeferred: null
     }
     clients.set(client, ctx)
     return ctx
@@ -3205,7 +3206,12 @@ function createFrontLeg ({
       client.state = 'play'
     } catch (error) {
       record(client, 'frontReconfigureStateFailed', { error: String(error?.message ?? error).slice(0, 200) })
-      ctx.phase.abortRound()
+      disposeConnection(client)
+      try {
+        client.end('reconfigure_state_failed')
+      } catch {
+        destroyQuietly(client)
+      }
       return { reconfigured: false }
     }
     ctx.phase.enterPlay()
@@ -3463,35 +3469,48 @@ function createFrontLeg ({
     return { flushed, dropped }
   }
 
+  // #1245: deferred callback writes wait behind the queued frames and see the
+  // phase the flush left behind, so a finish or disposal stays in order.
+  function replayDeferredWrites (client, entries) {
+    if (!Array.isArray(entries) || entries.length === 0) return
+    for (const entry of entries) {
+      let result
+      let error = null
+      try {
+        result = writeRawTo(client, entry.buffer, entry.meta, entry.path)
+      } catch (thrown) {
+        error = String(thrown?.message ?? thrown).slice(0, 200)
+        result = writeResult(client, WRITE_OUTCOMES.REFUSED, 'write_threw', error)
+        record(client, 'frontReconfigurationFlushFailed', {
+          name: entry.meta?.name ?? null,
+          error
+        })
+      }
+      settleQueuedReconfiguration(entry, result.outcome, result.reason ?? null, result.error ?? error)
+    }
+  }
+
   // The client acknowledged the play-state start_configuration, so the
   // configuration table is the one its connection now speaks.
   function acknowledgeReconfiguration (client) {
     const ctx = clients.get(client)
     if (!ctx?.phase?.opening) return { acknowledged: false }
-    let flushed = 0
-    let dropped = 0
-    let flushingEntries = null
+    const deferred = ctx.phase.queueLength > 0 ? [] : null
+    ctx.ackDeferred = deferred
     let pending
     try {
       pending = ctx.phase.acknowledge({
         // #1245: the writer switches to the configuration table before the
-        // acknowledge transition reports configuring to a callback. The queued
-        // frames flush through beforeReport, before that callback can write a
-        // finish frame ahead of them.
+        // acknowledge transition reports configuring to a callback.
         beforeTransition: () => {
           client.state = 'configuration'
-        },
-        beforeReport: ({ entries, dropped: droppedBefore = 0 }) => {
-          flushingEntries = entries
-          const result = flushQueuedReconfiguration(client, entries, droppedBefore)
-          flushed = result.flushed
-          dropped = result.dropped
         }
       })
     } catch (error) {
+      ctx.ackDeferred = null
       record(client, 'frontReconfigureStateFailed', { error: String(error?.message ?? error).slice(0, 200) })
       const queued = ctx.phase.drainQueue()
-      for (const entry of [...queued, ...(flushingEntries ?? [])]) {
+      for (const entry of [...queued, ...(deferred ?? [])]) {
         settleQueuedReconfiguration(entry, WRITE_OUTCOMES.REFUSED, 'state_failed')
       }
       disposeConnection(client)
@@ -3502,7 +3521,10 @@ function createFrontLeg ({
       }
       return { acknowledged: false }
     }
+    ctx.ackDeferred = null
     if (pending.acknowledged !== true) return { acknowledged: false }
+    const { flushed, dropped } = flushQueuedReconfiguration(client, pending.entries, pending.dropped)
+    replayDeferredWrites(client, deferred)
     record(client, 'frontReconfigurationAcknowledged', {
       username: client.username ?? null,
       flushedFrames: flushed,
@@ -3656,6 +3678,14 @@ function createFrontLeg ({
     const disposed = refuseDisposed(client)
     if (disposed !== null) return disposed
     const ctx = clients.get(client)
+    // #1245: while the acknowledgment callback runs, a write waits behind the
+    // queued frames so the phase reports stay in order and the callback cannot
+    // overtake them with a finish frame.
+    if (ctx?.ackDeferred != null) {
+      const receipt = writeResult(client, WRITE_OUTCOMES.QUEUED)
+      ctx.ackDeferred.push({ client, buffer, meta, path, receipt, onSettle, settled: false })
+      return receipt
+    }
     // #1151: the meta is required, and it is the first question the funnel asks. It sits above
     // the policy gate because that gate is the first check the meta feeds, and a write refused
     // here must not be answered by a check reading a state it never had.
