@@ -273,6 +273,26 @@ test('#1245 startReconfiguration refuses an ended connection before writing', as
   })
 })
 
+test('#1245 spectate after close invokes no body callback or channel', async () => {
+  let bodyCalls = 0
+  await withPickerLane(async ({ leg, lines, connect }) => {
+    leg.setSpectateBody(() => {
+      bodyCalls++
+      return { watching: true, body: SERVER }
+    })
+    connect()
+    await settleUntil(() => records(lines, 'pickerDialog').length === 1, 'the picker dialog')
+    const closing = leg.close()
+    const answer = leg.spectate({ username: NAME, body: SERVER, server: SERVER })
+    assert.equal(answer.watching, false)
+    assert.equal(answer.reason, 'no_client', 'a disposed connection is not selectable')
+    assert.equal(bodyCalls, 0, 'the disposed connection invoked no body callback')
+    assert.equal(records(lines, 'channelOpen').length, 0, 'and opened no channel')
+    assert.deepEqual(leg.channels, [])
+    await closing
+  })
+})
+
 test('#1245 a rejected finish reports no awaiting_finish transition to the body', async () => {
   const phases = []
   let rejectFinish = false
@@ -500,11 +520,11 @@ test('#1245 a late dial from a closed generation cannot touch the next connectio
 
     resolveDial({ connected: true, warm: true })
     await settleUntil(() => records(lines, 'pickerClaimAbandoned').length === 1, 'the late dial to be abandoned')
+    await settleUntil(() => records(lines, 'frontClientEnd').length === 1, 'the first connection to end')
     assert.equal(records(lines, 'pickerClaimRestored').length, 0, 'the late dial landed nothing')
     assert.equal(leg.metrics.claimLanded, 0)
     assert.deepEqual(leg.channels, [], 'no channel opened on the closed generation')
     assert.deepEqual(leg.claims, [], 'and no claim survived')
-    await settleUntil(() => records(lines, 'frontClientEnd').length === 1, 'the first connection to end')
 
     const second = connect()
     await settleUntil(() => records(lines, 'pickerDialog').length === 2, 'the second picker dialog')

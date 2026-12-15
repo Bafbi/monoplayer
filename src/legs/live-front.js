@@ -2734,9 +2734,6 @@ function createFrontLeg ({
   // it first", "wait" and "this lane is not serving it" ask for different things.
   function landSpectator (client, { body = null, server = null } = {}) {
     const named = server ?? body
-    const answer = spectateBodyHandler === null
-      ? { watching: false, reason: 'no_spectator_sink' }
-      : spectateBodyHandler({ body, server: named, name: client.username ?? null })
     // #435: every branch below refuses through here, so the reason the client is
     // told is the reason the record carries and the reason the map counts. Before
     // this, only the core's refusal was counted: a Spectate refused after the
@@ -2762,6 +2759,12 @@ function createFrontLeg ({
       })
       return { watching: false, reason, text }
     }
+    // #1245: a disposed connection reaches no body callback or channel. The
+    // public lookup excludes it too; this guard covers a click that races close.
+    if (isConnectionDisposed(client)) return refused('finish_failed')
+    const answer = spectateBodyHandler === null
+      ? { watching: false, reason: 'no_spectator_sink' }
+      : spectateBodyHandler({ body, server: named, name: client.username ?? null })
     if (answer?.watching !== true) return refused(answer?.reason ?? 'unwatchable')
     const channel = openChannel(client, {
       role: CHANNEL_ROLES.SPECTATOR,
@@ -3714,10 +3717,11 @@ function createFrontLeg ({
       // phase. The notification follows the successful write, so a rejected or
       // throwing writer never reports an awaiting_finish the client did not receive.
       if (finishFrame) {
+        // `finishFromCore` reaches the phase through the interceptor's one
+        // onFinish callback; no second notification path runs here.
         if (ctx?.interceptor?.finishFromCore()) {
           record(client, 'configFinishedByCore', { username: client.username ?? null })
         }
-        ctx?.phase?.finishWritten()
       }
       noteDelivered(client, meta, { bytes: buffer.length, buffer, path })
       return writeResult(client, WRITE_OUTCOMES.WRITTEN)
@@ -3776,7 +3780,9 @@ function createFrontLeg ({
     // the client, so the surface that shows it stays the caller's to decide.
     spectate ({ username = null, body = null, server = null } = {}) {
       const client = typeof username === 'string'
-        ? [...clients.entries()].find(([entry, ctx]) => ctx.loginAt !== null && entry.username === username)?.[0] ?? null
+        ? [...clients.entries()].find(([entry, ctx]) =>
+            ctx.loginAt !== null && ctx.phase?.closed !== true && entry.ended !== true &&
+            entry.username === username)?.[0] ?? null
         : null
       if (client === null) {
         // #670: this refusal counts nothing, because its sentence reaches no client: the
