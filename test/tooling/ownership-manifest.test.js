@@ -328,21 +328,53 @@ test('#1242 aliased Object and Reflect receivers are refused', () => {
 test('#1242 a locally wrapped origin still resolves through object, array and destructuring projections', () => {
   const file = FIXTURES + '/wrapped-origin.js'
   const findings = lintText(file)
-  assert.equal(findings.length, 4, 'all four wrapped origin calls are refused: ' + JSON.stringify(findings))
+  assert.equal(findings.length, 8, 'four storages and four wrapped origin calls are refused: ' + JSON.stringify(findings))
   for (const finding of findings) {
     assert.match(finding.message, new RegExp(file + ':' + finding.line))
     assert.match(finding.message, /recording or releasing a claim/)
-    assert.match(finding.message, /calls/)
   }
+  assert.equal(findings.filter(finding => /calls/.test(finding.message)).length, 4)
+  assert.equal(findings.filter(finding => /stores/.test(finding.message)).length, 4)
 })
 
 test('#1242 an unresolved projection from a wrapper holding an origin fails closed', () => {
   const file = FIXTURES + '/wrapped-origin-unknown.js'
   const findings = lintText(file)
-  assert.equal(findings.length, 2, 'both unresolved wrapper projections are refused: ' + JSON.stringify(findings))
+  assert.equal(findings.length, 4, 'both wrappers and both unresolved projections are refused: ' + JSON.stringify(findings))
   for (const finding of findings) {
     assert.match(finding.message, new RegExp(file + ':' + finding.line))
     assert.match(finding.message, /recording or releasing a claim/)
+  }
+})
+
+test('#1242 storing an origin into a property after construction is a finding', () => {
+  const file = FIXTURES + '/post-assignment-origin.js'
+  const findings = lintText(file)
+  assert.equal(findings.length, 1, 'the property assignment is refused: ' + JSON.stringify(findings))
+  assert.match(findings[0].message, new RegExp(file + ':' + findings[0].line))
+  assert.match(findings[0].message, /recording or releasing a claim/)
+  assert.match(findings[0].message, /stores/)
+})
+
+test('#1242 a multi-valued built-in alias fails closed', () => {
+  const file = FIXTURES + '/builtin-multi-alias.js'
+  const findings = lintText(file)
+  assert.equal(findings.length, 3, 'all three mutations are refused: ' + JSON.stringify(findings))
+  for (const finding of findings) {
+    assert.match(finding.message, new RegExp(file + ':' + finding.line))
+    assert.match(finding.message, /recording or releasing a claim/)
+    assert.match(finding.message, /mutates/)
+  }
+})
+
+test('#1242 storing a plain operation symbol in a wrapper is a finding', () => {
+  const file = FIXTURES + '/wrapped-operation.js'
+  const findings = lintText(file)
+  assert.equal(findings.length, 3, 'the property, assignment and array storage are refused: ' + JSON.stringify(findings))
+  for (const finding of findings) {
+    assert.match(finding.message, new RegExp(file + ':' + finding.line))
+    assert.match(finding.message, /writing a raw frame to a front client/)
+    assert.match(finding.message, /stores/)
   }
 })
 
