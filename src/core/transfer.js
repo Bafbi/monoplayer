@@ -9,7 +9,8 @@
 // session.transferStart -> transferComplete, and the cache is reset for the
 // target's session as usual.
 //
-// The piece this module owns is the fallback: the state the client had before
+// The module owns that fallback snapshot, the move record beside it, and every
+// view derived from the record. The snapshot is the state the client had before
 // the move, captured the moment the move starts. If the target fails, that
 // snapshot is what the client is restored to, on the same connection, and the
 // puppet goes back to the configured backend.
@@ -93,8 +94,6 @@ export function createTransfer ({ session, cache } = {}) {
       began: true,
       kind,
       target,
-      origin,
-      attemptId: held.attemptId,
       snapshot: held.snapshot,
       pose: held.pose
     }
@@ -104,10 +103,8 @@ export function createTransfer ({ session, cache } = {}) {
   function commit ({ reason = 'transfer_complete' } = {}) {
     if (phase !== 'in_flight') return { committed: false, phase }
     const outcome = session.transferComplete({ reason })
-    held = null
-    phase = 'idle'
+    discard()
     cacheResetOwed = false
-    resetViews()
     return { ...outcome, committed: outcome.completed === true }
   }
 
@@ -129,10 +126,8 @@ export function createTransfer ({ session, cache } = {}) {
       restored: outcome.restored === true,
       snapshot: restorePoint.snapshot,
       pose: restorePoint.pose,
-      origin: restorePoint.origin,
       target: restorePoint.target,
       kind: restorePoint.kind,
-      attemptId: restorePoint.attemptId,
       scheduled: outcome.scheduled === true
     }
   }
@@ -154,7 +149,7 @@ export function createTransfer ({ session, cache } = {}) {
   function discard () {
     const dropped = held !== null
     held = null
-    if (phase === 'in_flight' || phase === 'restored') phase = 'idle'
+    phase = 'idle'
     resetViews()
     return { dropped }
   }
@@ -201,7 +196,7 @@ export function createTransfer ({ session, cache } = {}) {
     markTargetLogin,
     get phase () { return phase },
     get inFlight () { return phase === 'in_flight' },
-    get restored () { return phase === 'restored' || cacheResetOwed },
+    get restored () { return cacheResetOwed },
     get kind () { return inFlightKind() },
     get target () { return held?.target ?? null },
     get origin () { return held?.origin ?? null },
@@ -213,7 +208,6 @@ export function createTransfer ({ session, cache } = {}) {
     get clientLeftPlay () { return clientLeftPlay },
     get targetLoginReady () { return targetLoginReady },
     get snapshot () { return held?.snapshot ?? null },
-    get pose () { return held?.pose ?? null },
     // The one answer a lane snapshot carries: the move's phase, kind and
     // pending restore, read from this record and nowhere else.
     get view () {

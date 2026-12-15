@@ -40,6 +40,24 @@ function transfer (host = MOVED_TO.host, port = MOVED_TO.port) {
 // #628: pin the move views against an expected tuple written by the test, so
 // the pin is not a comparison of two forwarders for the same getter. The lane
 // row carries the coordinator's answer as one field.
+const IDLE_VIEWS = Object.freeze({
+  sessionTransferring: false,
+  phase: 'idle',
+  kind: null,
+  restoring: false,
+  clientReconfiguring: false,
+  targetLoginReady: false
+})
+
+const IN_FLIGHT_TRANSFER_VIEWS = Object.freeze({
+  sessionTransferring: true,
+  phase: 'in_flight',
+  kind: 'transfer',
+  restoring: false,
+  clientReconfiguring: true,
+  targetLoginReady: false
+})
+
 function assertMoveViews (core, expected) {
   assert.deepEqual({
     sessionTransferring: core.session.transferring,
@@ -50,12 +68,7 @@ function assertMoveViews (core, expected) {
     targetLoginReady: core.targetLoginReady,
     laneMove: core.laneState().bodies[0].move
   }, {
-    sessionTransferring: expected.sessionTransferring,
-    phase: expected.phase,
-    kind: expected.kind,
-    restoring: expected.restoring,
-    clientReconfiguring: expected.clientReconfiguring,
-    targetLoginReady: expected.targetLoginReady,
+    ...expected,
     laneMove: { phase: expected.phase, kind: expected.kind, restorePending: expected.restoring }
   })
   const move = core.move
@@ -81,6 +94,26 @@ function landOnTarget ({ backendLeg, frontLeg, core }) {
   backendLeg.deliver({ state: 'play', name: 'map_chunk', data: { x: 0, z: 0 } })
   backendLeg.deliver({ state: 'play', name: 'chunk_batch_finished', data: {} })
   assert.equal(core.session.state, 'attached')
+}
+
+// #1116/#628: land on sky-2, then start a second hop whose target closes before
+// a frame. The follow gives up, so the client waits on a restore onto sky-2.
+function failSecondHopOnSky2 (rig, { abilities = false } = {}) {
+  rig.backendLeg.deliver({ state: 'play', ...transfer() })
+  rig.clock.tick(1000)
+  landOnTarget(rig)
+  if (abilities) {
+    rig.backendLeg.deliver({
+      state: 'play',
+      name: 'abilities',
+      buffer: BUFFER('sky2-abilities'),
+      data: {}
+    })
+  }
+  rig.backendLeg.deliver({ state: 'play', ...transfer('sky-3.excalia.fr', 25565) })
+  rig.clock.tick(2000)
+  rig.backendLeg.deliverEnd({ reason: 'socketClosed' })
+  return rig.frontLeg.frames().length
 }
 
 // The refusal notice reaches the client as an advancement toast (#15): the add
@@ -337,18 +370,32 @@ test('a target that dies mid-reconfiguration restores the previous configuration
   warmACore(rig)
   attach(rig)
   const mark = rig.frontLeg.frames().length
+  assertMoveViews(rig.core, IDLE_VIEWS)
 
   rig.backendLeg.deliver({ state: 'play', ...transfer() })
+  assertMoveViews(rig.core, IN_FLIGHT_TRANSFER_VIEWS)
+  assert.equal(rig.core.move.attemptId, 1, 'the record names the attempt')
+  assert.equal(rig.core.move.origin,
+    pickSlug(rig.core.config.backend.host + ':' + rig.core.config.backend.port),
+    'the record holds the body the move started on')
   rig.clock.tick(1000)
   // The target answers once, so the client is already in configuration.
   rig.backendLeg.deliver({ state: 'configuration', name: 'registry_data', data: {} })
-  assert.equal(rig.core.clientReconfiguring, true)
+  assertMoveViews(rig.core, IN_FLIGHT_TRANSFER_VIEWS)
+  assert.ok(rig.core.move.deadline > rig.clock.now(), 'the record holds the configuration deadline')
   rig.backendLeg.deliverEnd({ reason: 'target_lost' })
+  assertMoveViews(rig.core, {
+    sessionTransferring: false,
+    phase: 'restored',
+    kind: null,
+    restoring: true,
+    clientReconfiguring: true,
+    targetLoginReady: false
+  })
 
   assert.equal(rig.core.session.state, 'attached')
   assert.equal(rig.core.attached, true, 'the connection survived the failed target')
   assert.equal(rig.core.metrics.reconfigurationsRestored, 1)
-  assert.equal(rig.core.restoring, true, 'the old configuration round is being finished')
 
   // The aborted round is completed from the pre-transfer snapshot: the old
   // server's configuration frames, then the finish the client answers.
@@ -358,8 +405,8 @@ test('a target that dies mid-reconfiguration restores the previous configuration
 
   // The client answers the finish, so it is in play on the restored state.
   rig.frontLeg.clientReconfigured({ name: 'Bafbi', uuid: PLAYER })
-  assert.equal(rig.core.restoring, false)
-  assert.equal(rig.core.clientReconfiguring, false)
+  assertMoveViews(rig.core, IDLE_VIEWS)
+  assert.equal(rig.core.move.restored, true, 'the next dial still owes the cache reset')
   assert.equal(rig.core.cache.warm, true, 'the pre-transfer cache is back')
   assertNotice(rig.frontLeg, /could not be reached/i)
   assert.equal(rig.core.metrics.reconfigurationsRestored, 1)
@@ -401,14 +448,7 @@ test('a move does not release the client into a target cache with no chunk data'
   rig.backendLeg.deliver({ state: 'play', name: 'map_chunk', data: { x: 0, z: 0 } })
   assert.equal(rig.core.metrics.reconfigurationsCompleted, 1)
   assert.equal(rig.core.moveKind, null)
-  assertMoveViews(rig.core, {
-    sessionTransferring: false,
-    phase: 'idle',
-    kind: null,
-    restoring: false,
-    clientReconfiguring: false,
-    targetLoginReady: false
-  })
+  assertMoveViews(rig.core, IDLE_VIEWS)
   assert.ok(rig.frontLeg.frames().slice(mark).some(frame => frame.name === 'login'),
     'the release replays the target login')
 })
@@ -444,23 +484,7 @@ test('#1116 a restore after a failed second hop replays the held snapshot, not t
   const attached = attach(rig)
   const attachCut = rig.core.cache.snapshot()
 
-  // First hop: base -> sky-2, so the second move's source body is sky-2.
-  rig.backendLeg.deliver({ state: 'play', ...transfer() })
-  rig.clock.tick(1000)
-  landOnTarget(rig)
-  rig.backendLeg.deliver({
-    state: 'play',
-    name: 'abilities',
-    buffer: BUFFER('sky2-abilities'),
-    data: {}
-  })
-
-  // Second hop: sky-2 -> sky-3. The target dials and closes before a frame, so the
-  // follow gives up and the client is restored onto sky-2.
-  rig.backendLeg.deliver({ state: 'play', ...transfer('sky-3.excalia.fr', 25565) })
-  rig.clock.tick(2000)
-  rig.backendLeg.deliverEnd({ reason: 'socketClosed' })
-  const mark = rig.frontLeg.frames().length
+  const mark = failSecondHopOnSky2(rig, { abilities: true })
   const aborted = rig.core.abortTransfer('target_unreachable')
   assert.equal(aborted.restored, true)
   assert.equal(rig.core.restoring, true)
@@ -826,67 +850,6 @@ test('the reconfiguration deadline is configurable and validated', () => {
   assert.throws(() => loadConfig({ transfer: { reconfigureTimeoutMs: 'soon' } }), /reconfigureTimeoutMs/)
 })
 
-test('#628 the move views read one coordinator record across the lifecycle', () => {
-  const rig = makeSeamless()
-  warmACore(rig)
-  attach(rig)
-  assertMoveViews(rig.core, {
-    sessionTransferring: false,
-    phase: 'idle',
-    kind: null,
-    restoring: false,
-    clientReconfiguring: false,
-    targetLoginReady: false
-  })
-
-  rig.backendLeg.deliver({ state: 'play', ...transfer() })
-  assertMoveViews(rig.core, {
-    sessionTransferring: true,
-    phase: 'in_flight',
-    kind: 'transfer',
-    restoring: false,
-    clientReconfiguring: true,
-    targetLoginReady: false
-  })
-  assert.equal(rig.core.move.attemptId, 1, 'the record names the attempt')
-  assert.equal(rig.core.move.origin,
-    pickSlug(rig.core.config.backend.host + ':' + rig.core.config.backend.port),
-    'the record holds the body the move started on')
-
-  rig.clock.tick(1000)
-  rig.backendLeg.deliver({ state: 'configuration', name: 'registry_data', data: {} })
-  assertMoveViews(rig.core, {
-    sessionTransferring: true,
-    phase: 'in_flight',
-    kind: 'transfer',
-    restoring: false,
-    clientReconfiguring: true,
-    targetLoginReady: false
-  })
-  assert.ok(rig.core.move.deadline > rig.clock.now(), 'the record holds the configuration deadline')
-
-  rig.backendLeg.deliverEnd({ reason: 'target_lost' })
-  assertMoveViews(rig.core, {
-    sessionTransferring: false,
-    phase: 'restored',
-    kind: null,
-    restoring: true,
-    clientReconfiguring: true,
-    targetLoginReady: false
-  })
-
-  rig.frontLeg.clientReconfigured({ name: 'Bafbi', uuid: PLAYER })
-  assertMoveViews(rig.core, {
-    sessionTransferring: false,
-    phase: 'idle',
-    kind: null,
-    restoring: false,
-    clientReconfiguring: false,
-    targetLoginReady: false
-  })
-  assert.equal(rig.core.move.restored, true, 'the next dial still owes the cache reset')
-})
-
 test('a restore round the client never finishes detaches it at the deadline', () => {
   const rig = makeSeamless()
   warmACore(rig)
@@ -907,17 +870,8 @@ test('a restore round the client never finishes detaches it at the deadline', ()
   assert.equal(rig.core.move.snapshot, null, 'the held snapshot is released')
   // #1258: detaching at the deadline leaves the move's client flags cleared,
   // not at their move-time values.
-  assert.equal(rig.core.clientReconfiguring, false)
-  assert.equal(rig.core.targetLoginReady, false)
   assert.equal(rig.core.move.clientLeftPlay, false)
-  assertMoveViews(rig.core, {
-    sessionTransferring: false,
-    phase: 'idle',
-    kind: null,
-    restoring: false,
-    clientReconfiguring: false,
-    targetLoginReady: false
-  })
+  assertMoveViews(rig.core, IDLE_VIEWS)
   assert.match(String(rig.frontLeg.endReasons().at(-1)?.reason), /transfer_restore_timeout/)
 })
 
@@ -946,14 +900,7 @@ test('#628 a detach mid-move abandons the move and the session before its log', 
   assert.equal(seen.state, 'detached')
   assert.equal(seen.lane.state, 'detached')
   assert.deepEqual(seen.lane.move, { phase: 'idle', kind: null, restorePending: false })
-  assertMoveViews(rig.core, {
-    sessionTransferring: false,
-    phase: 'idle',
-    kind: null,
-    restoring: false,
-    clientReconfiguring: false,
-    targetLoginReady: false
-  })
+  assertMoveViews(rig.core, IDLE_VIEWS)
 })
 
 // #628/#1116: a returning backend that dies before the client answers the
@@ -965,12 +912,7 @@ test('#628 an ordinary teardown discards a pending restore before its deadline',
   attach(rig)
 
   // First hop lands on sky-2, then a second hop fails and restores sky-2.
-  rig.backendLeg.deliver({ state: 'play', ...transfer() })
-  rig.clock.tick(1000)
-  landOnTarget(rig)
-  rig.backendLeg.deliver({ state: 'play', ...transfer('sky-3.excalia.fr', 25565) })
-  rig.clock.tick(2000)
-  rig.backendLeg.deliverEnd({ reason: 'socketClosed' })
+  failSecondHopOnSky2(rig)
   assert.equal(rig.core.abortTransfer('target_unreachable').restored, true)
   assert.equal(rig.core.restoring, true)
 
@@ -985,14 +927,7 @@ test('#628 an ordinary teardown discards a pending restore before its deadline',
 
   // The returning backend disconnects while the restore is still pending.
   rig.backendLeg.deliverEnd({ reason: 'base_lost' })
-  assertMoveViews(rig.core, {
-    sessionTransferring: false,
-    phase: 'idle',
-    kind: null,
-    restoring: false,
-    clientReconfiguring: false,
-    targetLoginReady: false
-  })
+  assertMoveViews(rig.core, IDLE_VIEWS)
   assert.equal(rig.core.move.snapshot, null, 'the pending restore snapshot is released')
   assert.equal(rig.core.move.clientLeftPlay, false)
   assert.equal(rig.core.move.deadline, null, 'the restore deadline is cleared')

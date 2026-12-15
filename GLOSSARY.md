@@ -180,6 +180,10 @@ _Avoid_: config reload, rejoin, reconnect
 A followed transfer that keeps the driver's connection and lands it in the target's play state through a reconfiguration. On by default (`transfer.keepConnection: true`).
 _Avoid_: hot swap, live migration
 
+**Move coordinator**:
+The one record that owns a move in flight for a seamless transfer or a reconfiguration, in `src/core/transfer.js`. Its `origin` is the body the move started on. Its attempt id (`attemptId`) separates one move's deadline from another's. Its restore point (`restorePoint`) is the pre-move state cache snapshot and pose restored on failure. The record derives every move-scoped view the service reads, and the lane snapshot carries the coordinator's own answer. The session tracks its own state.
+_Avoid_: move state, transfer object, move manager
+
 **Transfer**:
 A server instruction, sent on the puppet's connection, to move the session to another address.
 _Avoid_: redirect, handoff, switch

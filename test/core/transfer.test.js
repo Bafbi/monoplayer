@@ -43,13 +43,42 @@ function rig () {
   return { clock, session, cache, transfer }
 }
 
+function assertCommitCleared (transfer) {
+  assert.equal(transfer.phase, 'idle')
+  assert.equal(transfer.kind, null)
+  assert.equal(transfer.origin, null)
+  assert.equal(transfer.target, null)
+  assert.equal(transfer.restorePoint, null)
+  assert.equal(transfer.deadline, null)
+  assert.equal(transfer.attemptId, null)
+  assert.equal(transfer.clientReconfiguring, false)
+  assert.equal(transfer.clientLeftPlay, false)
+  assert.equal(transfer.targetLoginReady, false)
+  assert.equal(transfer.snapshot, null)
+  assert.equal(transfer.inFlight, false)
+  assert.deepEqual(transfer.view, { phase: 'idle', kind: null, restorePending: false })
+}
+
 test('begin keeps the client attached and captures the pre-transfer state', () => {
   const { session, cache, transfer } = rig()
   const before = cache.snapshot()
-  const outcome = transfer.begin({ target: { host: 'sky-2.excalia.fr', port: 25565 } })
+  const target = { host: 'sky-2.excalia.fr', port: 25565 }
+  const outcome = transfer.begin({ target, origin: 'base-body', attemptId: 7 })
+  transfer.setDeadline(12_345)
 
   assert.equal(outcome.began, true)
   assert.equal(transfer.inFlight, true)
+  assert.equal(transfer.phase, 'in_flight')
+  assert.equal(transfer.kind, TRANSFER_KINDS.TRANSFER)
+  assert.equal(transfer.origin, 'base-body')
+  assert.equal(transfer.attemptId, 7)
+  assert.equal(transfer.deadline, 12_345)
+  assert.equal(transfer.restorePending, false)
+  assert.deepEqual(transfer.restorePoint, {
+    snapshot: transfer.snapshot,
+    pose: session.currentPose
+  })
+  assert.deepEqual(transfer.view, { phase: 'in_flight', kind: 'transfer', restorePending: false })
   assert.equal(session.state, STATES.TRANSFERRING)
   assert.equal(session.transferring, true)
   // The client still holds the slot: no second attach, and not attach-ready.
@@ -58,7 +87,7 @@ test('begin keeps the client attached and captures the pre-transfer state', () =
   // The snapshot is the cache as it stood before any target frame.
   assert.deepEqual(outcome.snapshot.prefix.map(frame => frame.name), before.prefix.map(frame => frame.name))
   assert.deepEqual(outcome.pose, session.currentPose)
-  assert.deepEqual(transfer.target, { host: 'sky-2.excalia.fr', port: 25565 })
+  assert.deepEqual(transfer.target, target)
 })
 
 test('begin without a client does not transfer: the puppet moves alone', () => {
@@ -155,8 +184,26 @@ test('the restored inventory replays its base before the later slot', () => {
 })
 
 test('commit lands the session in the target and drops the snapshot', () => {
+  const direct = rig()
+  direct.transfer.begin({ target: { host: 'a.excalia.fr', port: 25565 }, origin: 'a-body', attemptId: 7 })
+  direct.transfer.setDeadline(12_345)
+  direct.transfer.startClientRound()
+  direct.transfer.markTargetLogin()
+  assert.equal(direct.transfer.clientReconfiguring, true)
+  assert.equal(direct.transfer.clientLeftPlay, true)
+  assert.equal(direct.transfer.targetLoginReady, true)
+  assert.equal(direct.transfer.commit().committed, true)
+  assert.equal(direct.session.state, STATES.ATTACHED)
+  assertCommitCleared(direct.transfer)
+
   const { session, transfer } = rig()
-  transfer.begin({ target: { host: 'sky-2.excalia.fr', port: 25565 } })
+  transfer.begin({ target: { host: 'sky-2.excalia.fr', port: 25565 }, origin: 'base-body', attemptId: 7 })
+  transfer.setDeadline(12_345)
+  transfer.startClientRound()
+  transfer.markTargetLogin()
+  assert.equal(transfer.clientReconfiguring, true)
+  assert.equal(transfer.clientLeftPlay, true)
+  assert.equal(transfer.targetLoginReady, true)
   session.backendConnecting({ initial: false })
   const login = session.backendLogin({ entityId: 7 })
   assert.equal(login.fromTransfer, true)
@@ -164,8 +211,7 @@ test('commit lands the session in the target and drops the snapshot', () => {
   const outcome = transfer.commit()
   assert.equal(outcome.committed, true)
   assert.equal(session.state, STATES.ATTACHED)
-  assert.equal(transfer.snapshot, null)
-  assert.equal(transfer.inFlight, false)
+  assertCommitCleared(transfer)
   // A failed target after a commit has nothing to restore.
   assert.equal(transfer.fail({ reason: 'late' }).failed, false)
 })
@@ -202,47 +248,6 @@ test('a server reconfiguration uses the same state, with no target', () => {
 // read by every line that logs a move.
 test('#264 the machine has two kinds, and neither is an operator', () => {
   assert.deepEqual(Object.keys(TRANSFER_KINDS).sort(), ['RECONFIGURE', 'TRANSFER'])
-})
-
-// #628: the move coordinator record owns the move in flight. Its fields are
-// read through getters, and the lane's one answer is its own view.
-test('#628 the record holds origin, target, restore point, deadline and attempt id', () => {
-  const { session, transfer } = rig()
-  const target = { host: 'sky-2.excalia.fr', port: 25565 }
-  transfer.begin({ target, origin: 'base-body', attemptId: 7 })
-  transfer.setDeadline(12_345)
-
-  assert.equal(transfer.phase, 'in_flight')
-  assert.equal(transfer.kind, TRANSFER_KINDS.TRANSFER)
-  assert.equal(transfer.origin, 'base-body')
-  assert.deepEqual(transfer.target, target)
-  assert.equal(transfer.deadline, 12_345)
-  assert.equal(transfer.attemptId, 7)
-  assert.equal(transfer.restorePending, false)
-  assert.deepEqual(transfer.restorePoint, {
-    snapshot: transfer.snapshot,
-    pose: session.currentPose
-  })
-  assert.deepEqual(transfer.view, { phase: 'in_flight', kind: 'transfer', restorePending: false })
-
-  transfer.startClientRound()
-  transfer.markTargetLogin()
-  assert.equal(transfer.clientReconfiguring, true)
-  assert.equal(transfer.clientLeftPlay, true)
-  assert.equal(transfer.targetLoginReady, true)
-
-  assert.equal(transfer.commit().committed, true)
-  assert.equal(transfer.phase, 'idle')
-  assert.equal(transfer.kind, null)
-  assert.equal(transfer.origin, null)
-  assert.equal(transfer.target, null)
-  assert.equal(transfer.restorePoint, null)
-  assert.equal(transfer.deadline, null)
-  assert.equal(transfer.attemptId, null)
-  assert.equal(transfer.clientReconfiguring, false)
-  assert.equal(transfer.clientLeftPlay, false)
-  assert.equal(transfer.targetLoginReady, false)
-  assert.deepEqual(transfer.view, { phase: 'idle', kind: null, restorePending: false })
 })
 
 test('#628 restore pending is its own view, and discard clears every move view', () => {

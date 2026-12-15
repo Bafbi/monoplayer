@@ -54,7 +54,7 @@ invocation is refused: with no `MONOPLAYER_BACKEND_HOST` and no `--config`,
 | `src/core/relay.js` | Serverbound drop rules (per-leg mechanics + the chat frames whose text is spoken as the puppet), pose capture (backend teleport authoritative over client movement) | pure |
 | `src/core/clientbound-policy.js` | One decision table for every clientbound frame: whether it caches, relays live, replays, or never crosses. Drives the router, cache, join-synth, and the front's replay filter | pure |
 | `src/core/session.js` | `boot → warm → attached ⇄ detached`, `transferring` for a client that follows a move, `reconnecting` with **exactly one** scheduled reconnect, `down` for a body nobody claims or one a player ended, `failed` fallback; `backendLogins` counts only real backend logins | pure, injected clock |
-| `src/core/transfer.js` | The pre-transfer snapshot and the move's commit/rollback, on top of the session's `transferring` state and the cache's `restore` | pure |
+| `src/core/transfer.js` | The move coordinator: one record owns the move in flight for a seamless transfer or a reconfiguration. Every view derives from it, including the one `move` answer a lane snapshot carries. Pure, on top of the session's `transferring` state and the cache's `restore`. | pure |
 | `src/observability/redact.js` | Log redaction with fixed sentinel `[REDACTED]`; every core log line passes through it | pure |
 | `src/observability/secrets.js` | Secret scanner for reports: findings with index and kind, spans rewritten to `[REDACTED]<kind>`. Custody and the driver lane both import it here | pure |
 | `src/legs/fake-legs.js` | Test fakes for both legs (no sockets) | test-only |
@@ -957,9 +957,13 @@ The reconfiguration is composed of four pieces:
   trips the follow budget: the transfer-follow controller owns the give-up.
 - `state-cache.restore(snapshot)`: the pre-transfer state, entry order and
   capture sequence intact.
-- `src/core/transfer.js`: the snapshot's owner. It is taken before the cache
-  reset that starts the move, committed when the target's play login lands, and
-  restored when the target fails.
+- `src/core/transfer.js`: the move coordinator. One record owns the move in
+  flight for a seamless transfer and a same-server reconfiguration. Every
+  move-scoped view derives from it, including the one `move` answer a lane
+  snapshot carries. The pre-move snapshot is taken before the cache reset that
+  starts the move. The coordinator commits after the client returns to play
+  and the target's state is replayed, and restores when the target fails.
+  `GLOSSARY.md` holds its record terms.
 - The front leg's `startReconfiguration()`: writes the proxy's own
   `start_configuration`, holds the core's configuration frames until the
   client's play-state `configuration_acknowledged` arrives (the ack exists in
