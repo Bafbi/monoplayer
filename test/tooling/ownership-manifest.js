@@ -217,17 +217,6 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
           (parent?.type === 'UpdateExpression' && parent.argument === identifier)
       }
 
-      const namespaceMember = identifier => {
-        if (identifier?.type !== 'Identifier') return null
-        const variable = variableFor(identifier)
-        if (variable === null) return null
-        for (const def of variable.defs) {
-          const info = importDef(def)
-          if (info?.namespace === true) return info
-        }
-        return null
-      }
-
       const propertyKey = node => {
         if (node?.type === 'Identifier') return node.name
         if (node?.type === 'Literal') return String(node.value)
@@ -246,22 +235,138 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
         return null
       }
 
+      const patternPath = (root, target) => {
+        if (root === target) return []
+        if (root === null || root === undefined) return null
+        if (root.type === 'AssignmentPattern') return patternPath(root.left, target)
+        if (root.type === 'ObjectPattern') {
+          for (const property of root.properties) {
+            if (property.type !== 'Property' || property.computed) return null
+            const key = propertyKey(property.key)
+            if (key === null) return null
+            const rest = patternPath(property.value, target)
+            if (rest !== null) return [key, ...rest]
+          }
+          return null
+        }
+        if (root.type === 'ArrayPattern') {
+          for (let index = 0; index < root.elements.length; index += 1) {
+            const element = root.elements[index]
+            if (element === null || element.type === 'RestElement') return null
+            const rest = patternPath(element, target)
+            if (rest !== null) return [index, ...rest]
+          }
+          return null
+        }
+        return null
+      }
+
+      const projectExpression = (expression, path) => {
+        let current = expression
+        for (const segment of path) {
+          if (typeof segment === 'number') {
+            if (current?.type !== 'ArrayExpression') return null
+            const element = current.elements[segment]
+            if (!element || element.type === 'SpreadElement') return null
+            current = element
+          } else {
+            if (current?.type !== 'ObjectExpression') return null
+            let found = null
+            for (const property of current.properties) {
+              if (property.type !== 'Property' || property.computed) return null
+              if (propertyKey(property.key) === segment) {
+                found = property.value
+                break
+              }
+            }
+            if (found === null) return null
+            current = found
+          }
+        }
+        return current
+      }
+
       const valueExpressions = variable => {
         const expressions = []
         for (const def of variable.defs) {
           if (def.type !== 'Variable') continue
-          if (def.node?.id?.type === 'ObjectPattern') continue
-          const init = def.node?.init
-          if (init !== null && init !== undefined) expressions.push(init)
+          const declarator = def.node
+          const init = declarator?.init
+          if (init === null || init === undefined) continue
+          if (declarator.id.type === 'ObjectPattern' || declarator.id.type === 'ArrayPattern') {
+            const path = patternPath(declarator.id, def.name)
+            if (path === null) continue
+            const projected = projectExpression(init, path)
+            if (projected !== null) expressions.push(projected)
+            continue
+          }
+          expressions.push(init)
         }
         for (const reference of variable.references) {
           if (!reference.isWrite()) continue
-          const parent = reference.identifier.parent
-          if (parent?.type === 'AssignmentExpression' && parent.left === reference.identifier) {
-            expressions.push(parent.right)
+          let node = reference.identifier
+          while (node.parent && node.parent.type !== 'AssignmentExpression') node = node.parent
+          const assignment = node.parent
+          if (assignment?.type !== 'AssignmentExpression') continue
+          if (assignment.left === reference.identifier) {
+            expressions.push(assignment.right)
+            continue
           }
+          const path = patternPath(assignment.left, reference.identifier)
+          if (path === null) continue
+          const projected = projectExpression(assignment.right, path)
+          if (projected !== null) expressions.push(projected)
         }
         return expressions
+      }
+
+      const namespaceOfVariable = (variable, seen = new Set()) => {
+        if (variable === null || seen.has(variable)) return null
+        const nextSeen = new Set(seen)
+        nextSeen.add(variable)
+        for (const def of variable.defs) {
+          const info = importDef(def)
+          if (info?.namespace === true) return info
+        }
+        for (const expression of valueExpressions(variable)) {
+          if (expression.type !== 'Identifier') continue
+          const info = namespaceOfVariable(variableFor(expression), nextSeen)
+          if (info !== null) return info
+        }
+        return null
+      }
+
+      const namespaceMember = identifier => {
+        if (identifier?.type !== 'Identifier') return null
+        return namespaceOfVariable(variableFor(identifier))
+      }
+
+      const expressionKey = (expression, seen = new Set()) => {
+        if (expression === null || expression === undefined) return null
+        if (expression.type === 'ChainExpression') return expressionKey(expression.expression, seen)
+        if (expression.type === 'Literal') return expression.value === null ? null : String(expression.value)
+        if (expression.type === 'TemplateLiteral' && expression.expressions.length === 0) {
+          return expression.quasis[0].value.cooked ?? null
+        }
+        if (expression.type === 'BinaryExpression' && expression.operator === '+') {
+          const left = expressionKey(expression.left, seen)
+          const right = expressionKey(expression.right, seen)
+          return left !== null && right !== null ? left + right : null
+        }
+        if (expression.type !== 'Identifier') return null
+        const variable = variableFor(expression)
+        if (variable === null || seen.has(variable)) return null
+        const nextSeen = new Set(seen)
+        nextSeen.add(variable)
+        const keys = new Set()
+        let unknown = false
+        for (const value of valueExpressions(variable)) {
+          const key = expressionKey(value, nextSeen)
+          if (key === null) unknown = true
+          else keys.add(key)
+        }
+        if (unknown || keys.size !== 1) return null
+        return [...keys][0]
       }
 
       const resolveVariable = (variable, fromImport, fromNamespace, seen = new Set()) => {
@@ -456,7 +561,7 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
         if (def === undefined) return null
         const methods = def.methods ?? {}
         if (reflectCall || (objectCall && method === 'defineProperty')) {
-          const key = propertyKey(args[1])
+          const key = expressionKey(args[1])
           return key !== null && !Object.hasOwn(methods, key) ? null : def
         }
         if (objectCall) {

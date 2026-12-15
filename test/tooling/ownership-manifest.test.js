@@ -243,6 +243,47 @@ test('#1242 a later assignment resolves to the origin and to an aliased operatio
   assert.equal(findings.filter(finding => /writing a raw frame to a front client/.test(finding.message)).length, 1)
 })
 
+test('#1242 namespace aliases resolve to the operation and its factory', () => {
+  const file = FIXTURES + '/namespace-alias.js'
+  const findings = lintText(file)
+  assert.equal(findings.length, 2, 'the aliased namespace sink and claim factory are refused: ' + JSON.stringify(findings))
+  for (const finding of findings) {
+    assert.match(finding.message, new RegExp(file + ':' + finding.line))
+  }
+  assert.equal(findings.filter(finding => /writing a raw frame to a front client/.test(finding.message)).length, 1)
+  assert.equal(findings.filter(finding => /recording or releasing a claim/.test(finding.message)).length, 1)
+})
+
+test('#1242 a later destructuring assignment resolves to the factory origin', () => {
+  const file = FIXTURES + '/destructured-assignment.js'
+  const findings = lintText(file)
+  assert.equal(findings.length, 1, 'the assigned board is refused: ' + JSON.stringify(findings))
+  assert.match(findings[0].message, new RegExp(file + ':' + findings[0].line))
+  assert.match(findings[0].message, /recording or releasing a claim/)
+})
+
+test('#1242 dynamic keys resolve when known and fail closed when unknown', () => {
+  const keyed = FIXTURES + '/dynamic-key.js'
+  const findings = lintText(keyed)
+  assert.equal(findings.length, 2, 'both named-key mutations are refused: ' + JSON.stringify(findings))
+  for (const finding of findings) {
+    assert.match(finding.message, new RegExp(keyed + ':' + finding.line))
+    assert.match(finding.message, /recording or releasing a claim/)
+    assert.match(finding.message, /mutates/)
+  }
+
+  const unknown = FIXTURES + '/dynamic-key-unknown.js'
+  const unknownFindings = lintText(unknown)
+  assert.equal(unknownFindings.length, 2, 'both unknown-key mutations fail closed: ' + JSON.stringify(unknownFindings))
+  for (const finding of unknownFindings) {
+    assert.match(finding.message, /recording or releasing a claim/)
+    assert.match(finding.message, /mutates/)
+  }
+
+  assert.deepEqual(lintText(FIXTURES + '/dynamic-key-description.js'), [],
+    'a named non-method key is not a claim mutation')
+})
+
 test('#1242 unlisted Object.assign keys and a shadowed Object are not mutations', () => {
   assert.deepEqual(lintText(FIXTURES + '/object-assign-description.js'), [],
     'an unlisted property does not mutate the claim or release method')
