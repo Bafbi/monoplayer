@@ -80,7 +80,7 @@ import { synthAttach } from '../core/join-synth.js'
 import { replaySummary } from '../core/replay-summary.js'
 import { noticeFrames, noticeId, systemChatFrame } from '../core/notice.js'
 import { SKIN_FRAME, carriesTextures, playerInfoEntry, skinEntryOf, skinPlayerInfoPacket } from '../core/skin.js'
-import { CHANNEL_ROLES, WRITE_OUTCOMES } from '../core/channels.js'
+import { CHANNEL_ROLES, WRITE_OUTCOMES, writeOutcome } from '../core/channels.js'
 import { createVirtualPlayers, playerEntityTypeFor } from '../core/virtual-players.js'
 import { spectatorModeFrames } from '../core/spectator-mode.js'
 import { classifyServerbound, capturePose, chatText } from '../core/relay.js'
@@ -2485,15 +2485,10 @@ export function createMonoplayer ({
   // (the fake, or a test double) still answers a boolean or nothing, which is read as a
   // written frame or a refusal as it always was.
   function normalizeWriteOutcomes (result) {
-    if (Array.isArray(result)) {
-      if (result.length === 0) {
-        return [{ channel: null, outcome: WRITE_OUTCOMES.REFUSED, reason: 'no_channel' }]
-      }
-      return result
-    }
+    if (Array.isArray(result)) return result
     if (result && typeof result === 'object' && typeof result.outcome === 'string') return [result]
-    if (result === false) return [{ channel: null, outcome: WRITE_OUTCOMES.REFUSED, reason: null }]
-    return [{ channel: null, outcome: WRITE_OUTCOMES.WRITTEN, reason: null }]
+    if (result === false) return [writeOutcome(null, WRITE_OUTCOMES.REFUSED)]
+    return [writeOutcome(null, WRITE_OUTCOMES.WRITTEN)]
   }
 
   function writeFrontRaw (buffer, meta, options = {}) {
@@ -2555,6 +2550,49 @@ export function createMonoplayer ({
       { state: 'play', name: frame.name, replay: true },
       { channel, outcomes: true }
     ))
+  }
+
+  // #1244: one pass over a synthesized replay for one channel scope. Every frame's
+  // per-channel outcomes are tallied here once, so the attach and spectator records
+  // cannot disagree about a written, queued, withheld or refused frame. `frames` is the
+  // total written outcomes; `replayed` leaves the invented position out.
+  function replayOutcomesFor (frames, { name, channel = null, reason }) {
+    let written = 0
+    let replayed = 0
+    let queued = 0
+    let withheld = 0
+    let refused = 0
+    for (const frame of frames) {
+      let outcomes = null
+      let error = null
+      try {
+        outcomes = writeSynthFrame(frame, channel === null ? {} : { channel })
+      } catch (thrown) {
+        error = String(thrown?.message ?? thrown).slice(0, 200)
+      }
+      if (error !== null) {
+        refused++
+        log('replayFrameRefused', {
+          name,
+          ...(channel === null ? {} : { channel }),
+          reason,
+          frame: frame.name,
+          error
+        })
+        // #738: and it is not offered again. This loop is one synchronous turn, so no cause
+        // of a refusal can change between two of its writes, and a retry that waited long
+        // enough to be answered differently would write out of order into a join whose order
+        // is the point (docs/adr/a-refused-replay-frame-is-not-retried.md).
+        continue
+      }
+      const tally = tallyReplayOutcomes(outcomes, { name, channel, reason, frame: frame.name })
+      written += tally.written
+      if (frame.synth !== 'position') replayed += tally.written
+      queued += tally.queued
+      withheld += tally.withheld
+      refused += tally.refused
+    }
+    return { frames: written, replayed, queued, withheld, refused }
   }
 
   // --- #635: the puppet as a player entity, on every channel but its own ---
@@ -2819,37 +2857,7 @@ export function createMonoplayer ({
     // above it: this loop, and the four stages after it, which each catch their own leg
     // call already. A `finally` around the tail would reindent it and change nothing
     // else, because those four are the only throws it could catch.
-    let replayed = 0
-    let queued = 0
-    let withheld = 0
-    let refused = 0
-    for (const frame of synthesized.frames) {
-      let outcomes = null
-      let error = null
-      try {
-        outcomes = writeSynthFrame(frame)
-      } catch (thrown) {
-        error = String(thrown?.message ?? thrown).slice(0, 200)
-      }
-      if (error !== null) {
-        refused++
-        log('replayFrameRefused', { name, reason, frame: frame.name, error })
-        // #738: and it is not offered again. This loop is one synchronous turn, so no cause
-        // of a refusal can change between two of its writes, and a retry that waited long
-        // enough to be answered differently would write out of order into a join whose order
-        // is the point (docs/adr/a-refused-replay-frame-is-not-retried.md).
-        continue
-      }
-      const tally = tallyReplayOutcomes(outcomes, { name, channel: null, reason, frame: frame.name })
-      // The invented position is the one frame here `replayed` does not count: it was
-      // never in the cache, and `positionsSynthesized` counts it as invented. The test is
-      // `writeSynthFrame`'s own, because `synthAttach` decides the kind and answers only
-      // the totals.
-      if (frame.synth !== 'position') replayed += tally.written
-      queued += tally.queued
-      withheld += tally.withheld
-      refused += tally.refused
-    }
+    const { replayed, queued, withheld, refused } = replayOutcomesFor(synthesized.frames, { name, reason })
     metrics.framesReplayed += replayed
     metrics.replayFramesQueued += queued
     metrics.replayFramesWithheld += withheld
@@ -3547,45 +3555,11 @@ export function createMonoplayer ({
     // position landed. The count the replay built is neither of these and this record no
     // longer publishes it: what a client is missing is the refusal, and a frame nobody
     // received is not a fact about this socket.
-    let frames = 0
-    let replayed = 0
-    let queued = 0
-    let withheld = 0
-    let refused = 0
-    for (const frame of synthesized.frames) {
-      let outcomes = null
-      let error = null
-      try {
-        outcomes = writeSynthFrame(frame, { channel })
-      } catch (thrown) {
-        // #739: a write that throws is the same event for the client, because the frame did
-        // not leave. It lands in the same counter and on the same line, with the leg's own
-        // message beside it, which is the separator the two records share.
-        error = String(thrown?.message ?? thrown).slice(0, 200)
-      }
-      if (error !== null) {
-        refused++
-        log('replayFrameRefused', {
-          name,
-          channel,
-          reason: 'spectate',
-          frame: frame.name,
-          error
-        })
-        // #738: one pass, and no second offer, for the reason the attach's own drop gives
-        // (docs/adr/a-refused-replay-frame-is-not-retried.md).
-        continue
-      }
-      const tally = tallyReplayOutcomes(outcomes, { name, channel, reason: 'spectate', frame: frame.name })
-      frames += tally.written
-      // The invented position is the one frame here `replayed` does not count: it was
-      // never in the cache, and the test is `writeSynthFrame`'s own, so this pair counts
-      // what the attach record counts.
-      if (frame.synth !== 'position') replayed += tally.written
-      queued += tally.queued
-      withheld += tally.withheld
-      refused += tally.refused
-    }
+    const { frames, replayed, queued, withheld, refused } = replayOutcomesFor(synthesized.frames, {
+      name,
+      channel,
+      reason: 'spectate'
+    })
     // #614: the channel is a channel of the body from here, which is what the held
     // packs are offered on and what the relay counts while it watches. Recorded before
     // the entry below, so this pass reaches the body it names.

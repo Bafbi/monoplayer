@@ -43,6 +43,12 @@ export const WRITE_OUTCOMES = Object.freeze({
   REFUSED: 'refused'
 })
 
+// #1244: the one shape of one selected channel's receipt: the channel id, the
+// outcome word, and the reason where one applies.
+export function writeOutcome (channel, outcome, reason = null) {
+  return { channel: channel ?? null, outcome, reason: reason ?? null }
+}
+
 const ROLES = new Set(Object.values(CHANNEL_ROLES))
 const STATES = new Set(['configuration', 'play'])
 

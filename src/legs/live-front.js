@@ -106,7 +106,7 @@ import { bumpBounded } from '../core/bounded-counter.js'
 import { viewSquareHolds } from '../core/client-settings.js'
 import { frameHeader } from '../core/frame-header.js'
 import { CLAIM_REFUSAL, createClaims } from '../core/claims.js'
-import { CHANNEL_ROLES, WRITE_OUTCOMES, channelIdentity, createChannels, stampIdentity } from '../core/channels.js'
+import { CHANNEL_ROLES, WRITE_OUTCOMES, channelIdentity, createChannels, stampIdentity, writeOutcome } from '../core/channels.js'
 import { CHAT_MODES, clientboundPolicy, mayCrossToFront } from '../core/clientbound-policy.js'
 import { isPoseFrame } from '../core/relay.js'
 import { createPreAuthWindow } from '../core/preauth-window.js'
@@ -1599,7 +1599,7 @@ function createFrontLeg ({
   // deliveries reads the outcomes rather than a single boolean that collapsed them.
   function writeResult (client, outcome, reason = null) {
     const held = channelFor(client)
-    return { channel: held === null ? null : held.id, outcome, reason }
+    return writeOutcome(held === null ? null : held.id, outcome, reason)
   }
 
   function writeWritten (result) {
@@ -1623,47 +1623,40 @@ function createFrontLeg ({
     // square its client does not hold, which withholds a frame the client would have kept.
     const header = frameHeader(name, buffer)
     const outcomes = []
+    let targets
     if (channel !== null) {
       const client = clientOfChannel(channel)
       if (client === null) {
-        outcomes.push({ channel, outcome: WRITE_OUTCOMES.REFUSED, reason: 'no_channel' })
+        outcomes.push(writeOutcome(channel, WRITE_OUTCOMES.REFUSED, 'no_channel'))
         return outcomes
       }
-      const held = channels.of(channel)
-      const withheld = bodyFrameWithheld({ role: held?.role ?? null, view: held?.view ?? null, name, header, single: true })
-      if (withheld !== null) {
-        journalWrite(client, { state, name, buffer, withheld })
-        outcomes.push({ channel, outcome: WRITE_OUTCOMES.WITHHELD, reason: withheld })
-        return outcomes
-      }
-      let result
-      try {
-        result = deliver(client)
-      } catch {
-        result = { channel, outcome: WRITE_OUTCOMES.REFUSED, reason: 'write_threw' }
-      }
-      if (result.outcome === WRITE_OUTCOMES.WRITTEN) noteSquare(channel, header)
-      outcomes.push(result)
-      return outcomes
+      targets = [{ client, id: channel, held: channels.of(channel) }]
+    } else {
+      targets = deliveryTargets().map(target => ({
+        client: target.client,
+        id: target.channel.id,
+        held: target.channel
+      }))
     }
-    for (const target of deliveryTargets()) {
+    for (const target of targets) {
       // #1127: the square the decision reads is the one on the channel view this loop
       // already holds, so a chunk frame costs no second read of the registry. A frame that
       // states a square is never a frame the square is consulted for (only the three
       // view_range names are), so the view cannot be stale for the question asked.
-      const withheld = bodyFrameWithheld({ role: target.channel.role, view: target.channel.view, name, header })
+      const withheld = bodyFrameWithheld({
+        role: target.held?.role ?? null,
+        view: target.held?.view ?? null,
+        name,
+        header,
+        single: channel !== null
+      })
       if (withheld !== null) {
         journalWrite(target.client, { state, name, buffer, withheld })
-        outcomes.push({ channel: target.channel.id, outcome: WRITE_OUTCOMES.WITHHELD, reason: withheld })
+        outcomes.push(writeOutcome(target.id, WRITE_OUTCOMES.WITHHELD, withheld))
         continue
       }
-      let result
-      try {
-        result = deliver(target.client)
-      } catch {
-        result = { channel: target.channel.id, outcome: WRITE_OUTCOMES.REFUSED, reason: 'write_threw' }
-      }
-      if (result.outcome === WRITE_OUTCOMES.WRITTEN) noteSquare(target.channel.id, header)
+      const result = deliver(target.client)
+      if (result.outcome === WRITE_OUTCOMES.WRITTEN) noteSquare(target.id, header)
       outcomes.push(result)
     }
     return outcomes
@@ -3444,7 +3437,7 @@ function createFrontLeg ({
   // wire check sees it (sendServerDialog, and sendPickerDialog before it).
   function writePacketTo (client, name, packet) {
     if (!client || typeof client.write !== 'function') {
-      return { channel: null, outcome: WRITE_OUTCOMES.REFUSED, reason: 'no_client' }
+      return writeOutcome(null, WRITE_OUTCOMES.REFUSED, 'no_client')
     }
     // The state the client would read this frame in, before the library picks a table for
     // it. A refusal here is a frame that never reaches the wire, counted and named.
@@ -3491,7 +3484,7 @@ function createFrontLeg ({
   // the meta alone (`meta.replay`, #1138). A caller that names no path is relaying the backend's
   // frame, which is the ordinary case and the one `deliveryPath` answers by default.
   function writeRawTo (client, buffer, meta, path = null) {
-    if (!client) return { channel: null, outcome: WRITE_OUTCOMES.REFUSED, reason: 'no_client' }
+    if (!client) return writeOutcome(null, WRITE_OUTCOMES.REFUSED, 'no_client')
     // #1151: the meta is required, and it is the first question the funnel asks. It sits above
     // the policy gate because that gate is the first check the meta feeds, and a write refused
     // here must not be answered by a check reading a state it never had.

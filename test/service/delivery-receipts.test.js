@@ -94,12 +94,12 @@ test('#1244 a frame written on one channel and withheld from another counts both
   rig.frontLeg.write = () => [{ channel: 'driver', outcome: 'written', reason: null }]
   rig.frontLeg.writeRaw = () => [
     { channel: 'driver', outcome: 'written', reason: null },
-    { channel: 'watcher', outcome: 'withheld', reason: 'view_range' }
+    { channel: 'spectator', outcome: 'withheld', reason: 'view_range' }
   ]
   rig.core.attachPlayer({ name: 'Bafbi', uuid: PLAYER })
   const record = attachRecord(logLines)
   assert.equal(record.withheld, controlRecord.replayed,
-    'every cached frame was also withheld from the watching channel, and counted')
+    'every cached frame was also withheld from the spectated channel, and counted')
   assert.equal(record.replayed, controlRecord.replayed,
     'and every written outcome still counts as replayed')
   assert.equal(rig.core.metrics.replayFramesWithheld, controlRecord.replayed)

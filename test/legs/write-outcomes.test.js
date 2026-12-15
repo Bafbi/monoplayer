@@ -186,5 +186,10 @@ test('#1244 every queued attempt settles once on overflow and on disposal', asyn
       'every queued attempt settled once, the overflow and each disposal included')
     assert.equal(leg.metrics.reconfigurationFramesFlushed, 0)
     assert.equal(leg.metrics.reconfigurationFramesQueued, receipts.length)
+    assert.deepEqual(
+      leg.writeRaw(FEATURE_FLAGS, { state: 'configuration', name: 'feature_flags' }, { outcomes: true }),
+      [],
+      'a write with no selected channel answers no outcome rather than an invented refusal'
+    )
   })
 })
