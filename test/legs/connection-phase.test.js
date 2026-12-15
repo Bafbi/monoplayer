@@ -420,6 +420,10 @@ test('#1245 an acknowledgment callback write follows frames already queued', asy
       { state: 'configuration', name: 'feature_flags' },
       { state: 'configuration', name: 'finish_configuration' }
     ], 'the queued frame reached the wire before the callback finish')
+    assert.equal(leg.metrics.reconfigurationFramesQueued, 2,
+      'the callback finish is counted in the same queued total')
+    assert.equal(leg.metrics.reconfigurationFramesFlushed, 2)
+    assert.equal(leg.metrics.reconfigurationFramesDropped, 0)
   }, {
     wireMode: 'warn',
     wireCheck: payload => {
@@ -436,6 +440,95 @@ test('#1245 an acknowledgment callback write follows frames already queued', asy
       )[0]
     }
   })
+})
+
+test('#1245 disposal from the acknowledgment callback settles both queued writes once', async () => {
+  const phases = []
+  let lane = null
+  let closing = null
+  let closeCalled = false
+  let firstSettled = 0
+  let secondSettled = 0
+  let firstFinal = null
+  let secondFinal = null
+  let firstReceipt = null
+  let secondReceipt = null
+  await withDriverLane(async ({ leg }) => {
+    lane = leg
+    assert.equal(leg.startReconfiguration({ reason: 'dispose_callback' }).started, true)
+    firstReceipt = leg.writeRaw(
+      FEATURE_FLAGS_BUFFER,
+      { state: 'configuration', name: 'feature_flags' },
+      {
+        outcomes: true,
+        onSettle: settledReceipt => {
+          firstSettled++
+          firstFinal = { outcome: settledReceipt.outcome, reason: settledReceipt.reason }
+        }
+      }
+    )[0]
+    assert.deepEqual({ outcome: firstReceipt.outcome, reason: firstReceipt.reason },
+      { outcome: 'queued', reason: null })
+    await settleUntil(() => closeCalled && closing !== null, 'the callback close')
+    await closing
+    await settleUntil(() => firstSettled === 1 && secondSettled === 1, 'both receipts to settle once')
+    assert.deepEqual(firstFinal, { outcome: 'refused', reason: 'disposed' })
+    assert.deepEqual(secondFinal, { outcome: 'refused', reason: 'disposed' })
+    assert.deepEqual({ outcome: firstReceipt.outcome, reason: firstReceipt.reason },
+      { outcome: 'refused', reason: 'disposed' })
+    assert.deepEqual({ outcome: secondReceipt.outcome, reason: secondReceipt.reason },
+      { outcome: 'refused', reason: 'disposed' })
+    assert.equal(leg.metrics.reconfigurationFramesFlushed, 0)
+    assert.equal(phases.filter(change => change.event === 'close').length, 1)
+  }, {
+    onPhase: change => {
+      phases.push(change)
+      if (change.event !== 'acknowledge' || lane === null) return
+      secondReceipt = lane.writeRaw(
+        FINISH_CONFIGURATION,
+        { state: 'configuration', name: 'finish_configuration' },
+        {
+          outcomes: true,
+          onSettle: settledReceipt => {
+            secondSettled++
+            secondFinal = { outcome: settledReceipt.outcome, reason: settledReceipt.reason }
+          }
+        }
+      )[0]
+      closeCalled = true
+      closing = lane.close()
+    }
+  })
+})
+
+test('#1245 a throwing return-to-play setter closes the connection without reporting play', async () => {
+  const phases = []
+  const clientWriter = mc.createSerializer({ state: 'configuration', isServer: false, version: VERSION })
+  const finishServerbound = clientWriter.createPacketBuffer({ name: 'finish_configuration', params: {} })
+  await withDriverLane(async ({ leg, lines, bot }) => {
+    assert.equal(leg.startReconfiguration({ reason: 'finish_state_failure' }).started, true)
+    await settleUntil(() => phases.some(change => change.event === 'acknowledge'), 'the acknowledgment')
+    const driver = leg.driver
+    const state = driver.state
+    Object.defineProperty(driver, 'state', {
+      configurable: true,
+      get: () => state,
+      set: () => { throw new Error('state refused') }
+    })
+    assert.equal(leg.writeRaw(
+      FINISH_CONFIGURATION,
+      { state: 'configuration', name: 'finish_configuration' }
+    ), true)
+    bot.writeRaw(finishServerbound)
+    await settleUntil(() => phases.some(change => change.event === 'close'), 'the close after the failed return to play')
+    const opening = phases.findIndex(change => change.event === 'open_round')
+    const after = phases.slice(opening)
+    assert.deepEqual(after.map(change => change.from + '->' + change.to),
+      ['play->opening', 'opening->configuring', 'configuring->awaiting_finish', 'awaiting_finish->closed'])
+    assert.equal(after.some(change => change.to === 'play'), false, 'no play report was sent')
+    assert.equal(after.filter(change => change.event === 'close').length, 1)
+    assert.equal(records(lines, 'frontReconfigureStateFailed').length, 1)
+  }, { onPhase: change => phases.push(change) })
 })
 
 test('#1245 a queued finish keeps the acknowledge phase reports consecutive', async () => {

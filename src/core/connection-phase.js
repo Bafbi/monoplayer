@@ -131,14 +131,11 @@ export function createConnectionPhase ({
     }
     // The writer switches its state before the transition reports configuring to
     // the callback, so a frame chosen inside that callback sees the new state. A
-    // throw here suppresses the transition.
+    // throw here suppresses the transition. The queue stays under this record
+    // until the caller shifts each entry and settles it.
     beforeTransition?.()
-    const entries = queue
-    const dropped = overflowDropped
-    queue = []
-    queueClosed = false
     transition('acknowledge')
-    return { acknowledged: true, entries, dropped }
+    return { acknowledged: true, entries: [...queue], dropped: overflowDropped }
   }
 
   function abortRound () {
@@ -160,26 +157,10 @@ export function createConnectionPhase ({
     return true
   }
 
-  // Queue one configuration frame while the round is opening. An overflow drops
-  // the newest entry and returns it. The caller settles that entry once.
+  // Queue one configuration frame under one bound. An overflow drops the
+  // newest entry and returns it. The caller settles that entry once.
   // firstOverflow marks the first overflow of the round for its log line.
-  function write (entry, { max = Infinity } = {}) {
-    if (phase === P.CLOSED || queueClosed) {
-      return {
-        outcome: WRITE_OUTCOMES.REFUSED,
-        reason: 'disposed',
-        dropped: [],
-        firstOverflow: false
-      }
-    }
-    if (phase !== P.OPENING) {
-      return {
-        outcome: WRITE_OUTCOMES.REFUSED,
-        reason: 'not_opening',
-        dropped: [],
-        firstOverflow: false
-      }
-    }
+  function enqueue (entry, { max = Infinity } = {}) {
     queue.push(entry)
     const dropped = []
     while (queue.length > max) {
@@ -197,6 +178,55 @@ export function createConnectionPhase ({
       dropped,
       firstOverflow
     }
+  }
+
+  function write (entry, { max = Infinity } = {}) {
+    if (phase === P.CLOSED || queueClosed) {
+      return {
+        outcome: WRITE_OUTCOMES.REFUSED,
+        reason: 'disposed',
+        dropped: [],
+        firstOverflow: false
+      }
+    }
+    if (phase !== P.OPENING) {
+      return {
+        outcome: WRITE_OUTCOMES.REFUSED,
+        reason: 'not_opening',
+        dropped: [],
+        firstOverflow: false
+      }
+    }
+    return enqueue(entry, { max })
+  }
+
+  // A write from the acknowledgment callback belongs to the same round queue,
+  // behind the frames queued while the round opened.
+  function defer (entry, { max = Infinity } = {}) {
+    if (phase === P.CLOSED || queueClosed) {
+      return {
+        outcome: WRITE_OUTCOMES.REFUSED,
+        reason: 'disposed',
+        dropped: [],
+        firstOverflow: false
+      }
+    }
+    if (phase !== P.CONFIGURING) {
+      return {
+        outcome: WRITE_OUTCOMES.REFUSED,
+        reason: 'not_configuring',
+        dropped: [],
+        firstOverflow: false
+      }
+    }
+    return enqueue(entry, { max })
+  }
+
+  // Remove one queued entry for the caller to flush and settle. The rest stay
+  // under the record, so disposal during a flush cancels them.
+  function shiftQueue () {
+    if (queue.length === 0) return null
+    return queue.shift()
   }
 
   // The caller is ending the connection's body. The phase stays open until the
@@ -294,6 +324,8 @@ export function createConnectionPhase ({
     finishWritten,
     enterPlay,
     write,
+    defer,
+    shiftQueue,
     drainQueue,
     beginEnding,
     armDeadline,

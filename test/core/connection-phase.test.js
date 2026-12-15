@@ -228,6 +228,26 @@ test('#1245 a write queued from the opening callback stays in the queue until di
   assert.deepEqual(phase.dispose().queued, [], 'and a second dispose settles nothing again')
 })
 
+test('#1245 deferred acknowledgment writes share the round queue and its bound', () => {
+  const clock = timerClock()
+  const phase = recordToPlay(createConnectionPhase({ clock }))
+  phase.openRound()
+  const original = { name: 'original' }
+  phase.write(original, { max: 2 })
+  assert.equal(phase.acknowledge().acknowledged, true)
+  const deferred = { name: 'deferred' }
+  assert.equal(phase.defer(deferred, { max: 2 }).outcome, 'queued')
+  const overflow = { name: 'overflow' }
+  const rejected = phase.defer(overflow, { max: 2 })
+  assert.deepEqual(rejected.dropped, [overflow], 'a deferred write is subject to the same bound')
+  assert.equal(phase.queueLength, 2)
+  assert.equal(phase.shiftQueue(), original, 'queued frames come out before deferred writes')
+  assert.equal(phase.shiftQueue(), deferred)
+  assert.equal(phase.shiftQueue(), null)
+  phase.dispose()
+  assert.equal(phase.defer({ name: 'late' }).outcome, 'refused')
+})
+
 test('#1245 draining the queue without disposing leaves the phase and timers open', () => {
   const clock = timerClock()
   const phase = recordToPlay(createConnectionPhase({ clock }))
