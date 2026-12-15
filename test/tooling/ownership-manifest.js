@@ -318,6 +318,47 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
           item.module === namespace.module && item.name === key)
         return factory === undefined ? null : factory.label
       }
+      const localReference = node => {
+        if (node?.type === 'ChainExpression') return localReference(node.expression)
+        if (node?.type === 'Identifier') return { base: node, path: [] }
+        if (node?.type !== 'MemberExpression') return null
+        const key = memberPropertyKey(node)
+        if (key === null) return null
+        const inner = localReference(node.object)
+        return inner === null ? null : { base: inner.base, path: [...inner.path, key] }
+      }
+      const projectValue = (value, path) => {
+        let current = value
+        for (const segment of path) {
+          if (current?.type === 'ObjectExpression') {
+            let found = null
+            for (const property of current.properties) {
+              if (property.type !== 'Property') return null
+              const key = property.computed
+                ? expressionKey(property.key)
+                : property.key?.type === 'Identifier'
+                  ? property.key.name
+                  : property.key?.type === 'Literal' ? String(property.key.value) : null
+              if (key === segment) {
+                found = property.value
+                break
+              }
+            }
+            if (found === null) return null
+            current = found
+            continue
+          }
+          if (current?.type === 'ArrayExpression') {
+            if (typeof segment !== 'string' || !/^\d+$/.test(segment)) return null
+            const element = current.elements[Number(segment)]
+            if (!element || element.type === 'SpreadElement') return null
+            current = element
+            continue
+          }
+          return null
+        }
+        return current
+      }
       const originAll = (expression, seen = new Set()) => {
         const origins = new Set()
         if (expression === null || expression === undefined) return origins
@@ -353,6 +394,19 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
             const produced = originDefs.get(receiver)?.properties?.[key]
             if (typeof produced === 'string') origins.add(produced)
           }
+          const ref = localReference(expression)
+          if (ref !== null && ref.path.length > 0) {
+            const variable = variableFor(ref.base)
+            if (variable !== null && !seen.has(variable)) {
+              const nextSeen = new Set(seen)
+              nextSeen.add(variable)
+              for (const value of variableValues(variable)) {
+                const projected = projectValue(value, ref.path)
+                if (projected === null) continue
+                for (const origin of originAll(projected, nextSeen)) origins.add(origin)
+              }
+            }
+          }
           return origins
         }
         if (expression.type === 'ConditionalExpression') {
@@ -372,6 +426,77 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
           return last === undefined ? origins : originAll(last, seen)
         }
         return origins
+      }
+      const isStoredWrapper = wrapper => {
+        let current = wrapper
+        let sawWrapper = wrapper.type === 'ObjectExpression' || wrapper.type === 'ArrayExpression'
+        while (current.parent) {
+          const parent = current.parent
+          if (parent.type === 'ObjectExpression' || parent.type === 'ArrayExpression') {
+            const children = parent.type === 'ObjectExpression' ? parent.properties : parent.elements
+            if (children.includes(current)) {
+              current = parent
+              sawWrapper = true
+              continue
+            }
+          }
+          if (parent.type === 'Property' && parent.value === current) {
+            current = parent
+            continue
+          }
+          break
+        }
+        if (!sawWrapper) return false
+        if (current.parent?.type === 'VariableDeclarator' && current.parent.init === current) return true
+        if (current.parent?.type === 'AssignmentExpression' && current.parent.right === current &&
+          current.parent.left.type !== 'ObjectPattern' && current.parent.left.type !== 'ArrayPattern') {
+          return true
+        }
+        return false
+      }
+      const reportStoredOrigin = (node, expression, verb = 'stores') => {
+        for (const origin of originAll(expression)) {
+          const def = originDefs.get(origin)
+          if (def !== undefined) report(node, def.entry, def.label, verb)
+        }
+      }
+      const guardedHelperNames = new Set(
+        [...guardedHelperKeys.values()].flatMap(set => [...set]))
+      const isGuardedHelperLike = (expression, seen = new Set()) => {
+        if (expression === null || expression === undefined) return false
+        if (expression.type === 'ChainExpression') return isGuardedHelperLike(expression.expression, seen)
+        if (expression.type === 'ConditionalExpression') {
+          return isGuardedHelperLike(expression.consequent, seen) ||
+            isGuardedHelperLike(expression.alternate, seen)
+        }
+        if (expression.type === 'LogicalExpression') {
+          return isGuardedHelperLike(expression.left, seen) ||
+            isGuardedHelperLike(expression.right, seen)
+        }
+        if (expression.type === 'SequenceExpression') {
+          const last = expression.expressions[expression.expressions.length - 1]
+          return last !== undefined && isGuardedHelperLike(last, seen)
+        }
+        if (expression.type === 'CallExpression') {
+          return isGuardedHelperLike(expression.callee, seen)
+        }
+        if (expression.type === 'Identifier') {
+          const variable = variableFor(expression)
+          if (variable === null || seen.has(variable)) return false
+          const nextSeen = new Set(seen)
+          nextSeen.add(variable)
+          for (const value of variableValues(variable)) {
+            if (isGuardedHelperLike(value, nextSeen)) return true
+          }
+          return false
+        }
+        if (expression.type !== 'MemberExpression') return false
+        const key = memberPropertyKey(expression)
+        if (key !== null && guardedHelperNames.has(key)) return true
+        if (key !== null && (key === 'call' || key === 'apply' || key === 'bind')) {
+          return isGuardedHelperLike(expression.object, seen)
+        }
+        return builtinObjectNames(expression.object).size > 0 || expression.computed
       }
       const originMember = node => {
         if (node?.type !== 'MemberExpression' || node.computed || node.property.type !== 'Identifier') return null
@@ -613,6 +738,17 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
             }
           }
         },
+        Property (node) {
+          if (node.parent?.type !== 'ObjectExpression' || !isStoredWrapper(node.parent)) return
+          reportStoredOrigin(node.value, node.value)
+        },
+        ArrayExpression (node) {
+          if (!isStoredWrapper(node)) return
+          for (const element of node.elements) {
+            if (element === null || element.type === 'SpreadElement') continue
+            reportStoredOrigin(element, element)
+          }
+        },
         CallExpression (node) {
           const factoryLabel = factoryLabelOfCallee(node.callee)
           if (factoryLabel !== null) {
@@ -627,6 +763,12 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
           }
           for (const mutation of directMutationEntries(node.callee, node.arguments)) {
             report(node, mutation.entry, mutation.label, 'mutates')
+          }
+          if (!isGuardedHelperLike(node.callee)) {
+            for (const argument of node.arguments) {
+              if (argument.type === 'SpreadElement') continue
+              if (originAll(argument).size > 0) reportStoredOrigin(argument, argument)
+            }
           }
           reportOrigin(node.callee, 'calls')
         },

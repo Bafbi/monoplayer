@@ -276,6 +276,17 @@ test('#1242 destructuring from an origin or namespace resolves and unresolved pr
   }
 })
 
+test('#1242 storing an existing origin in an object, array or call argument is refused', () => {
+  const file = FIXTURES + '/wrapped-existing-origin.js'
+  const findings = lintText(file)
+  assert.ok(findings.length >= 3, 'the object, array and argument storages are refused: ' + JSON.stringify(findings))
+  for (const finding of findings) {
+    assert.match(finding.message, new RegExp(file + ':' + finding.line))
+    assert.match(finding.message, /recording or releasing a claim/)
+  }
+  assert.ok(findings.filter(finding => /stores/.test(finding.message)).length >= 3)
+})
+
 test('#1242 extracting a guarded origin method on an assignment right-hand side is refused', () => {
   const file = FIXTURES + '/assigned-method-extract.js'
   const findings = lintText(file)
