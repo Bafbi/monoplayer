@@ -129,6 +129,38 @@ test('a mixed toast outcome sends the chat fallback only to the channel whose to
   assert.equal(rig.core.metrics.noticeGhosts, 0, 'the driver cleanup landed, so no ghost is counted')
 })
 
+test('a successful toast keeps the notice sent when another channel fails both toast and chat fallback', () => {
+  const rig = makeCore()
+  warmACore(rig)
+  attach(rig)
+
+  const originalWrite = rig.frontLeg.write.bind(rig.frontLeg)
+  const fallbackWrites = []
+  rig.frontLeg.write = (name, packet, options = {}) => {
+    if (name === 'advancements') {
+      return [
+        { channel: 'driver', outcome: 'written', reason: null },
+        { channel: 'spectator', outcome: 'refused', reason: 'state_mismatch' }
+      ]
+    }
+    if (name === 'system_chat') {
+      const channel = options.channel ?? null
+      fallbackWrites.push(channel)
+      return [{ channel, outcome: 'refused', reason: 'socket_ended' }]
+    }
+    return originalWrite(name, packet, options)
+  }
+
+  const result = rig.core.notice('A proxy action failed.')
+
+  assert.deepEqual(fallbackWrites, ['spectator'], 'the failed channel still gets the chat attempt')
+  assert.equal(result.sent, true, 'the driver toast keeps the notice delivered')
+  assert.equal(result.kind, 'toast')
+  assert.equal(rig.core.metrics.noticesSent, 1)
+  assert.equal(rig.core.metrics.noticeFallbacks, 1)
+  assert.equal(rig.core.metrics.noticeGhosts, 0)
+})
+
 test('a mixed toast outcome retries the removal only on the channel that kept the add', () => {
   const rig = makeCore()
   warmACore(rig)

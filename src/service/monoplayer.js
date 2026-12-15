@@ -1534,20 +1534,15 @@ export function createMonoplayer ({
       metrics.controlDialogsRelayed++
       log('controlDialogRelayed', { state, name })
       emit('control_dialog', { state, name })
+    }, refused => {
+      log('controlDialogRelayFailed', {
+        state,
+        name,
+        reason: refused.reason ?? null,
+        ...(refused.error === undefined ? {} : { error: refused.error })
+      })
     })
-    if (!result.written) {
-      const refused = result.outcomes.find(outcome => outcome.outcome === WRITE_OUTCOMES.REFUSED)
-      if (refused) {
-        log('controlDialogRelayFailed', {
-          state,
-          name,
-          reason: refused.reason ?? null,
-          ...(refused.error === undefined ? {} : { error: refused.error })
-        })
-      }
-      return { relayed: false }
-    }
-    return { relayed: true }
+    return { relayed: result.written }
   }
 
   // #16: a client that just arrived in `state` receives the dialog it was not
@@ -1656,6 +1651,7 @@ export function createMonoplayer ({
       }
     }
     let failure = null
+    let toastDelivered = false
     const failedChannels = []
     try {
       const added = writeFrontPacket(add.name, add.packet, { synth: true })
@@ -1669,11 +1665,16 @@ export function createMonoplayer ({
           continue
         }
         const cleanup = removals.get(channel)
-        if (cleanup?.outcome === WRITE_OUTCOMES.WRITTEN) continue
-        if (!retryRemoval(channel)) {
-          failure ??= cleanup?.error ?? cleanup?.reason ?? 'write_refused'
-          failedChannels.push(channel)
+        if (cleanup?.outcome === WRITE_OUTCOMES.WRITTEN) {
+          toastDelivered = true
+          continue
         }
+        if (retryRemoval(channel)) {
+          toastDelivered = true
+          continue
+        }
+        failure ??= cleanup?.error ?? cleanup?.reason ?? 'write_refused'
+        failedChannels.push(channel)
       }
       if (added.length === 0) {
         failure ??= 'write_refused'
@@ -1698,22 +1699,28 @@ export function createMonoplayer ({
     }
     try {
       const fallback = systemChatFrame(text)
-      let deliveredAny = false
+      let chatDelivered = false
       for (const channel of failedChannels) {
         const delivered = writeFrontPacket(fallback.name, fallback.packet,
           channel === null ? { synth: true } : { synth: true, channel })
-        if (writtenOutcome(delivered)) deliveredAny = true
+        if (writtenOutcome(delivered)) chatDelivered = true
       }
-      if (!deliveredAny) {
+      if (!toastDelivered && !chatDelivered) {
         log('proxyNoticeLost', { reason, id, error: 'write_refused' })
         return { sent: false, kind: null, id }
       }
+      const kind = toastDelivered ? 'toast' : 'chat'
       metrics.noticesSent++
-      log('proxyNotice', { reason, kind: 'chat', id })
-      return { sent: true, kind: 'chat', id }
+      log('proxyNotice', { reason, kind, id })
+      return { sent: true, kind, id }
     } catch (error) {
-      log('proxyNoticeLost', { reason, id, error: String(error?.message ?? error) })
-      return { sent: false, kind: null, id }
+      if (!toastDelivered) {
+        log('proxyNoticeLost', { reason, id, error: String(error?.message ?? error) })
+        return { sent: false, kind: null, id }
+      }
+      metrics.noticesSent++
+      log('proxyNotice', { reason, kind: 'toast', id })
+      return { sent: true, kind: 'toast', id }
     }
   }
 

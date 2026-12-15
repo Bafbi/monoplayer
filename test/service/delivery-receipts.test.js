@@ -221,6 +221,42 @@ test('#1244 a queued configuration resource pack counts its relay only when its 
   assert.equal(refused.core.logs().filter(line => line.includes('resourcePackRelayed')).length, 0)
 })
 
+test('#1244 a queued configuration dialog reports one relay after the driver settles and no premature failure', () => {
+  const conduct = () => ({ state: 'configuration', name: 'code_of_conduct', buffer: Buffer.from('conduct'), data: {} })
+
+  const rig = configuringRig()
+  let queued = null
+  rig.frontLeg.writeRaw = (buffer, meta, options = {}) => {
+    const receipt = { channel: 'driver', outcome: 'queued', reason: null }
+    queued = { receipt, onSettle: options.onSettle }
+    return [receipt, { channel: 'spectator', outcome: 'refused', reason: 'state_mismatch' }]
+  }
+  rig.backendLeg.deliver(conduct())
+  assert.equal(rig.core.metrics.controlDialogsRelayed, 0)
+  assert.equal(rig.core.logs().filter(line => line.includes('controlDialogRelayFailed')).length, 0,
+    'the spectator refusal waits while the driver dialog is queued')
+  settleQueued(queued, 'written')
+  assert.equal(rig.core.metrics.controlDialogsRelayed, 1)
+  assert.equal(rig.core.logs().filter(line => line.includes('controlDialogRelayed')).length, 1)
+  assert.equal(rig.core.logs().filter(line => line.includes('controlDialogRelayFailed')).length, 0,
+    'the flushed dialog is not also reported as failed')
+
+  const refused = configuringRig()
+  let refusedDialog = null
+  refused.frontLeg.writeRaw = (buffer, meta, options = {}) => {
+    const receipt = { channel: 'driver', outcome: 'queued', reason: null }
+    refusedDialog = { receipt, onSettle: options.onSettle }
+    return [receipt, { channel: 'spectator', outcome: 'refused', reason: 'state_mismatch' }]
+  }
+  refused.backendLeg.deliver(conduct())
+  settleQueued(refusedDialog, 'refused')
+  assert.equal(refused.core.metrics.controlDialogsRelayed, 0,
+    'a refused dialog settlement does not count as relayed')
+  assert.equal(refused.core.logs().filter(line => line.includes('controlDialogRelayFailed')).length, 1,
+    'the failed settlement is logged once')
+  assert.equal(refused.core.logs().filter(line => line.includes('controlDialogRelayed')).length, 0)
+})
+
 test('#1244 a queued driver and a refused spectator report one pack relay when the driver settles written', () => {
   const rig = configuringRig()
   let queued = null
