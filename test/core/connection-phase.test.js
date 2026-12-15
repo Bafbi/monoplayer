@@ -176,6 +176,23 @@ test('#1245 the queue is only accepted while the round opens, and overflow names
   assert.equal(phase.phase, P.CONFIGURING)
 })
 
+test('#1245 a throwing acknowledgment hook suppresses the configuring transition and keeps the queue', () => {
+  const seen = []
+  const clock = timerClock()
+  const phase = createConnectionPhase({ clock, onPhase: change => seen.push(change.event) })
+  recordToPlay(phase)
+  phase.openRound()
+  const entry = { name: 'held' }
+  phase.write(entry)
+  assert.throws(() => phase.acknowledge({
+    beforeTransition: () => { throw new Error('state refused') }
+  }), /state refused/)
+  assert.equal(phase.phase, P.OPENING, 'the acknowledgment transition did not run')
+  assert.equal(seen.includes('acknowledge'), false)
+  assert.equal(phase.queueLength, 1)
+  assert.deepEqual(phase.drainQueue(), [entry], 'the pending write is still the caller\'s to settle')
+})
+
 test('#1245 acknowledge runs the writer hook before reporting configuring', () => {
   const order = []
   const clock = timerClock()

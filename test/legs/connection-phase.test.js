@@ -37,6 +37,7 @@ const FEATURE_FLAGS = [{
   })
 }]
 const FEATURE_FLAGS_BUFFER = FEATURE_FLAGS[0].buffer
+const FINISH_CONFIGURATION = configWriter.createPacketBuffer({ name: 'finish_configuration', params: {} })
 
 function records (lines, event) {
   return lines.filter(line => line.event === event).map(line => line.fields)
@@ -347,6 +348,92 @@ test('#1245 an acknowledgment callback sees the configuration table and no play 
         { state: 'play', name: 'keep_alive' },
         { outcomes: true }
       )
+    }
+  })
+})
+
+test('#1245 a throwing state setter suppresses the acknowledgment transition and settles the queue once', async () => {
+  const phases = []
+  await withDriverLane(async ({ leg, lines }) => {
+    const driver = leg.driver
+    const state = driver.state
+    Object.defineProperty(driver, 'state', {
+      configurable: true,
+      get: () => state,
+      set: () => { throw new Error('state refused') }
+    })
+    assert.equal(leg.startReconfiguration({ reason: 'state_failure' }).started, true)
+    let settled = 0
+    let final = null
+    const receipt = leg.writeRaw(
+      FEATURE_FLAGS_BUFFER,
+      { state: 'configuration', name: 'feature_flags' },
+      {
+        outcomes: true,
+        onSettle: settledReceipt => {
+          settled++
+          final = { outcome: settledReceipt.outcome, reason: settledReceipt.reason }
+        }
+      }
+    )[0]
+    assert.deepEqual({ outcome: receipt.outcome, reason: receipt.reason }, { outcome: 'queued', reason: null })
+    await settleUntil(() => settled === 1, 'the queued write to settle after the state failure')
+    assert.deepEqual(final, { outcome: 'refused', reason: 'state_failed' })
+    assert.deepEqual({ outcome: receipt.outcome, reason: receipt.reason },
+      { outcome: 'refused', reason: 'state_failed' })
+    assert.equal(phases.some(change => change.event === 'acknowledge'), false,
+      'no configuring transition was reported after the state setter failed')
+    assert.equal(records(lines, 'frontReconfigureStateFailed').length, 1)
+  }, { onPhase: change => phases.push(change) })
+})
+
+test('#1245 an acknowledgment callback write follows frames already queued', async () => {
+  const checked = []
+  let lane = null
+  let ackRan = false
+  let mark = 0
+  let finishOutcome = null
+  let queuedSettled = 0
+  let queuedFinal = null
+  await withDriverLane(async ({ leg }) => {
+    lane = leg
+    mark = checked.length
+    assert.equal(leg.startReconfiguration({ reason: 'order' }).started, true)
+    const receipt = leg.writeRaw(
+      FEATURE_FLAGS_BUFFER,
+      { state: 'configuration', name: 'feature_flags' },
+      {
+        outcomes: true,
+        onSettle: settledReceipt => {
+          queuedSettled++
+          queuedFinal = { outcome: settledReceipt.outcome, reason: settledReceipt.reason }
+        }
+      }
+    )[0]
+    assert.deepEqual({ outcome: receipt.outcome, reason: receipt.reason }, { outcome: 'queued', reason: null })
+    await settleUntil(() => ackRan && queuedSettled === 1, 'the acknowledgment callback and queued flush')
+    assert.deepEqual(queuedFinal, { outcome: 'written', reason: null },
+      'the queued frame was written before the callback finish, not refused after it')
+    assert.deepEqual({ outcome: finishOutcome.outcome, reason: finishOutcome.reason },
+      { outcome: 'written', reason: null })
+    assert.deepEqual(checked.slice(mark), [
+      { state: 'configuration', name: 'feature_flags' },
+      { state: 'configuration', name: 'finish_configuration' }
+    ], 'the queued frame reached the wire before the callback finish')
+  }, {
+    wireMode: 'warn',
+    wireCheck: payload => {
+      checked.push({ state: payload.state, name: payload.name })
+      return { ok: true }
+    },
+    onPhase: change => {
+      if (change.event !== 'acknowledge' || lane === null) return
+      ackRan = true
+      finishOutcome = lane.writeRaw(
+        FINISH_CONFIGURATION,
+        { state: 'configuration', name: 'finish_configuration' },
+        { outcomes: true }
+      )[0]
     }
   })
 })

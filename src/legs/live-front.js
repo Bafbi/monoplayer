@@ -3430,39 +3430,14 @@ function createFrontLeg ({
     return { started: true, reason }
   }
 
-  // The client acknowledged the play-state start_configuration, so the
-  // configuration table is the one its connection now speaks.
-  function acknowledgeReconfiguration (client) {
-    const ctx = clients.get(client)
-    if (!ctx?.phase?.opening) return { acknowledged: false }
-    let stateError = null
-    const pending = ctx.phase.acknowledge({
-      // #1245: the writer switches to the configuration table before the
-      // acknowledge transition reports configuring to a callback.
-      beforeTransition: () => {
-        try {
-          client.state = 'configuration'
-        } catch (error) {
-          stateError = error
-        }
-      }
-    })
-    if (pending.acknowledged !== true) return { acknowledged: false }
-    if (stateError !== null) {
-      record(client, 'frontReconfigureStateFailed', { error: String(stateError?.message ?? stateError).slice(0, 200) })
-      ctx.phase.abortRound()
-      for (const entry of pending.entries) {
-        settleQueuedReconfiguration(entry, WRITE_OUTCOMES.REFUSED, 'state_failed')
-      }
-      return { acknowledged: false }
-    }
-    // #602: the flush is the same write the hold took, so it is the same funnel. A held
-    // finish closes the phase where it is written, which is #541's fact and not this
-    // function's to restate. #1244: each queued attempt settles once from the flush's
-    // outcome, and only a written outcome advances the channel record and its square.
+  // #602: the flush is the same write the hold took, so it is the same funnel. A held
+  // finish closes the phase where it is written, which is #541's fact and not this
+  // function's to restate. #1244: each queued attempt settles once from the flush's
+  // outcome, and only a written outcome advances the channel record and its square.
+  function flushQueuedReconfiguration (client, entries, droppedInitial = 0) {
     let flushed = 0
-    let dropped = pending.dropped
-    for (const entry of pending.entries) {
+    let dropped = droppedInitial
+    for (const entry of entries) {
       let result
       let error = null
       try {
@@ -3485,6 +3460,49 @@ function createFrontLeg ({
         ? WRITE_OUTCOMES.WRITTEN
         : WRITE_OUTCOMES.REFUSED, result.reason ?? null, result.error ?? error)
     }
+    return { flushed, dropped }
+  }
+
+  // The client acknowledged the play-state start_configuration, so the
+  // configuration table is the one its connection now speaks.
+  function acknowledgeReconfiguration (client) {
+    const ctx = clients.get(client)
+    if (!ctx?.phase?.opening) return { acknowledged: false }
+    let flushed = 0
+    let dropped = 0
+    let flushingEntries = null
+    let pending
+    try {
+      pending = ctx.phase.acknowledge({
+        // #1245: the writer switches to the configuration table before the
+        // acknowledge transition reports configuring to a callback. The queued
+        // frames flush through beforeReport, before that callback can write a
+        // finish frame ahead of them.
+        beforeTransition: () => {
+          client.state = 'configuration'
+        },
+        beforeReport: ({ entries, dropped: droppedBefore = 0 }) => {
+          flushingEntries = entries
+          const result = flushQueuedReconfiguration(client, entries, droppedBefore)
+          flushed = result.flushed
+          dropped = result.dropped
+        }
+      })
+    } catch (error) {
+      record(client, 'frontReconfigureStateFailed', { error: String(error?.message ?? error).slice(0, 200) })
+      const queued = ctx.phase.drainQueue()
+      for (const entry of [...queued, ...(flushingEntries ?? [])]) {
+        settleQueuedReconfiguration(entry, WRITE_OUTCOMES.REFUSED, 'state_failed')
+      }
+      disposeConnection(client)
+      try {
+        client.end('reconfigure_state_failed')
+      } catch {
+        destroyQuietly(client)
+      }
+      return { acknowledged: false }
+    }
+    if (pending.acknowledged !== true) return { acknowledged: false }
     record(client, 'frontReconfigurationAcknowledged', {
       username: client.username ?? null,
       flushedFrames: flushed,
