@@ -166,6 +166,8 @@
           "configFrames": 412,
           "framesCached": 51260,
           "framesReplayed": 120,
+          "replayFramesQueued": 0,
+          "replayFramesWithheld": 0,
           "replayFramesRefused": 1,
           "positionsSynthesized": 1,
           "serverboundForwarded": 9021,

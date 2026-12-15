@@ -32,6 +32,25 @@ export const CHANNEL_ROLES = Object.freeze({
   SPECTATOR: 'spectator'
 })
 
+// #1244: what one selected channel got from one clientbound write. A frame is
+// written when the socket writer takes it, queued while a round waits for its
+// acknowledgment, withheld by this leg's own policy, or refused before it reaches a
+// socket. Reasons ride beside the withheld and refused outcomes.
+export const WRITE_OUTCOMES = Object.freeze({
+  WRITTEN: 'written',
+  QUEUED: 'queued',
+  WITHHELD: 'withheld',
+  REFUSED: 'refused'
+})
+
+// #1244: the one shape of one selected channel's receipt: the channel id, the
+// outcome word, and the reason where one applies.
+export function writeOutcome (channel, outcome, reason = null, error = null) {
+  const record = { channel: channel ?? null, outcome, reason: reason ?? null }
+  if (error !== null) record.error = error
+  return record
+}
+
 const ROLES = new Set(Object.values(CHANNEL_ROLES))
 const STATES = new Set(['configuration', 'play'])
 
