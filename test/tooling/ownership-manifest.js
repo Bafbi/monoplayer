@@ -795,7 +795,9 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
               const carrierOption = property?.type === 'Property' &&
                 property.parent?.type === 'ObjectExpression' &&
                 property.parent.parent?.type === 'CallExpression' &&
-                property.parent.parent.arguments.includes(property.parent)
+                property.parent.parent.callee.type === 'Identifier' &&
+                property.parent.parent.arguments.includes(property.parent) &&
+                property.parent.properties.length > 1
               if (carrierOption) continue
             }
             report(node, def.entry, def.label, verb)
@@ -834,6 +836,9 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
             for (const origin of originAll(node.object)) {
               const def = originDefs.get(origin)
               if (def?.methods) report(node, def.entry, def.label + '.' + (key ?? '[...]'), verb)
+              else if (key === null && def?.properties !== undefined) {
+                report(node, def.entry, def.label + '.[...]', verb)
+              }
             }
             return
           }
