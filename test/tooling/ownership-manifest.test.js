@@ -97,11 +97,18 @@ test('#1242 the manifest names the four operations once, each with one owner mod
     for (const origin of row.origins ?? []) {
       assert.ok(!originLabels.has(origin.label), 'origin label ' + origin.label + ' is unique across the manifest')
       originLabels.add(origin.label)
-      assert.ok(Object.keys(origin.methods).length > 0, origin.label + ' lists the methods it owns')
-      for (const [method, produced] of Object.entries(origin.methods)) {
+      const methods = origin.methods ?? {}
+      const properties = origin.properties ?? {}
+      assert.ok(Object.keys(methods).length + Object.keys(properties).length > 0,
+        origin.label + ' lists the methods or properties it owns')
+      for (const [method, produced] of Object.entries(methods)) {
         if (typeof produced !== 'string') continue
         assert.ok(declaredLabels.has(produced),
           origin.label + '.' + method + ' returns declared origin ' + produced)
+      }
+      for (const [property, produced] of Object.entries(properties)) {
+        assert.ok(typeof produced === 'string' && declaredLabels.has(produced),
+          origin.label + '.' + property + ' names declared origin ' + produced)
       }
       if (origin.factory === undefined) continue
       assert.ok(fs.existsSync(path.join(ROOT, origin.factory.module)),
@@ -201,6 +208,46 @@ test('#1242 Object.assign mutates an origin and is refused', () => {
   }
   assert.ok(findings.some(finding => /mutates/.test(finding.message)),
     'the Object.assign call is reported as a mutation: ' + JSON.stringify(findings))
+})
+
+test('#1242 service handle properties resolve to their origins', () => {
+  const file = FIXTURES + '/handle-calls.js'
+  const findings = lintText(file)
+  assert.equal(findings.length, 3, 'the cache, body registry and move coordinator calls are refused: ' + JSON.stringify(findings))
+  for (const finding of findings) {
+    assert.match(finding.message, new RegExp(file + ':' + finding.line))
+  }
+  assert.equal(findings.filter(finding => /selecting or resetting a body cache/.test(finding.message)).length, 2)
+  assert.equal(findings.filter(finding => /starting or restoring a move/.test(finding.message)).length, 1)
+})
+
+test('#1242 namespace destructuring reaches the operation for plain symbols and factories', () => {
+  const file = FIXTURES + '/namespace-destructure.js'
+  const findings = lintText(file)
+  assert.equal(findings.length, 2, 'the destructured raw sink and claim board are refused: ' + JSON.stringify(findings))
+  for (const finding of findings) {
+    assert.match(finding.message, new RegExp(file + ':' + finding.line))
+  }
+  assert.equal(findings.filter(finding => /writing a raw frame to a front client/.test(finding.message)).length, 1)
+  assert.equal(findings.filter(finding => /recording or releasing a claim/.test(finding.message)).length, 1)
+})
+
+test('#1242 a later assignment resolves to the origin and to an aliased operation', () => {
+  const file = FIXTURES + '/assigned-origin.js'
+  const findings = lintText(file)
+  assert.equal(findings.length, 2, 'the assigned board and assigned alias are both refused: ' + JSON.stringify(findings))
+  for (const finding of findings) {
+    assert.match(finding.message, new RegExp(file + ':' + finding.line))
+  }
+  assert.equal(findings.filter(finding => /recording or releasing a claim/.test(finding.message)).length, 1)
+  assert.equal(findings.filter(finding => /writing a raw frame to a front client/.test(finding.message)).length, 1)
+})
+
+test('#1242 unlisted Object.assign keys and a shadowed Object are not mutations', () => {
+  assert.deepEqual(lintText(FIXTURES + '/object-assign-description.js'), [],
+    'an unlisted property does not mutate the claim or release method')
+  assert.deepEqual(lintText(FIXTURES + '/shadowed-object.js'), [],
+    'a local Object binding is not the built-in Object.assign')
 })
 
 test('#1242 unrelated reset, release, fail and backend writeRaw calls are not findings', () => {
