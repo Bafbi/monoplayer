@@ -1059,6 +1059,50 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
         return null
       }
 
+      const isGuardedMutationTarget = target =>
+        target.method === null ||
+        (target.object === 'Object' &&
+          (target.method === 'assign' || target.method === 'defineProperty' ||
+            target.method === 'defineProperties')) ||
+        (target.object === 'Reflect' &&
+          (target.method === 'set' || target.method === 'defineProperty'))
+
+      const builtinInvocationFormOfExpression = (expression, seen = new Set()) => {
+        if (expression === null || expression === undefined) return null
+        if (expression.type === 'ChainExpression') {
+          return builtinInvocationFormOfExpression(expression.expression, seen)
+        }
+        if (expression.type === 'ConditionalExpression') {
+          const consequent = builtinInvocationFormOfExpression(expression.consequent, seen)
+          return consequent !== null
+            ? consequent
+            : builtinInvocationFormOfExpression(expression.alternate, seen)
+        }
+        if (expression.type === 'LogicalExpression') {
+          const left = builtinInvocationFormOfExpression(expression.left, seen)
+          return left !== null
+            ? left
+            : builtinInvocationFormOfExpression(expression.right, seen)
+        }
+        if (expression.type === 'Identifier') {
+          const variable = variableFor(expression)
+          if (variable === null || seen.has(variable)) return null
+          const nextSeen = new Set(seen)
+          nextSeen.add(variable)
+          for (const value of valueExpressions(variable)) {
+            const result = builtinInvocationFormOfExpression(value, nextSeen)
+            if (result !== null) return result
+          }
+          return null
+        }
+        if (expression.type !== 'MemberExpression') return null
+        const invoke = memberKey(expression)
+        if (invoke !== 'call' && invoke !== 'apply' && invoke !== 'bind') return null
+        const targets = builtinTargetsOfExpression(expression.object)
+          .filter(isGuardedMutationTarget)
+        return targets.length === 0 ? null : { invoke, targets }
+      }
+
       const originMutationCall = (callee, args) => {
         const targets = builtinTargetsOfExpression(callee)
         if (targets.length === 0) return null
@@ -1080,7 +1124,8 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
           const method = target.method
           const objectCall = target.object === 'Object' &&
             (method === 'assign' || method === 'defineProperty' || method === 'defineProperties')
-          const reflectCall = target.object === 'Reflect' && method === 'set'
+          const reflectCall = target.object === 'Reflect' &&
+            (method === 'set' || method === 'defineProperty')
           if (!objectCall && !reflectCall) continue
           const origin = originOfExpression(invocationArgs[0])
           if (origin === null) continue
@@ -1128,30 +1173,12 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
         return false
       }
 
-      const guardedSpreadEntries = (callee, args) => {
-        const targets = builtinTargetsOfExpression(callee)
-        const guarded = targets.some(target =>
-          target.method === null ||
-          (target.object === 'Object' &&
-            (target.method === 'assign' || target.method === 'defineProperty' ||
-              target.method === 'defineProperties')) ||
-          (target.object === 'Reflect' && target.method === 'set'))
-        if (!guarded) return null
-        let spread = args.some(arg => arg.type === 'SpreadElement')
-        for (const target of targets) {
-          if ((target.boundArgs ?? []).some(arg => arg.type === 'SpreadElement')) spread = true
-          if (target.invoke === 'apply' && containsSpreadArgument(args[1])) spread = true
-        }
-        if (!spread) return null
+      const guardedEntriesFromExpressions = expressions => {
         const origins = new Set()
-        const collect = expression => {
+        for (const expression of expressions) {
           const value = expression?.type === 'SpreadElement' ? expression.argument : expression
-          if (value === null || value === undefined) return
+          if (value === null || value === undefined) continue
           for (const origin of originsInValue(value)) origins.add(origin)
-        }
-        for (const arg of args) collect(arg)
-        for (const target of targets) {
-          for (const arg of target.boundArgs ?? []) collect(arg)
         }
         const entries = new Map()
         for (const origin of origins) {
@@ -1172,6 +1199,26 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
           }
         }
         return [...entries.values()]
+      }
+
+      const guardedSpreadEntries = (callee, args) => {
+        const targets = builtinTargetsOfExpression(callee)
+        if (!targets.some(isGuardedMutationTarget)) return null
+        let spread = args.some(arg => arg.type === 'SpreadElement')
+        for (const target of targets) {
+          if ((target.boundArgs ?? []).some(arg => arg.type === 'SpreadElement')) spread = true
+          if (target.invoke === 'apply' && containsSpreadArgument(args[1])) spread = true
+        }
+        if (!spread) return null
+        const expressions = [...args]
+        for (const target of targets) expressions.push(...(target.boundArgs ?? []))
+        return guardedEntriesFromExpressions(expressions)
+      }
+
+      const guardedInvocationEntries = (callee, args) => {
+        const invocation = builtinInvocationFormOfExpression(callee)
+        if (invocation === null) return null
+        return guardedEntriesFromExpressions(args)
       }
 
       const reportOrigin = (node, verb) => {
@@ -1278,9 +1325,10 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
             report(node, def.entry, def.label, 'mutates')
           }
           if (def === null) {
-            const spreadEntries = guardedSpreadEntries(node.callee, node.arguments)
-            if (spreadEntries !== null) {
-              for (const item of spreadEntries) {
+            const fallbackEntries = guardedSpreadEntries(node.callee, node.arguments) ??
+              guardedInvocationEntries(node.callee, node.arguments)
+            if (fallbackEntries !== null) {
+              for (const item of fallbackEntries) {
                 if (file !== item.entry.owner) {
                   report(node, item.entry, item.symbol, 'mutates')
                 }
