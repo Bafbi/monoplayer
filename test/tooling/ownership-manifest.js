@@ -956,6 +956,20 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
             ? targets
             : builtinTargetsOfExpression(expression.expressions[expression.expressions.length - 1], seen)
         }
+        if (expression.type === 'CallExpression') {
+          const callee = expression.callee
+          if (callee?.type === 'MemberExpression' && memberKey(callee) === 'bind') {
+            const helperTargets = builtinTargetsOfExpression(callee.object, seen)
+            const boundArgs = expression.arguments.slice(1)
+            for (const target of helperTargets) {
+              targets.push({
+                ...target,
+                boundArgs: [...(target.boundArgs ?? []), ...boundArgs]
+              })
+            }
+          }
+          return targets
+        }
         if (expression.type === 'Identifier') {
           const variable = variableFor(expression)
           if (variable === null || seen.has(variable)) return targets
@@ -968,9 +982,15 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
         }
         if (expression.type !== 'MemberExpression') return targets
         const method = memberKey(expression)
-        if (method === null) return targets
-        for (const object of builtinObjectNamesOfExpression(expression.object)) {
-          targets.push({ object, method })
+        const objects = builtinObjectNamesOfExpression(expression.object)
+        if (objects.size > 0) {
+          for (const object of objects) targets.push({ object, method })
+          return targets
+        }
+        if (method === 'call' || method === 'apply') {
+          for (const target of builtinTargetsOfExpression(expression.object, seen)) {
+            targets.push({ ...target, invoke: method })
+          }
         }
         return targets
       }
@@ -987,27 +1007,58 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
         return keys
       }
 
+      const applyInvocationArgs = expression => {
+        if (expression?.type === 'ArrayExpression') {
+          if (expression.elements.some(element => element === null || element.type === 'SpreadElement')) {
+            return null
+          }
+          return expression.elements
+        }
+        if (expression?.type === 'Identifier') {
+          const variable = variableFor(expression)
+          if (variable === null) return null
+          for (const value of valueExpressions(variable)) {
+            if (value.type === 'ArrayExpression') return applyInvocationArgs(value)
+          }
+        }
+        return null
+      }
+
       const originMutationCall = (callee, args) => {
         const targets = builtinTargetsOfExpression(callee)
         if (targets.length === 0) return null
         for (const target of targets) {
+          let invocationArgs = args
+          if (target.invoke === 'call') invocationArgs = args.slice(1)
+          else if (target.invoke === 'apply') invocationArgs = applyInvocationArgs(args[1])
+          if (invocationArgs === null) continue
+          if (target.boundArgs !== undefined) {
+            invocationArgs = [...target.boundArgs, ...invocationArgs]
+          }
+          if (target.method === null) {
+            const origin = originOfExpression(invocationArgs[0])
+            if (origin === null) continue
+            const def = originDefs.get(origin)
+            if (def !== undefined) return def
+            continue
+          }
           const method = target.method
           const objectCall = target.object === 'Object' &&
             (method === 'assign' || method === 'defineProperty' || method === 'defineProperties')
           const reflectCall = target.object === 'Reflect' && method === 'set'
           if (!objectCall && !reflectCall) continue
-          const origin = originOfExpression(args[0])
+          const origin = originOfExpression(invocationArgs[0])
           if (origin === null) continue
           const def = originDefs.get(origin)
           if (def === undefined) continue
           const methods = def.methods ?? {}
           if (reflectCall || (objectCall && method === 'defineProperty')) {
-            const key = expressionKey(args[1])
+            const key = expressionKey(invocationArgs[1])
             if (key !== null && !Object.hasOwn(methods, key)) continue
             return def
           }
           if (objectCall) {
-            for (const source of args.slice(1)) {
+            for (const source of invocationArgs.slice(1)) {
               const keys = objectKeys(source)
               if (keys === null) return def
               if (keys.some(key => Object.hasOwn(methods, key))) return def
@@ -1104,7 +1155,7 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
         CallExpression (node) {
           const def = originMutationCall(node.callee, node.arguments)
           if (def !== null && file !== def.entry.owner) {
-            report(node.arguments[0], def.entry, def.label, 'mutates')
+            report(node, def.entry, def.label, 'mutates')
           }
           if (node.callee.type === 'ConditionalExpression' ||
             node.callee.type === 'LogicalExpression' ||

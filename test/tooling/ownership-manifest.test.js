@@ -411,6 +411,28 @@ test('#1242 immediate wrappers resolve to their origin or operation', () => {
   assert.equal(findings.filter(finding => /writing a raw frame to a front client/.test(finding.message)).length, 1)
 })
 
+test('#1242 an unknown computed key on a guarded built-in fails closed', () => {
+  const file = FIXTURES + '/builtin-computed-unknown.js'
+  const findings = lintText(file)
+  assert.equal(findings.length, 3, 'all three unknown-key calls are refused: ' + JSON.stringify(findings))
+  for (const finding of findings) {
+    assert.match(finding.message, new RegExp(file + ':' + finding.line))
+    assert.match(finding.message, /recording or releasing a claim/)
+    assert.match(finding.message, /mutates/)
+  }
+})
+
+test('#1242 call, apply and bind on guarded built-in helpers fail closed', () => {
+  const file = FIXTURES + '/builtin-invoke-forms.js'
+  const findings = lintText(file)
+  assert.equal(findings.length, 9, 'all nine invocation forms are refused: ' + JSON.stringify(findings))
+  for (const finding of findings) {
+    assert.match(finding.message, new RegExp(file + ':' + finding.line))
+    assert.match(finding.message, /recording or releasing a claim/)
+    assert.match(finding.message, /mutates/)
+  }
+})
+
 test('#1242 namespace aliases resolve to the operation and its factory', () => {
   const file = FIXTURES + '/namespace-alias.js'
   const findings = lintText(file)
