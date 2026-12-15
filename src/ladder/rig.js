@@ -51,6 +51,10 @@ function rigClock () {
 //   connect  dial the backend leg
 //   ready    wait for the warm marker, then hold it in `rig.readiness`
 //   listen   bind the front leg, then hold the port in `rig.port`
+//
+// `readyPollMs` is the interval between cache reads while `ready` waits. The
+// production default is 1000 ms in waitForReady; a rung that only needs the
+// cache to warm may pass a shorter interval (#1280).
 // A rig that dials nothing states `['listen']`: the picker rig's whole property
 // is a lane with no body behind the dialog (O55), and a property that lives in a
 // missing line is one a refactor deletes without noticing.
@@ -67,6 +71,7 @@ export async function createRig ({
   core: coreOptions = {},
   reconnect = null,
   order = ['connect', 'ready', 'listen'],
+  readyPollMs = 1000,
   onStep = null
 } = {}) {
   if (typeof name !== 'string' || name.length === 0) {
@@ -158,7 +163,7 @@ export async function createRig ({
     if (step === 'connect') {
       await backend.connect()
     } else if (step === 'ready') {
-      rig.readiness = await waitForReady({ core, log, maxWarmMs: 5000, maxTotalMs: 15_000 })
+      rig.readiness = await waitForReady({ core, log, maxWarmMs: 5000, maxTotalMs: 15_000, pollMs: readyPollMs })
     } else if (step === 'listen') {
       const bound = await front.listen()
       rig.port = bound.port ?? front.port

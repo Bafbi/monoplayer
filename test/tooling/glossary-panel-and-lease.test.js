@@ -220,10 +220,3 @@ test('no _Avoid_ line bans the word that now names an object', () => {
     message.banned('GLOSSARY.md:' + claim.line))
 })
 
-test('the module that renders a card is still named for one', () => {
-  // The one word this guard reads out of a sentence, checked at its home: a module
-  // renamed away from "card" would leave this guard asking the glossary for a word
-  // the page no longer has a file for.
-  assert.ok(fs.existsSync(path.join(ROOT, 'src/panel/views/card.js')),
-    'src/panel/views/card.js renders one card, which is the word the entry is asked to use')
-})

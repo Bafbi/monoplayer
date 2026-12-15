@@ -1,22 +1,13 @@
 # Default gate from mise.toml: `mise run check`.
 #
-# image.yaml calls this file and needs its `check` job, so a red main never
-# publishes an image.
+# A pull request runs this workflow directly. A push to main runs it once, through
+# image.yaml's `workflow_call` call before the image build, so the same commit is
+# never gated twice (#1280). A deploy branch push is bot-written from an
+# already-green main and runs no gate of its own.
 
 name: ci
 
 on:
-  push:
-    # Only the default branch. A feature branch is checked by its pull request,
-    # and running the same commit twice doubled the exposure to the loopback
-    # rung's intermittent failure (#211): at roughly one run in three, a branch
-    # showed a red `check` on about half its commits while its pull-request run
-    # was green on the same tree, and GitHub blocks the merge on the red one.
-    #
-    # The deploy branch is bot-written from an already-green main, so it needs no
-    # run of its own either. A branch with no pull request now goes unchecked
-    # until one is opened, which is the price of the halved flake surface.
-    branches: [main]
   pull_request:
   workflow_call:
 
