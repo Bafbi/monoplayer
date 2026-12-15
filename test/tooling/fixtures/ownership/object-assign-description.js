@@ -4,5 +4,4 @@ import { createClaims as makeBoard } from '../../../../src/core/claims.js'
 export function annotate () {
   const board = makeBoard()
   Object.assign(board, { description: 'test' })
-  return board
 }

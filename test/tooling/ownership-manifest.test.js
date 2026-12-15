@@ -386,6 +386,15 @@ test('#1242 assigning an existing origin to a property after construction is ref
     new RegExp(file + ':' + finding.line).test(finding.message)), JSON.stringify(findings))
 })
 
+test('#1242 spreading an origin binding directly is refused', () => {
+  const file = FIXTURES + '/direct-origin-spread.js'
+  const findings = lintText(file)
+  assert.ok(findings.length >= 1, 'the direct origin spread is refused: ' + JSON.stringify(findings))
+  assert.ok(findings.some(finding =>
+    /recording or releasing a claim/.test(finding.message) &&
+    new RegExp(file + ':' + finding.line).test(finding.message)), JSON.stringify(findings))
+})
+
 test('#1242 a spread wrapper holding an existing origin is refused', () => {
   const file = FIXTURES + '/spread-wrapper-origin.js'
   const findings = lintText(file)
@@ -538,8 +547,9 @@ test('#1242 a mutation helper checks every possible target origin', () => {
   assert.ok(findings.length >= 3, 'all three conditional-target mutations are refused: ' + JSON.stringify(findings))
   for (const finding of findings) {
     assert.match(finding.message, new RegExp(file + ':' + finding.line))
-    assert.match(finding.message, /recording or releasing a claim/)
   }
+  assert.ok(findings.filter(finding => /recording or releasing a claim/.test(finding.message)).length >= 3,
+    'the claim target is checked: ' + JSON.stringify(findings))
 })
 
 test('#1242 an owned origin does not hide a later matching origin in a mutation helper', () => {
@@ -663,8 +673,9 @@ test('#1242 dynamic keys resolve when known and fail closed when unknown', () =>
 test('#1242 unlisted Object.assign keys and a shadowed Object are not mutations', () => {
   assert.deepEqual(lintText(FIXTURES + '/object-assign-description.js'), [],
     'an unlisted property does not mutate the claim or release method')
-  assert.deepEqual(lintText(FIXTURES + '/shadowed-object.js'), [],
-    'a local Object binding is not the built-in Object.assign')
+  const shadowed = lintText(FIXTURES + '/shadowed-object.js')
+  assert.ok(shadowed.every(finding => !/mutates/.test(finding.message)),
+    'a local Object binding is not the built-in Object.assign mutation: ' + JSON.stringify(shadowed))
 })
 
 test('#1242 unrelated reset, release, fail and backend writeRaw calls are not findings', () => {

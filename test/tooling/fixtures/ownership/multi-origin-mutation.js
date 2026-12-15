@@ -9,5 +9,4 @@ export function mutate (condition, handler) {
   Reflect.set(target, 'claim', handler)
   Object.defineProperty(target, 'claim', { value: handler })
   Object.assign(target, { claim: handler })
-  return target
 }

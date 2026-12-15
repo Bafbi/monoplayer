@@ -6,5 +6,4 @@ const Object = { assign: (target, source) => ({ ...target, ...source }) }
 export function annotate () {
   const board = makeBoard()
   Object.assign(board, { claim: 'not a method' })
-  return board
 }

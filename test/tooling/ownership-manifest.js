@@ -765,6 +765,35 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
       }
 
       return {
+        Identifier (node) {
+          const variable = variableFor(node)
+          if (variable === null) return
+          const reference = variable.references.find(item => item.identifier === node)
+          if (reference === undefined || reference.init) return
+          if (reference.isWrite() && !reference.isRead()) return
+          if (node.parent?.type === 'MemberExpression' && node.parent.object === node) return
+          const origins = originAll(node)
+          if (origins.size === 0) return
+          let current = node
+          let helperArgument = false
+          while (current.parent) {
+            current = current.parent
+            if (current.type === 'CallExpression') {
+              helperArgument = current.arguments.includes(node) ||
+                current.arguments.some(argument => argument.range[0] <= node.range[0] && node.range[1] <= argument.range[1])
+              helperArgument = helperArgument && directHelperCallOfExpression(current.callee) !== null
+              break
+            }
+          }
+          if (helperArgument) return
+          const verb = useVerb(node) ?? 'references'
+          for (const origin of origins) {
+            const def = originDefs.get(origin)
+            if (def === undefined) continue
+            if (def.properties !== undefined && def.methods === undefined) continue
+            report(node, def.entry, def.label, verb)
+          }
+        },
         MemberExpression (node) {
           const key = memberPropertyKey(node)
           const namespace = namespaceOfExpression(node.object)

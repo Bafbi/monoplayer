@@ -6,5 +6,4 @@ export function annotate (value) {
   const key = 'description'
   Reflect.set(board, key, value)
   Object.defineProperty(board, key, { value })
-  return board
 }

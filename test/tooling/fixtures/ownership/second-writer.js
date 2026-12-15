@@ -5,5 +5,4 @@ export function replace (handler) {
   const board = makeBoard()
   board.claim = handler
   board.release = handler
-  return board
 }

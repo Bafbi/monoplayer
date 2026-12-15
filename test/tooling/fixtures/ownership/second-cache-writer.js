@@ -5,5 +5,4 @@ export function resetBodyCache () {
   const registry = makeCaches()
   const cache = registry.cacheFor('sky:25565')
   cache.reset()
-  return cache
 }
