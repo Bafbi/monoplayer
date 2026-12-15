@@ -321,10 +321,10 @@ export function createConfigPathInterceptor ({
       for (const frame of baselineConfigFrames) {
         // The recording carries the server's finish. The picker never sends one.
         if (frame.name === finishName) continue
-        // #602: `writeRaw` is the leg's funnel now, and it answers false for a frame it
-        // refuses. The hold is the other way it answers true without writing, and it cannot
-        // reach this loop: a frame is held only for a client in play with a reconfiguration
-        // pending, and this replay runs in the client's configuration phase.
+        // #602, #1244: `writeRaw` is the leg's funnel now, and it answers true only for a
+        // written outcome. The hold cannot reach this loop: a frame is held only for a client
+        // in play with a reconfiguration pending, and this replay runs in the client's
+        // configuration phase.
         // #1143: the picker's recording is a phase this proxy serves, so the record says
         // `synth`: no backend of this lane sent these bytes and no `s2c` record holds them.
         if (writeRaw(frame.buffer, { state: 'configuration', name: frame.name }, { path: 'synth' }) !== false) {
@@ -3155,7 +3155,7 @@ function createFrontLeg ({
       // #1205: the picker's keep-alive ends with the connection it was written to.
       clearPickerKeepAlive(client)
       // #1244: a queued attempt on a connection that ends settles once as disposed.
-      disposePendingReconfiguration(client, 'disposed')
+      disposePendingReconfiguration(client)
       // #267: the claim is held by the connection that made it, so it ends with the
       // connection. A client that never claimed releases nothing.
       const released = claims.release(holderIds.get(client))
@@ -3249,7 +3249,7 @@ function createFrontLeg ({
   // the queue bound, or disposed with the connection. The receipt the write returned
   // is the same object, so a caller holding it sees the settlement.
   function settleQueuedReconfiguration (entry, outcome, reason = null, error = null) {
-    if (entry === null || entry.settled === true) return false
+    if (entry === null || entry.settled === true) return
     entry.settled = true
     entry.receipt.outcome = outcome
     entry.receipt.reason = reason
@@ -3266,20 +3266,17 @@ function createFrontLeg ({
         })
       }
     }
-    return true
   }
 
-  function disposePendingReconfiguration (client, reason = 'disposed') {
+  function disposePendingReconfiguration (client) {
     const held = clients.get(client)
     const pending = held?.pendingReconfiguration
-    if (!pending) return 0
+    if (!pending) return
     held.pendingReconfiguration = null
-    let settled = 0
     for (const entry of pending.frames) {
-      if (settleQueuedReconfiguration(entry, WRITE_OUTCOMES.REFUSED, reason)) settled++
+      settleQueuedReconfiguration(entry, WRITE_OUTCOMES.REFUSED, 'disposed')
     }
     pending.frames.length = 0
-    return settled
   }
 
   // #22: ask the attached client to re-enter configuration on the connection
@@ -3704,7 +3701,7 @@ function createFrontLeg ({
       // spectators hold connections to a body that is gone.
       for (const channel of channels.snapshot()) {
         const client = clientOfChannel(channel.id)
-        disposePendingReconfiguration(client, 'disposed')
+        disposePendingReconfiguration(client)
         try { client?.end(reason) } catch { /* client already gone */ }
       }
     },
@@ -3763,7 +3760,7 @@ function createFrontLeg ({
         for (const timer of pickerKeepAliveTimers.values()) clearInterval(timer)
         pickerKeepAliveTimers.clear()
         if (!current) { resolve(); return }
-        for (const client of clients.keys()) disposePendingReconfiguration(client, 'disposed')
+        for (const client of clients.keys()) disposePendingReconfiguration(client)
         for (const client of Object.values(current.clients ?? {})) {
           try { client.socket?.destroy() } catch { /* already gone */ }
         }

@@ -4,10 +4,10 @@
 // so the channel record, the view square and the reconfiguration queue are the real leg's.
 // The four outcomes go through the same attached channel: one written play frame, one
 // withheld chunk, one refused state mismatch and one configuration frame queued during a
-// round opening. The second case overflows the queue and disposes the connection, proving
-// each queued attempt settles exactly once. The third gives three channels one throwing
-// writer: every channel still gets a receipt, and the throwing one keeps its channel and
-// error.
+// round opening. The default boolean answer is checked beside them: a queued frame is not
+// written. One case overflows the queue and disposes the connection, proving each queued
+// attempt settles exactly once. Another gives three channels one throwing writer: every
+// channel still gets a receipt, and the throwing one keeps its channel and error.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import mc from 'minecraft-protocol'
@@ -44,8 +44,6 @@ const LIGHT = {
 }
 
 async function withDrivingClient (run) {
-  const lines = []
-  const clientErrors = []
   const journaled = []
   const leg = createOfflineFrontLeg({
     host: '127.0.0.1',
@@ -54,7 +52,6 @@ async function withDrivingClient (run) {
     offlineWhitelist: [offlineUuid(NAME)],
     getSnapshotConfig: () => ONE_CONFIG_FRAME,
     wireMode: 'off',
-    log: (event, fields) => lines.push({ event, fields }),
     journal: { frame: record => journaled.push(record) }
   })
   let bot = null
@@ -66,13 +63,13 @@ async function withDrivingClient (run) {
       host: '127.0.0.1', port, username: NAME, version: VERSION, auth: 'offline', keepAlive: false
     })
     const states = []
-    bot.on('error', error => clientErrors.push(String(error?.message ?? error)))
+    bot.on('error', () => {})
     bot.on('state', next => states.push(next))
     await settleUntil(
       () => leg.metrics.attaches === 1 && states.includes('play'),
       'the driver attach'
     )
-    return await run({ leg, bot, lines, clientErrors, journaled })
+    return await run({ leg, journaled })
   } finally {
     try { bot?.socket?.destroy() } catch { /* the client was already gone */ }
     await leg.close()

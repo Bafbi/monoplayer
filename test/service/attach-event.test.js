@@ -56,7 +56,7 @@ test('#683 the attach event carries the replay\'s own cut, in one shape', () => 
   assert.equal(event.name, 'Bafbi', 'the client the replay was built for')
   assert.equal(event.reason, 'attach', 'a warm play login, which is the row the handler reaches')
   assert.equal(event.replayed, outcome.replayed, 'the count the record carries, from the same expression')
-  assert.deepEqual(event.frames, outcome.frames, 'the frames the replay wrote, not a reconstruction of them')
+  assert.deepEqual(event.frames, outcome.frames, 'the frames the replay built, not a reconstruction of them')
   assert.deepEqual(event.snapshot, cut,
     'the snapshot the replay was built from, as the cache stood at the call')
   assert.deepEqual(event.pose, pose, 'and the pose the replay was built with')

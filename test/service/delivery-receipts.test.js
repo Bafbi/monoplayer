@@ -174,7 +174,7 @@ test('#1244 a queued configuration resource pack counts its relay only when its 
   const queued = []
   rig.frontLeg.writeRaw = (buffer, meta, options = {}) => {
     const receipt = { channel: 'driver', outcome: 'queued', reason: null }
-    queued.push({ receipt, onSettle: options.onSettle, name: meta?.name ?? null, state: meta?.state ?? null })
+    queued.push({ receipt, onSettle: options.onSettle, state: meta?.state ?? null })
     return [receipt]
   }
 
