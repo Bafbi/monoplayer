@@ -525,7 +525,8 @@ test('#1242 an owner file cannot locally re-export an imported guarded factory',
 test('#1242 an owner file cannot export a guarded factory by declaration or default export', () => {
   for (const fixture of [
     'reexport-export-declaration-from-owner.js',
-    'reexport-default-from-owner.js'
+    'reexport-default-from-owner.js',
+    'reexport-namespace-from-owner.js'
   ]) {
     const file = FIXTURES + '/' + fixture
     const text = fs.readFileSync(path.join(ROOT, file), 'utf8')

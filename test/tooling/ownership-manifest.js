@@ -576,7 +576,8 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
               const target = plainTargets.find(item =>
                 item.entry.owner === namespace.module && item.symbol === key)
               if (target !== undefined) {
-                report(node, target.entry, target.symbol, useVerb(node) ?? 'references')
+                if (file === target.entry.owner && isDirectCallNoSpread(node)) return
+                report(node, target.entry, target.symbol, useVerb(node) ?? 'references', true)
                 return
               }
               const factory = factoryIndex.find(item =>
@@ -584,15 +585,13 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
               if (factory !== undefined) {
                 const def = originDefs.get(factory.label)
                 if (def !== undefined && !isDirectCallNoSpread(node)) {
-                  report(node, def.entry, def.label, useVerb(node) ?? 'references')
+                  report(node, def.entry, def.label, useVerb(node) ?? 'references', true)
                 }
                 return
               }
             }
-            if (node.computed) {
-              for (const entry of moduleEntries(namespace.module)) {
-                report(node, entry, namespace.module, useVerb(node) ?? 'references')
-              }
+            for (const entry of moduleEntries(namespace.module)) {
+              report(node, entry, namespace.module, useVerb(node) ?? 'references', true)
             }
             return
           }
@@ -728,7 +727,7 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
                 const id = reference.identifier
                 if (id.parent?.type === 'MemberExpression' && id.parent.object === id) continue
                 for (const entry of moduleEntries(info.module)) {
-                  report(id, entry, entry.owner, useVerb(id) ?? 'references')
+                  report(id, entry, entry.owner, useVerb(id) ?? 'references', true)
                 }
               }
             }
