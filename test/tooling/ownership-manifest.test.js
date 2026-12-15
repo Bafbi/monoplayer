@@ -314,6 +314,38 @@ test('#1242 destructuring from an unrelated receiver is not a finding', () => {
   assert.deepEqual(lintText(FIXTURES + '/unrelated-destructuring.js'), [])
 })
 
+test('#1242 aliased Object and Reflect receivers are refused', () => {
+  const file = FIXTURES + '/builtin-object-alias.js'
+  const findings = lintText(file)
+  assert.equal(findings.length, 4, 'all four aliased receiver calls are refused: ' + JSON.stringify(findings))
+  for (const finding of findings) {
+    assert.match(finding.message, new RegExp(file + ':' + finding.line))
+    assert.match(finding.message, /recording or releasing a claim/)
+    assert.match(finding.message, /mutates/)
+  }
+})
+
+test('#1242 a locally wrapped origin still resolves through object, array and destructuring projections', () => {
+  const file = FIXTURES + '/wrapped-origin.js'
+  const findings = lintText(file)
+  assert.equal(findings.length, 4, 'all four wrapped origin calls are refused: ' + JSON.stringify(findings))
+  for (const finding of findings) {
+    assert.match(finding.message, new RegExp(file + ':' + finding.line))
+    assert.match(finding.message, /recording or releasing a claim/)
+    assert.match(finding.message, /calls/)
+  }
+})
+
+test('#1242 an unresolved projection from a wrapper holding an origin fails closed', () => {
+  const file = FIXTURES + '/wrapped-origin-unknown.js'
+  const findings = lintText(file)
+  assert.equal(findings.length, 2, 'both unresolved wrapper projections are refused: ' + JSON.stringify(findings))
+  for (const finding of findings) {
+    assert.match(finding.message, new RegExp(file + ':' + finding.line))
+    assert.match(finding.message, /recording or releasing a claim/)
+  }
+})
+
 test('#1242 namespace aliases resolve to the operation and its factory', () => {
   const file = FIXTURES + '/namespace-alias.js'
   const findings = lintText(file)

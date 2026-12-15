@@ -277,11 +277,15 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
       const projectExpression = (expression, path) => {
         let current = expression
         for (const segment of path) {
-          if (typeof segment === 'number') {
-            if (current?.type !== 'ArrayExpression') return memberProjection(current, segment)
-            const element = current.elements[segment]
-            if (!element || element.type === 'SpreadElement') return memberProjection(current, segment)
+          const arrayIndex = typeof segment === 'number'
+            ? segment
+            : typeof segment === 'string' && /^\d+$/.test(segment) ? Number(segment) : null
+          if (arrayIndex !== null && current?.type === 'ArrayExpression') {
+            const element = current.elements[arrayIndex]
+            if (!element || element.type === 'SpreadElement') return memberProjection(current, arrayIndex)
             current = element
+          } else if (typeof segment === 'number') {
+            return memberProjection(current, segment)
           } else {
             if (current?.type !== 'ObjectExpression') return memberProjection(current, segment)
             let found = null
@@ -485,6 +489,47 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
         ? expressionKey(node.property)
         : node.property.type === 'Identifier' ? node.property.name : null
 
+      const localReference = node => {
+        if (node?.type === 'ChainExpression') return localReference(node.expression)
+        if (node?.type === 'Identifier') return { base: node, path: [] }
+        if (node?.type !== 'MemberExpression') return null
+        const key = memberKey(node)
+        if (key === null) return null
+        const inner = localReference(node.object)
+        if (inner === null) return null
+        return { base: inner.base, path: [...inner.path, key] }
+      }
+
+      const originOfProjectedValue = (expression, path, seen = new Set()) => {
+        if (expression === null || expression === undefined) return null
+        if (expression.type === 'ChainExpression') return originOfProjectedValue(expression.expression, path, seen)
+        if (expression.type === 'Identifier') {
+          return originOfProjectedVariable(variableFor(expression), path, seen)
+        }
+        if (expression.type === 'MemberExpression') {
+          const ref = localReference(expression)
+          if (ref === null) return null
+          return originOfProjectedVariable(variableFor(ref.base), [...ref.path, ...path], seen)
+        }
+        if (expression.type === 'ObjectExpression' || expression.type === 'ArrayExpression') {
+          const projected = projectExpression(expression, path)
+          if (projected === null) return null
+          return originOfExpression(projected, seen)
+        }
+        return null
+      }
+
+      const originOfProjectedVariable = (variable, path, seen = new Set()) => {
+        if (variable === null || seen.has(variable)) return null
+        const nextSeen = new Set(seen)
+        nextSeen.add(variable)
+        for (const value of valueExpressions(variable)) {
+          const origin = originOfProjectedValue(value, path, nextSeen)
+          if (origin !== null) return origin
+        }
+        return null
+      }
+
       const originOfExpression = (expression, seen = new Set()) => {
         if (expression === null || expression === undefined) return null
         if (expression.type === 'ChainExpression') return originOfExpression(expression.expression, seen)
@@ -493,10 +538,17 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
           const key = memberKey(expression)
           if (key === null) return null
           const origin = originOfExpression(expression.object, seen)
-          if (origin === null) return null
-          const def = originDefs.get(origin)
-          const produced = def?.properties?.[key]
-          return typeof produced === 'string' ? produced : null
+          if (origin !== null) {
+            const def = originDefs.get(origin)
+            const produced = def?.properties?.[key]
+            if (typeof produced === 'string') return produced
+          }
+          const ref = localReference(expression)
+          if (ref !== null && ref.path.length > 0) {
+            const projected = originOfProjectedVariable(variableFor(ref.base), ref.path, seen)
+            if (projected !== null) return projected
+          }
+          return null
         }
         if (expression.type !== 'CallExpression') return null
         const factoryLabel = factoryCallLabel(expression.callee)
@@ -511,6 +563,45 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
         if (def === null) return null
         const produced = def.methods[key]
         return typeof produced === 'string' ? produced : null
+      }
+
+      const originsInValue = (expression, seen = new Set()) => {
+        const origins = new Set()
+        if (expression === null || expression === undefined) return origins
+        if (expression.type === 'ChainExpression') return originsInValue(expression.expression, seen)
+        if (expression.type === 'Identifier') {
+          const origin = originOfExpression(expression)
+          if (origin !== null) {
+            origins.add(origin)
+            return origins
+          }
+          const variable = variableFor(expression)
+          if (variable === null || seen.has(variable)) return origins
+          const nextSeen = new Set(seen)
+          nextSeen.add(variable)
+          for (const value of valueExpressions(variable)) {
+            for (const item of originsInValue(value, nextSeen)) origins.add(item)
+          }
+          return origins
+        }
+        if (expression.type === 'ObjectExpression') {
+          for (const property of expression.properties) {
+            const value = property.type === 'SpreadElement' ? property.argument : property.value
+            for (const item of originsInValue(value, seen)) origins.add(item)
+          }
+          return origins
+        }
+        if (expression.type === 'ArrayExpression') {
+          for (const element of expression.elements) {
+            if (element === null) continue
+            const value = element.type === 'SpreadElement' ? element.argument : element
+            for (const item of originsInValue(value, seen)) origins.add(item)
+          }
+          return origins
+        }
+        const origin = originOfExpression(expression)
+        if (origin !== null) origins.add(origin)
+        return origins
       }
 
       const originOfVariable = (variable, seen = new Set()) => {
@@ -584,10 +675,27 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
         return null
       }
 
-      const isBuiltin = (identifier, name) => {
-        if (identifier?.type !== 'Identifier' || identifier.name !== name) return false
-        const variable = variableFor(identifier)
-        return variable === null || variable.defs.length === 0
+      const builtinObjectOfExpression = (expression, seen = new Set()) => {
+        if (expression === null || expression === undefined) return null
+        if (expression.type === 'ChainExpression') return builtinObjectOfExpression(expression.expression, seen)
+        if (expression.type !== 'Identifier') return null
+        const variable = variableFor(expression)
+        if (variable === null || variable.defs.length === 0) {
+          return expression.name === 'Object' || expression.name === 'Reflect' ? expression.name : null
+        }
+        if (seen.has(variable)) return null
+        const nextSeen = new Set(seen)
+        nextSeen.add(variable)
+        const values = valueExpressions(variable)
+        if (values.length === 0) return null
+        let found = null
+        for (const value of values) {
+          const name = builtinObjectOfExpression(value, nextSeen)
+          if (name === null) return null
+          if (found === null) found = name
+          else if (found !== name) return null
+        }
+        return found
       }
 
       const builtinTargetOfExpression = (expression, seen = new Set()) => {
@@ -607,9 +715,9 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
         if (expression.type !== 'MemberExpression') return null
         const method = memberKey(expression)
         if (method === null) return null
-        if (isBuiltin(expression.object, 'Object')) return { object: 'Object', method }
-        if (isBuiltin(expression.object, 'Reflect')) return { object: 'Reflect', method }
-        return null
+        const object = builtinObjectOfExpression(expression.object)
+        if (object === null) return null
+        return { object, method }
       }
 
       const objectKeys = node => {
@@ -697,7 +805,16 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
           }
           if (!node.computed) return
           const origin = originOfExpression(node.object)
-          if (origin === null) return
+          if (origin === null) {
+            if (originOfExpression(node) !== null) return
+            for (const contained of originsInValue(node.object)) {
+              const def = originDefs.get(contained)
+              if (def === undefined || file === def.entry.owner) continue
+              const verb = useVerb(node) ?? 'references'
+              report(node, def.entry, def.label + '.' + (key ?? '[...]'), verb)
+            }
+            return
+          }
           const def = originDefs.get(origin)
           if (def === undefined || file === def.entry.owner) return
           const verb = useVerb(node) ?? 'references'
@@ -744,6 +861,7 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
                 continue
               }
               if (target !== null) continue
+              if (originOfVariable(variable) !== null) continue
               const candidates = new Map()
               for (const projection of destructuredProjectionsOfVariable(variable)) {
                 const receiverOrigin = originOfExpression(projection.receiver)
@@ -768,27 +886,42 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
                   continue
                 }
                 const namespace = namespaceMember(projection.receiver)
-                if (namespace === null) continue
-                if (projection.key !== null) {
-                  const target = targetFor(namespace.module, projection.key)
-                  if (target !== null) {
-                    candidates.set(target.entry.operation + '|' + target.symbol, {
-                      entry: target.entry,
-                      symbol: target.symbol
-                    })
-                    continue
+                if (namespace !== null) {
+                  if (projection.key !== null) {
+                    const target = targetFor(namespace.module, projection.key)
+                    if (target !== null) {
+                      candidates.set(target.entry.operation + '|' + target.symbol, {
+                        entry: target.entry,
+                        symbol: target.symbol
+                      })
+                      continue
+                    }
+                    const factory = factoryIndex.find(item =>
+                      item.module === namespace.module && item.name === projection.key)
+                    if (factory !== undefined) continue
                   }
-                  const factory = factoryIndex.find(item =>
-                    item.module === namespace.module && item.name === projection.key)
-                  if (factory !== undefined) continue
+                  const entries = manifest.filter(entry =>
+                    entry.owner === namespace.module ||
+                    (entry.origins ?? []).some(origin => origin.factory?.module === namespace.module))
+                  for (const entry of entries) {
+                    candidates.set(entry.operation + '|' + namespace.module, {
+                      entry,
+                      symbol: namespace.module
+                    })
+                  }
+                  continue
                 }
-                const entries = manifest.filter(entry =>
-                  entry.owner === namespace.module ||
-                  (entry.origins ?? []).some(origin => origin.factory?.module === namespace.module))
-                for (const entry of entries) {
-                  candidates.set(entry.operation + '|' + namespace.module, {
-                    entry,
-                    symbol: namespace.module
+                if (projection.key !== null &&
+                  originOfExpression(memberProjection(projection.receiver, projection.key)) !== null) {
+                  continue
+                }
+                for (const contained of originsInValue(projection.receiver)) {
+                  const def = originDefs.get(contained)
+                  if (def === undefined) continue
+                  const symbol = def.label + '.' + (projection.key ?? '[...]')
+                  candidates.set(def.entry.operation + '|' + symbol, {
+                    entry: def.entry,
+                    symbol
                   })
                 }
               }

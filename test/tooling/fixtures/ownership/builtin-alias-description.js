@@ -9,5 +9,9 @@ export function describe (handler) {
   define(board, 'description', { value: handler })
   const assign = Object.assign
   assign(board, { description: handler })
+  const R = Reflect
+  R.set(board, 'description', handler)
+  const O = Object
+  O.assign(board, { description: handler })
   return board
 }
