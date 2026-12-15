@@ -1,0 +1,433 @@
+// #1242: the privileged operations, the one module that may perform each, and
+// the boundary rule that holds other files to it.
+//
+// Each row names an operation, its sole owner module, and the handles the owner
+// performs it through today. A later seam tightens the table as ownership moves.
+//
+// The boundary rule reads the AST and the scope graph ESLint builds. Named and
+// aliased imports resolve back to the owner module. Local aliases resolve to
+// their imported binding. Variables created by a manifest factory carry that
+// factory's origin, so a renamed factory or receiver still resolves. The rule
+// reports a call, write or mutation outside the owner. The message names the
+// file and the operation.
+//
+// Plain symbols are exports of the owner module that another module can import.
+// An origin names an object a factory exports. Methods of that origin reach the
+// object's state, and a method mapping names the origin of the value it returns.
+// For example, createBodyCaches() returns a body-cache registry. Its cacheFor()
+// returns the body's state cache, and that cache's reset() resets it.
+//
+// The rule reads product source under src/ and the fixture directory. It skips
+// the exclusions listed below.
+//
+// The limit is intra-file. The rule cannot know the origin of an object handed
+// in as a parameter without interprocedural analysis. It does not resolve
+// computed property access.
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+const posixPath = value => value.split(path.sep).join('/')
+
+// The product modules the ownership boundary covers. Rungs, the driver, the
+// testbed and the frozen spike are tools or tests, and the fake legs are test
+// doubles under src/ that mirror the real legs' interfaces on purpose.
+const OWNERSHIP_SKIP = [
+  /^src\/ladder\//,
+  /^src\/driver\//,
+  /^src\/testbed\//,
+  /^src\/spike\//,
+  /^src\/legs\/fake-[^/]*\.js$/
+]
+
+export const OWNERSHIP_MANIFEST = Object.freeze([
+  Object.freeze({
+    operation: 'writing a raw frame to a front client',
+    owner: 'src/legs/live-front.js',
+    symbols: Object.freeze([
+      'emitCheckedRaw'
+    ])
+  }),
+  Object.freeze({
+    operation: 'selecting or resetting a body cache',
+    owner: 'src/service/monoplayer.js',
+    origins: Object.freeze([
+      Object.freeze({
+        label: 'body-cache-registry',
+        factory: Object.freeze({
+          module: 'src/core/body-caches.js',
+          name: 'createBodyCaches'
+        }),
+        methods: Object.freeze({
+          cacheFor: 'body-cache'
+        })
+      }),
+      Object.freeze({
+        label: 'body-cache',
+        methods: Object.freeze({
+          reset: null
+        })
+      })
+    ])
+  }),
+  Object.freeze({
+    operation: 'recording or releasing a claim',
+    owner: 'src/legs/live-front.js',
+    origins: Object.freeze([
+      Object.freeze({
+        label: 'claim-board',
+        factory: Object.freeze({
+          module: 'src/core/claims.js',
+          name: 'createClaims'
+        }),
+        methods: Object.freeze({
+          claim: null,
+          release: null
+        })
+      })
+    ])
+  }),
+  Object.freeze({
+    operation: 'starting or restoring a move',
+    owner: 'src/service/monoplayer.js',
+    origins: Object.freeze([
+      Object.freeze({
+        label: 'move-coordinator',
+        factory: Object.freeze({
+          module: 'src/core/transfer.js',
+          name: 'createTransfer'
+        }),
+        methods: Object.freeze({
+          begin: null,
+          fail: null,
+          claimRestore: null
+        })
+      })
+    ])
+  })
+])
+
+export function createOwnershipRule ({ root = ROOT } = {}) {
+  const manifest = OWNERSHIP_MANIFEST
+  const plainTargets = manifest.flatMap(entry =>
+    (entry.symbols ?? []).map(symbol => ({ symbol, entry })))
+  const originDefs = new Map()
+  for (const entry of manifest) {
+    for (const origin of entry.origins ?? []) {
+      originDefs.set(origin.label, { ...origin, entry })
+    }
+  }
+  const factoryIndex = [...originDefs.values()]
+    .filter(origin => origin.factory !== undefined)
+    .map(origin => ({
+      module: origin.factory.module,
+      name: origin.factory.name,
+      label: origin.label
+    }))
+
+  return {
+    meta: {
+      type: 'problem',
+      docs: { description: 'a privileged operation is performed only by its owner module' },
+      schema: []
+    },
+    create (context) {
+      const filename = context.filename
+      const file = posixPath(path.relative(root, filename))
+      if (file.startsWith('src/') && OWNERSHIP_SKIP.some(pattern => pattern.test(file))) return {}
+      if (!file.startsWith('src/') && !file.startsWith('test/tooling/fixtures/')) return {}
+
+      const sourceCode = context.sourceCode
+      const lineOf = node => sourceCode.getLocFromIndex(node.range[0]).line
+      const report = (node, entry, symbol, verb) => {
+        context.report({
+          node,
+          message: 'ownership: ' + file + ':' + lineOf(node) + ' ' + verb + ' the privileged operation "' +
+            entry.operation + '", owned by ' + entry.owner + ' (' + symbol + ')'
+        })
+      }
+
+      const resolveModule = source => {
+        if (typeof source !== 'string' || !source.startsWith('.')) return null
+        return posixPath(path.relative(root, path.resolve(path.dirname(filename), source)))
+      }
+
+      const importDef = def => {
+        if (def.type !== 'ImportBinding') return null
+        const spec = def.node
+        const module = resolveModule(def.parent?.source?.value)
+        if (module === null) return null
+        if (spec.type === 'ImportNamespaceSpecifier') return { module, imported: null, namespace: true }
+        if (spec.type === 'ImportDefaultSpecifier') return { module, imported: 'default', namespace: false }
+        return { module, imported: spec.imported?.name ?? spec.imported?.value ?? null, namespace: false }
+      }
+
+      const variableFor = identifier => {
+        let scope = sourceCode.getScope(identifier)
+        while (scope) {
+          const variable = scope.set.get(identifier.name)
+          if (variable) return variable
+          scope = scope.upper
+        }
+        return null
+      }
+
+      const targetFor = (module, name) => plainTargets.find(item =>
+        item.entry.owner === module &&
+        item.entry.owner !== file &&
+        item.symbol === name) ?? null
+
+      const operationOfImport = info => targetFor(info.module, info.imported)
+
+      const parentVerb = node => {
+        const parent = node.parent
+        if ((parent?.type === 'CallExpression' || parent?.type === 'NewExpression') && parent.callee === node) return 'calls'
+        if (parent?.type === 'AssignmentExpression' && parent.left === node) return 'writes'
+        if (parent?.type === 'UpdateExpression' && parent.argument === node) return 'mutates'
+        if (parent?.type === 'UnaryExpression' && parent.operator === 'delete' && parent.argument === node) return 'mutates'
+        return null
+      }
+
+      const useVerb = start => {
+        let node = start
+        while (node.parent?.type === 'MemberExpression' && node.parent.object === node) {
+          const member = node.parent
+          const verb = parentVerb(member)
+          if (verb !== null) return verb
+          node = member
+        }
+        return parentVerb(node)
+      }
+
+      const namespaceMember = identifier => {
+        if (identifier?.type !== 'Identifier') return null
+        const variable = variableFor(identifier)
+        if (variable === null) return null
+        for (const def of variable.defs) {
+          const info = importDef(def)
+          if (info?.namespace === true) return info
+        }
+        return null
+      }
+
+      const resolveVariable = (variable, fromImport, fromNamespace, seen = new Set()) => {
+        if (variable === null || seen.has(variable)) return null
+        const nextSeen = new Set(seen)
+        nextSeen.add(variable)
+        for (const def of variable.defs) {
+          const info = importDef(def)
+          if (info !== null) {
+            if (info.namespace) continue
+            const result = fromImport(info)
+            if (result !== null) return result
+            continue
+          }
+          if (def.type !== 'Variable') continue
+          const init = def.node?.init
+          if (init === null || init === undefined) continue
+          if (init.type === 'Identifier') {
+            const result = resolveVariable(variableFor(init), fromImport, fromNamespace, nextSeen)
+            if (result !== null) return result
+          }
+          if (init.type === 'MemberExpression' && !init.computed && init.property.type === 'Identifier') {
+            const namespace = namespaceMember(init.object)
+            if (namespace === null) continue
+            const result = fromNamespace(namespace, init.property.name)
+            if (result !== null) return result
+          }
+        }
+        return null
+      }
+
+      const aliasTarget = variable => resolveVariable(variable,
+        info => operationOfImport(info),
+        (namespace, name) => targetFor(namespace.module, name))
+
+      const factoryOfVariable = variable => resolveVariable(variable,
+        info => factoryIndex.find(item =>
+          item.module === info.module && item.name === info.imported)?.label ?? null,
+        (namespace, name) => factoryIndex.find(item =>
+          item.module === namespace.module && item.name === name)?.label ?? null)
+
+      const factoryCallLabel = callee => {
+        if (callee === null || callee === undefined) return null
+        if (callee.type === 'ChainExpression') return factoryCallLabel(callee.expression)
+        if (callee.type === 'Identifier') return factoryOfVariable(variableFor(callee))
+        if (callee.type === 'MemberExpression' && !callee.computed &&
+          callee.property.type === 'Identifier') {
+          const namespace = namespaceMember(callee.object)
+          if (namespace === null) return null
+          const factory = factoryIndex.find(item =>
+            item.module === namespace.module && item.name === callee.property.name)
+          return factory === undefined ? null : factory.label
+        }
+        return null
+      }
+
+      const originDefFor = (origin, method) => {
+        const def = originDefs.get(origin)
+        if (def === undefined || !Object.hasOwn(def.methods, method)) return null
+        return def
+      }
+
+      const originOfExpression = (expression, seen = new Set()) => {
+        if (expression === null || expression === undefined) return null
+        if (expression.type === 'ChainExpression') return originOfExpression(expression.expression, seen)
+        if (expression.type === 'Identifier') return originOfVariable(variableFor(expression), seen)
+        if (expression.type !== 'CallExpression') return null
+        const factoryLabel = factoryCallLabel(expression.callee)
+        if (factoryLabel !== null) return factoryLabel
+        const callee = expression.callee
+        if (callee.type !== 'MemberExpression' || callee.computed || callee.property.type !== 'Identifier') return null
+        const receiver = originOfExpression(callee.object, seen)
+        if (receiver === null) return null
+        const def = originDefFor(receiver, callee.property.name)
+        if (def === null) return null
+        const produced = def.methods[callee.property.name]
+        return typeof produced === 'string' ? produced : null
+      }
+
+      const originOfVariable = (variable, seen = new Set()) => {
+        if (variable === null || seen.has(variable)) return null
+        const nextSeen = new Set(seen)
+        nextSeen.add(variable)
+        for (const def of variable.defs) {
+          if (def.type !== 'Variable') continue
+          const init = def.node?.init
+          if (init === null || init === undefined) continue
+          const origin = originOfExpression(init, nextSeen)
+          if (origin !== null) return origin
+        }
+        return null
+      }
+
+      const originMember = node => {
+        if (node?.type !== 'MemberExpression' || node.computed || node.property.type !== 'Identifier') return null
+        const origin = originOfExpression(node.object)
+        if (origin === null) return null
+        const def = originDefFor(origin, node.property.name)
+        if (def === null) return null
+        return { def, method: node.property.name }
+      }
+
+      const originMethodOfVariable = (variable, seen = new Set()) => {
+        if (variable === null || seen.has(variable)) return null
+        const nextSeen = new Set(seen)
+        nextSeen.add(variable)
+        for (const def of variable.defs) {
+          if (def.type !== 'Variable') continue
+          const declarator = def.node
+          const init = declarator?.init
+          if (init === null || init === undefined) continue
+          if (declarator.id.type === 'ObjectPattern') {
+            const origin = originOfExpression(init, nextSeen)
+            if (origin === null) continue
+            for (const property of declarator.id.properties) {
+              if (property.type !== 'Property' || property.computed) continue
+              let local = property.value
+              if (local.type === 'AssignmentPattern') local = local.left
+              if (local.type !== 'Identifier' || local.name !== variable.name) continue
+              const key = property.key.type === 'Identifier'
+                ? property.key.name
+                : property.key.type === 'Literal' ? String(property.key.value) : null
+              if (key === null) continue
+              const originDef = originDefFor(origin, key)
+              if (originDef !== null) return { def: originDef, method: key }
+            }
+          }
+          if (init.type === 'MemberExpression' && !init.computed && init.property.type === 'Identifier') {
+            const origin = originOfExpression(init.object, nextSeen)
+            if (origin === null) continue
+            const originDef = originDefFor(origin, init.property.name)
+            if (originDef !== null) return { def: originDef, method: init.property.name }
+          }
+          if (init.type === 'Identifier') {
+            const result = originMethodOfVariable(variableFor(init), nextSeen)
+            if (result !== null) return result
+          }
+        }
+        return null
+      }
+
+      const originMutationCall = (callee, args) => {
+        if (callee.type !== 'MemberExpression' || callee.computed ||
+          callee.object.type !== 'Identifier' || callee.property.type !== 'Identifier') return null
+        const objectName = callee.object.name
+        const method = callee.property.name
+        const isAssign = objectName === 'Object' && (method === 'assign' || method === 'defineProperty' || method === 'defineProperties')
+        const isReflect = objectName === 'Reflect' && method === 'set'
+        if (!isAssign && !isReflect) return null
+        const origin = originOfExpression(args[0])
+        if (origin === null) return null
+        const def = originDefs.get(origin)
+        if (def === undefined) return null
+        if (isReflect || (isAssign && method !== 'assign')) {
+          const key = args[1]?.type === 'Literal' ? String(args[1].value) : null
+          if (key !== null && !Object.hasOwn(def.methods, key)) return null
+        }
+        return def
+      }
+
+      const reportOrigin = (node, verb) => {
+        const member = originMember(node)
+        if (member === null || file === member.def.entry.owner) return
+        report(node, member.def.entry, member.def.label + '.' + member.method, verb)
+      }
+
+      const walkScopes = (scope, visit) => {
+        visit(scope)
+        for (const child of scope.childScopes) walkScopes(child, visit)
+      }
+
+      return {
+        MemberExpression (node) {
+          if (node.computed || node.property.type !== 'Identifier') return
+          const namespace = namespaceMember(node.object)
+          if (namespace === null) return
+          const target = targetFor(namespace.module, node.property.name)
+          if (target === null) return
+          const verb = useVerb(node)
+          if (verb !== null) report(node, target.entry, target.symbol, verb)
+        },
+        CallExpression (node) {
+          const def = originMutationCall(node.callee, node.arguments)
+          if (def !== null && file !== def.entry.owner) {
+            report(node.arguments[0], def.entry, def.label, 'mutates')
+          }
+          reportOrigin(node.callee, 'calls')
+        },
+        AssignmentExpression (node) {
+          reportOrigin(node.left, 'writes')
+        },
+        UpdateExpression (node) {
+          reportOrigin(node.argument, 'mutates')
+        },
+        UnaryExpression (node) {
+          if (node.operator === 'delete') reportOrigin(node.argument, 'mutates')
+        },
+        'Program:exit' (node) {
+          const rootScope = sourceCode.getScope(node)
+          walkScopes(rootScope, scope => {
+            for (const variable of scope.variables) {
+              const target = aliasTarget(variable)
+              if (target !== null) {
+                for (const reference of variable.references) {
+                  const verb = useVerb(reference.identifier)
+                  if (verb === null) continue
+                  report(reference.identifier, target.entry, target.symbol, verb)
+                }
+              }
+              const method = originMethodOfVariable(variable)
+              if (method === null || file === method.def.entry.owner) continue
+              for (const reference of variable.references) {
+                const verb = useVerb(reference.identifier)
+                if (verb === null) continue
+                report(reference.identifier, method.def.entry, method.def.label + '.' + method.method, verb)
+              }
+            }
+          })
+        }
+      }
+    }
+  }
+}

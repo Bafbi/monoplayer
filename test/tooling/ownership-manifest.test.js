@@ -1,0 +1,209 @@
+// #1242: an executable ownership manifest and boundary lint.
+//
+// The manifest and its boundary rule live in test/tooling/ownership-manifest.js.
+// The manifest names the four privileged operations this first slice covers and
+// the one module that may perform each. The rule resolves bindings and fails
+// when another file calls, writes or mutates a listed operation, naming the file
+// and the operation. These cases hold the rule to the current tree and to
+// negative fixtures, including an aliased import and a renamed factory.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { Linter } from 'eslint'
+
+import { OWNERSHIP_MANIFEST, createOwnershipRule } from './ownership-manifest.js'
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+const FIXTURES = 'test/tooling/fixtures/ownership'
+const OPERATIONS = [
+  'writing a raw frame to a front client',
+  'selecting or resetting a body cache',
+  'recording or releasing a claim',
+  'starting or restoring a move'
+]
+
+function sources (dir) {
+  return fs.readdirSync(dir, { recursive: true })
+    .filter(name => name.endsWith('.js') || name.endsWith('.mjs'))
+    .map(name => path.join(dir, name))
+}
+
+const linter = new Linter({ configType: 'flat' })
+const ruleConfig = [{
+  languageOptions: { ecmaVersion: 'latest', sourceType: 'module' },
+  plugins: { ownership: { rules: { ownership: createOwnershipRule({ root: ROOT }) } } },
+  rules: { 'ownership/ownership': 'error' }
+}]
+
+function lintText (relativeFile, text = fs.readFileSync(path.join(ROOT, relativeFile), 'utf8')) {
+  return linter.verify(text, ruleConfig, { filename: path.join(ROOT, relativeFile) })
+    .filter(message => message.ruleId === 'ownership/ownership')
+}
+
+function exportedNamesIn (relativeFile) {
+  const names = new Set()
+  const collect = {
+    create () {
+      return {
+        Program (node) {
+          const add = id => {
+            if (id?.type === 'Identifier') names.add(id.name)
+          }
+          for (const statement of node.body) {
+            if (statement.type === 'ExportNamedDeclaration') {
+              if (statement.declaration !== null) {
+                add(statement.declaration.id)
+                for (const declaration of statement.declaration.declarations ?? []) add(declaration.id)
+              }
+              for (const specifier of statement.specifiers) {
+                names.add(specifier.exported.name ?? specifier.exported.value)
+              }
+            } else if (statement.type === 'ExportDefaultDeclaration') {
+              names.add('default')
+            }
+          }
+        }
+      }
+    }
+  }
+  linter.verify(fs.readFileSync(path.join(ROOT, relativeFile), 'utf8'),
+    [{ languageOptions: { ecmaVersion: 'latest', sourceType: 'module' }, plugins: { collect: { rules: { exports: collect } } }, rules: { 'collect/exports': 'error' } }],
+    { filename: path.join(ROOT, relativeFile) })
+  return names
+}
+
+test('#1242 the manifest names the four operations once, each with one owner module', () => {
+  assert.deepEqual(OWNERSHIP_MANIFEST.map(row => row.operation), OPERATIONS,
+    'the first slice is exactly the four operations the ticket names')
+  assert.equal(new Set(OWNERSHIP_MANIFEST.map(row => row.operation)).size, OWNERSHIP_MANIFEST.length,
+    'each operation is one row')
+  for (const row of OWNERSHIP_MANIFEST) {
+    assert.equal(typeof row.owner, 'string', row.operation + ' names one owner module')
+    assert.ok(!row.owner.includes(','), row.operation + ' has one owner module, not a list')
+  }
+  const declaredLabels = new Set(OWNERSHIP_MANIFEST.flatMap(row =>
+    (row.origins ?? []).map(origin => origin.label)))
+  const originLabels = new Set()
+  for (const row of OWNERSHIP_MANIFEST) {
+    assert.ok(fs.existsSync(path.join(ROOT, row.owner)), row.owner + ' exists')
+    assert.ok((row.symbols ?? []).length + (row.origins ?? []).length > 0,
+      row.operation + ' guards at least one exported symbol or factory origin')
+    const exported = exportedNamesIn(row.owner)
+    for (const symbol of row.symbols ?? []) {
+      assert.ok(exported.has(symbol), row.owner + ' exports ' + symbol + ' for ' + row.operation)
+    }
+    for (const origin of row.origins ?? []) {
+      assert.ok(!originLabels.has(origin.label), 'origin label ' + origin.label + ' is unique across the manifest')
+      originLabels.add(origin.label)
+      assert.ok(Object.keys(origin.methods).length > 0, origin.label + ' lists the methods it owns')
+      for (const [method, produced] of Object.entries(origin.methods)) {
+        if (typeof produced !== 'string') continue
+        assert.ok(declaredLabels.has(produced),
+          origin.label + '.' + method + ' returns declared origin ' + produced)
+      }
+      if (origin.factory === undefined) continue
+      assert.ok(fs.existsSync(path.join(ROOT, origin.factory.module)),
+        origin.factory.module + ' exists')
+      assert.ok(exportedNamesIn(origin.factory.module).has(origin.factory.name),
+        origin.factory.module + ' exports ' + origin.factory.name + ' for ' + origin.label)
+    }
+  }
+})
+
+test('#1242 the boundary lint passes on the current tree', () => {
+  const offenders = []
+  for (const file of sources(path.join(ROOT, 'src'))) {
+    const relativeFile = path.relative(ROOT, file).split(path.sep).join('/')
+    for (const finding of lintText(relativeFile)) {
+      offenders.push(relativeFile + ':' + finding.line + ': ' + finding.message)
+    }
+  }
+  assert.deepEqual(offenders, [], 'a listed operation is performed by another file:\n  ' + offenders.join('\n  '))
+})
+
+test('#1242 an aliased import that calls the operation is refused, naming the file and operation', () => {
+  const file = FIXTURES + '/aliased-call.js'
+  const findings = lintText(file)
+  assert.equal(findings.length, 1, 'one finding for the aliased call: ' + JSON.stringify(findings))
+  assert.match(findings[0].message, new RegExp(file + ':' + findings[0].line),
+    'the finding names the file and line: ' + findings[0].message)
+  assert.match(findings[0].message, /writing a raw frame to a front client/,
+    'and the operation: ' + findings[0].message)
+})
+
+test('#1242 an aliased factory and renamed receiver still resolve to the claim board', () => {
+  const file = FIXTURES + '/aliased-factory.js'
+  const findings = lintText(file)
+  assert.equal(findings.length, 1, 'one finding for the aliased factory call: ' + JSON.stringify(findings))
+  assert.match(findings[0].message, new RegExp(file + ':' + findings[0].line))
+  assert.match(findings[0].message, /recording or releasing a claim/)
+})
+
+test('#1242 a second writer that replaces or calls an operation is refused', () => {
+  const writerFile = FIXTURES + '/second-writer.js'
+  const writer = lintText(writerFile)
+  assert.equal(writer.length, 2, 'both method replacements on the claim board are refused: ' + JSON.stringify(writer))
+  for (const finding of writer) {
+    assert.match(finding.message, new RegExp(writerFile + ':' + finding.line))
+    assert.match(finding.message, /recording or releasing a claim/)
+    assert.match(finding.message, /writes/)
+  }
+
+  const memberFile = FIXTURES + '/second-cache-writer.js'
+  const member = lintText(memberFile)
+  assert.equal(member.length, 2, 'the second module selects and resets: ' + JSON.stringify(member))
+  for (const finding of member) {
+    assert.match(finding.message, new RegExp(memberFile + ':' + finding.line))
+    assert.match(finding.message, /selecting or resetting a body cache/)
+  }
+})
+
+test('#1242 the audit skips rungs and test doubles but reads the product tree', () => {
+  assert.deepEqual(lintText('src/ladder/loopback.js'), [],
+    'a rung constructing its own body caches is outside the product boundary')
+  assert.deepEqual(lintText('src/legs/fake-legs.js'), [],
+    'the fake leg mirroring the claim board is a test double, not a second owner')
+  const owners = OWNERSHIP_MANIFEST.map(row => row.owner)
+  assert.ok(owners.includes('src/legs/live-front.js'), 'the product owner reads the real front leg')
+  assert.ok(owners.includes('src/service/monoplayer.js'), 'and the composition root')
+})
+
+test('#1242 a second move writer is refused through an aliased coordinator factory', () => {
+  const file = FIXTURES + '/second-move-writer.js'
+  const findings = lintText(file)
+  assert.equal(findings.length, 2, 'starting and restoring are both refused: ' + JSON.stringify(findings))
+  for (const finding of findings) {
+    assert.match(finding.message, new RegExp(file + ':' + finding.line))
+    assert.match(finding.message, /starting or restoring a move/)
+  }
+})
+
+test('#1242 destructured origin methods are refused, naming the file and operation', () => {
+  const file = FIXTURES + '/destructured-calls.js'
+  const findings = lintText(file)
+  assert.equal(findings.length, 3, 'the destructured claim and the cache selection and reset are refused: ' + JSON.stringify(findings))
+  for (const finding of findings) {
+    assert.match(finding.message, new RegExp(file + ':' + finding.line))
+  }
+  assert.equal(findings.filter(finding => /recording or releasing a claim/.test(finding.message)).length, 1)
+  assert.equal(findings.filter(finding => /selecting or resetting a body cache/.test(finding.message)).length, 2)
+})
+
+test('#1242 Object.assign mutates an origin and is refused', () => {
+  const file = FIXTURES + '/object-assign-mutation.js'
+  const findings = lintText(file)
+  assert.equal(findings.length, 2, 'selection plus the Object.assign mutation: ' + JSON.stringify(findings))
+  for (const finding of findings) {
+    assert.match(finding.message, new RegExp(file + ':' + finding.line))
+    assert.match(finding.message, /selecting or resetting a body cache/)
+  }
+  assert.ok(findings.some(finding => /mutates/.test(finding.message)),
+    'the Object.assign call is reported as a mutation: ' + JSON.stringify(findings))
+})
+
+test('#1242 unrelated reset, release, fail and backend writeRaw calls are not findings', () => {
+  assert.deepEqual(lintText(FIXTURES + '/clean-collisions.js'), [],
+    'resolution, not member-name matching, decides whether a call is the listed operation')
+})
