@@ -1642,40 +1642,49 @@ export function createMonoplayer ({
     const retryRemoval = channel => {
       try {
         const retried = writeFrontPacket(removal.name, removal.packet, { synth: true, channel })
-        if (!writtenOutcome(retried)) {
-          // Both writes failed after the add landed, so the client keeps this one
-          // advancement until its state is rebuilt. The id is never reused, so no
-          // later notice names it.
-          metrics.noticeGhosts++
-          log('proxyNoticeGhost', { reason, id, channel, error: 'write_refused' })
-        }
+        if (writtenOutcome(retried)) return true
+        // Both writes failed after the add landed, so the client keeps this one
+        // advancement until its state is rebuilt. The id is never reused, so no
+        // later notice names it.
+        metrics.noticeGhosts++
+        log('proxyNoticeGhost', { reason, id, channel, error: 'write_refused' })
+        return false
       } catch (cleanupError) {
         metrics.noticeGhosts++
         log('proxyNoticeGhost', { reason, id, channel, error: String(cleanupError?.message ?? cleanupError) })
+        return false
       }
     }
     let failure = null
+    const failedChannels = []
     try {
       const added = writeFrontPacket(add.name, add.packet, { synth: true })
       const removed = writeFrontPacket(removal.name, removal.packet, { synth: true })
       const removals = new Map(removed.map(outcome => [outcome?.channel ?? null, outcome]))
       for (const accepted of added) {
+        const channel = accepted?.channel ?? null
         if (accepted?.outcome !== WRITE_OUTCOMES.WRITTEN) {
           failure ??= accepted?.error ?? accepted?.reason ?? 'write_refused'
+          failedChannels.push(channel)
           continue
         }
-        const channel = accepted.channel ?? null
         const cleanup = removals.get(channel)
         if (cleanup?.outcome === WRITE_OUTCOMES.WRITTEN) continue
-        failure ??= cleanup?.error ?? cleanup?.reason ?? 'write_refused'
-        retryRemoval(channel)
+        if (!retryRemoval(channel)) {
+          failure ??= cleanup?.error ?? cleanup?.reason ?? 'write_refused'
+          failedChannels.push(channel)
+        }
       }
-      if (added.length === 0) failure ??= 'write_refused'
+      if (added.length === 0) {
+        failure ??= 'write_refused'
+        failedChannels.push(null)
+      }
     } catch (error) {
       failed = error
       metrics.noticeFallbacks++
       log('proxyNoticeFailed', { reason, id, error: String(error?.message ?? error) })
       retryRemoval(null)
+      failedChannels.push(null)
     }
     if (failed === null && failure !== null) {
       failed = new Error(failure)
@@ -1689,8 +1698,13 @@ export function createMonoplayer ({
     }
     try {
       const fallback = systemChatFrame(text)
-      const delivered = writeFrontPacket(fallback.name, fallback.packet, { synth: true })
-      if (!writtenOutcome(delivered)) {
+      let deliveredAny = false
+      for (const channel of failedChannels) {
+        const delivered = writeFrontPacket(fallback.name, fallback.packet,
+          channel === null ? { synth: true } : { synth: true, channel })
+        if (writtenOutcome(delivered)) deliveredAny = true
+      }
+      if (!deliveredAny) {
         log('proxyNoticeLost', { reason, id, error: 'write_refused' })
         return { sent: false, kind: null, id }
       }
