@@ -1441,6 +1441,9 @@ function createFrontLeg ({
       // minecraft-protocol; per-client state lives in the ctx map).
       server.on('playerJoin', client => {
         const ctx = clients.get(client)
+        // #1245: a join buffered behind a close reaches neither the core attach
+        // nor the config record on the next connection's state.
+        if (ctx?.phase?.closed === true || client.ended === true) return
         if (ctx) {
           record(client, 'configResolved', { mode: ctx.interceptor.replayMode, ...ctx.interceptor.stats })
         }
@@ -2644,6 +2647,9 @@ function createFrontLeg ({
     // leave a record of what the client was sent (#269).
     const channel = openChannel(client, { role: CHANNEL_ROLES.DRIVER, body: claim.body })
     const sent = sendBodyConfiguration(client)
+    // #1245: a landing the wire check disposed stops before finish and reports
+    // no success. The socket's own end path releases the claim and channel.
+    if (sent.disposed === true) return
     // #602: `written`, not `frames`. The funnel can refuse every frame a body offers, and a
     // client landed with no registry set is the outcome the empty cache was already refused
     // for. docs/telemetry.md says the reason is "the body's configuration replay wrote no
@@ -2662,7 +2668,8 @@ function createFrontLeg ({
     // question (the table replays a `finish_configuration`), and the interceptor's
     // `finishSent` machinery is what sends it once and drops the library's own copy.
     try {
-      client.write('finish_configuration', {})
+      const finished = client.write('finish_configuration', {})
+      if (finished === false || isConnectionDisposed(client)) return
     } catch (error) {
       // #708: the claim was granted and the write ending its phase threw, which is the
       // one way a granted claim ends a client. The Spectate twin refuses this same
@@ -2761,6 +2768,9 @@ function createFrontLeg ({
     })
     if (channel === null) return refused('channel_refused')
     const sent = sendBodyConfiguration(client)
+    // #1245: a landing the wire check disposed stops before finish and reports
+    // no success.
+    if (sent.disposed === true) return refused('finish_failed')
     // As in landClaimedClient: the answer is what the funnel wrote, not what the body offered.
     if (sent.written === 0) {
       closeChannel(client)
@@ -2770,7 +2780,8 @@ function createFrontLeg ({
     // The library's writer, for the reason landClaimedClient gives at its own finish: it is
     // not a relayed frame, and the interceptor sends it once.
     try {
-      client.write('finish_configuration', {})
+      const finished = client.write('finish_configuration', {})
+      if (finished === false || isConnectionDisposed(client)) return refused('finish_failed')
     } catch (error) {
       record(client, 'spectateFinishFailed', {
         server: named,
@@ -2807,12 +2818,18 @@ function createFrontLeg ({
   function sendBodyConfiguration (client) {
     const frames = replayableConfigFrames().filter(frame => frame.name !== 'finish_configuration')
     let written = 0
+    let disposed = isConnectionDisposed(client)
     for (const frame of frames) {
+      if (disposed) break
       // #1143: a body's cached configuration, written into a client mid-phase: the cache
       // held the bytes, so it is a replay and keeps its body.
-      if (writeWritten(writeRawTo(client, frame.buffer, { state: 'configuration', name: frame.name }, 'replay'))) written++
+      const result = writeRawTo(client, frame.buffer, { state: 'configuration', name: frame.name }, 'replay')
+      if (writeWritten(result)) written++
+      // #1245: stop on disposal, including the wire check's own end, so no later
+      // frame or finish is attempted on a closed connection.
+      disposed = isConnectionDisposed(client) || result?.reason === 'disposed' || result?.reason === 'wire_rejected'
     }
-    return { frames: frames.length, written }
+    return { frames: frames.length, written, disposed }
   }
 
   // #267: the claim as the callback and the log both read it. One mapper, so the
@@ -3279,6 +3296,10 @@ function createFrontLeg ({
     // replay interceptor, and the raw serverbound filter are untouched. The
     // core decides what the backend sees.
     client.on('settings', (data, meta) => {
+      const ctx = clients.get(client)
+      // #1245: a settings packet buffered behind a close updates no channel and
+      // reaches no core handler.
+      if (ctx?.phase?.closed === true || client.ended === true) return
       const state = meta?.state ?? client.state ?? null
       const channel = channelFor(client)
       // #269: every channel records its own information, so two clients on one body
@@ -3539,6 +3560,11 @@ function createFrontLeg ({
   // to get wrong: every packet object this path may carry is a play frame, and a frame that
   // belongs to a configuration phase is encoded and written through writeRawTo, where the
   // wire check sees it (sendServerDialog, and sendPickerDialog before it).
+  // #1245: whether this connection's phase is closed or its socket has ended.
+  function isConnectionDisposed (client) {
+    return clients.get(client)?.phase?.closed === true || client.ended === true
+  }
+
   function refuseDisposed (client) {
     if (clients.get(client)?.phase?.closed !== true) return null
     return writeResult(client, WRITE_OUTCOMES.REFUSED, 'disposed')

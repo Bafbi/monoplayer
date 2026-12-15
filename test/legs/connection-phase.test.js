@@ -37,7 +37,15 @@ function records (lines, event) {
   return lines.filter(line => line.event === event).map(line => line.fields)
 }
 
-async function withPickerLane (run, { connectClaimedBody = () => ({ connected: true, warm: true }), onLog = null, clock = null, onPhase = null } = {}) {
+async function withPickerLane (run, {
+  connectClaimedBody = () => ({ connected: true, warm: true }),
+  onLog = null,
+  clock = null,
+  onPhase = null,
+  getSnapshotConfig = () => BASELINE.replayFrames,
+  wireMode = 'off',
+  wireCheck = null
+} = {}) {
   assert.notEqual(BASELINE, null, 'src/legs/configuration-baseline/26.2.json is committed')
   const lines = []
   const bots = []
@@ -48,8 +56,9 @@ async function withPickerLane (run, { connectClaimedBody = () => ({ connected: t
     offlineWhitelist: [offlineUuid(NAME)],
     configurationBaseline: BASELINE,
     pickerServers: () => ({ source: 'allowed', reason: null, rows: [{ name: SERVER }] }),
-    getSnapshotConfig: () => BASELINE.replayFrames,
-    wireMode: 'off',
+    getSnapshotConfig,
+    wireMode,
+    wireCheck,
     clock,
     onPhase,
     log: (event, fields) => {
@@ -280,6 +289,110 @@ test('#1245 a closed connection refuses every interceptor write without reaching
     'a write after dispose does nothing and reports refused')
   assert.deepEqual(written.map(entry => entry.name), ['keep_alive'],
     'the closed connection handed no second frame to the socket writer')
+})
+
+test('#1245 a claim landing stops when the wire check rejects a later cached frame', async () => {
+  const body = [
+    { name: 'reset_chat', buffer: configWriter.createPacketBuffer({ name: 'reset_chat', params: {} }) },
+    FEATURE_FLAGS[0]
+  ]
+  let reject = false
+  let finishes = 0
+  await withPickerLane(async ({ leg, lines, connect }) => {
+    const bot = connect()
+    bot.on('finish_configuration', () => finishes++)
+    await settleUntil(() => records(lines, 'pickerDialog').length === 1, 'the picker dialog')
+    reject = true
+    bot.writeRaw(buildCustomClickAction({ state: 'configuration', id: verbIdFor('claim', SERVER) }))
+    await settleUntil(() => records(lines, 'wireReject').length === 1 &&
+      records(lines, 'pickerClaimReleased').length === 1, 'the rejected landing frame and the end')
+    assert.equal(records(lines, 'pickerClaimLanded').length, 0,
+      'a landing disposed mid-replay reports no success')
+    assert.equal(leg.metrics.claimLanded, 0)
+    assert.equal(finishes, 0, 'no finish_configuration reached the client after disposal')
+    assert.equal(records(lines, 'connectionPhase').filter(change => change.transition === 'close').length, 1,
+      'the connection closed once on the rejected landing frame')
+  }, {
+    getSnapshotConfig: () => body,
+    wireMode: 'throw',
+    wireCheck: payload => {
+      if (reject && payload.state === 'configuration' && payload.name === 'feature_flags') {
+        return { ok: false, code: 'leftover_bytes' }
+      }
+      return { ok: true }
+    }
+  })
+})
+
+test('#1245 a spectator landing stops when the wire check rejects a later cached frame', async () => {
+  const body = [
+    { name: 'reset_chat', buffer: configWriter.createPacketBuffer({ name: 'reset_chat', params: {} }) },
+    FEATURE_FLAGS[0]
+  ]
+  let reject = false
+  let finishes = 0
+  await withPickerLane(async ({ leg, lines, connect }) => {
+    leg.setSpectateBody(({ server }) => ({ watching: true, body: server }))
+    const bot = connect()
+    bot.on('finish_configuration', () => finishes++)
+    await settleUntil(() => records(lines, 'pickerDialog').length === 1, 'the picker dialog')
+    reject = true
+    bot.writeRaw(buildCustomClickAction({ state: 'configuration', id: verbIdFor('spectate', SERVER) }))
+    await settleUntil(() => records(lines, 'wireReject').length === 1 &&
+      records(lines, 'frontClientEnd').length === 1, 'the rejected landing frame and the end')
+    assert.equal(records(lines, 'spectateLanded').length, 0,
+      'a landing disposed mid-replay reports no success')
+    assert.equal(leg.metrics.spectateLandings, 0)
+    assert.equal(finishes, 0, 'no finish_configuration reached the client after disposal')
+    assert.equal(records(lines, 'connectionPhase').filter(change => change.transition === 'close').length, 1,
+      'the connection closed once on the rejected landing frame')
+  }, {
+    getSnapshotConfig: () => body,
+    wireMode: 'throw',
+    wireCheck: payload => {
+      if (reject && payload.state === 'configuration' && payload.name === 'feature_flags') {
+        return { ok: false, code: 'leftover_bytes' }
+      }
+      return { ok: true }
+    }
+  })
+})
+
+test('#1245 a buffered settings packet from a closed connection updates no channel or log', async () => {
+  await withPickerLane(async ({ leg, lines, connect }) => {
+    const bot = connect()
+    await settleUntil(() => records(lines, 'pickerDialog').length === 1, 'the picker dialog')
+    const before = records(lines, 'clientInformationNoChannel').length
+    const seen = []
+    leg.setClientSettingsHandler(payload => seen.push(payload))
+    bot.writeRaw(buildCustomClickAction({ state: 'configuration', id: PICK_QUIT_ID }))
+    bot.write('settings', { locale: 'en_us' })
+    await settleUntil(() => records(lines, 'frontClientEnd').length === 1, 'the closed picker to end')
+    await new Promise(resolve => setTimeout(resolve, 25))
+    assert.equal(records(lines, 'clientInformationNoChannel').length, before,
+      'the buffered settings reached no channel path')
+    assert.deepEqual(seen, [], 'the buffered settings reached no core handler')
+  })
+})
+
+test('#1245 a buffered playerJoin from a closed connection reaches no attach', async () => {
+  await withPickerLane(async ({ leg, lines, connect }) => {
+    const attaches = []
+    leg.setCoreAttach(payload => {
+      attaches.push(payload)
+      return { attached: true, replayed: 0 }
+    })
+    const bot = connect()
+    await settleUntil(() => records(lines, 'pickerDialog').length === 1, 'the picker dialog')
+    const clientWriter = mc.createSerializer({ state: 'configuration', isServer: false, version: VERSION })
+    const finishBuffer = clientWriter.createPacketBuffer({ name: 'finish_configuration', params: {} })
+    bot.writeRaw(buildCustomClickAction({ state: 'configuration', id: PICK_QUIT_ID }))
+    bot.writeRaw(finishBuffer)
+    await settleUntil(() => records(lines, 'pickerQuit').length === 1, 'the quit to close the phase')
+    await new Promise(resolve => setTimeout(resolve, 100))
+    assert.deepEqual(records(lines, 'configResolved'), [], 'the buffered join reached no config record')
+    assert.deepEqual(attaches, [], 'the buffered join reached no core attach')
+  })
 })
 
 test('#1245 a late dial from a closed generation cannot touch the next connection', async () => {

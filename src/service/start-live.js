@@ -675,6 +675,7 @@ export function createServiceLegs ({
   getSnapshotConfig = () => [],
   isHumanAttached = () => false,
   onDialogAnswered = null,
+  onPhase = null,
   log = () => {},
   // #1143: the packet journal, handed to the front leg because the leg is the only thing
   // that holds a channel. The core journals the two edges it sits between; a frame the front
@@ -740,6 +741,7 @@ export function createServiceLegs ({
     // #201: the total cap on the sockets inside the pre-auth window.
     preAuth: cfg.preAuth,
     getSnapshotConfig,
+    onPhase,
     ...pickerOffered,
     wireCheck: payload => wire.check(payload),
     wireMode: 'warn',
@@ -1306,6 +1308,7 @@ export async function startLive ({ argv = [], io = process } = {}) {
     getSnapshotConfig: () => core.cache.snapshot().config,
     isHumanAttached: () => core.attached === true,
     onDialogAnswered: ({ state }) => core.notePuppetDialogAnswer({ state }),
+    onPhase: change => core.frontConnectionPhase(change),
     log,
     journal
   })
