@@ -776,6 +776,7 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
           if (node.left.type === 'ObjectPattern' || node.left.type === 'ArrayPattern') {
             reportDestructuring(node.left, node.right)
           } else {
+            if (node.left.type === 'MemberExpression') reportStoredOrigin(node.right, node.right)
             reportOrigin(node.left, 'writes')
           }
         },

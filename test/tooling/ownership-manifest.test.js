@@ -376,6 +376,16 @@ test('#1242 storing an origin into a property after construction is a finding', 
   assert.match(findings[0].message, /stores/)
 })
 
+test('#1242 assigning an existing origin to a property after construction is refused', () => {
+  const file = FIXTURES + '/post-assignment-existing-origin.js'
+  const findings = lintText(file)
+  assert.ok(findings.length >= 1, 'the property assignment of the origin is refused: ' + JSON.stringify(findings))
+  assert.ok(findings.some(finding =>
+    /recording or releasing a claim/.test(finding.message) &&
+    /stores/.test(finding.message) &&
+    new RegExp(file + ':' + finding.line).test(finding.message)), JSON.stringify(findings))
+})
+
 test('#1242 a multi-valued built-in alias fails closed', () => {
   const file = FIXTURES + '/builtin-multi-alias.js'
   const findings = lintText(file)
