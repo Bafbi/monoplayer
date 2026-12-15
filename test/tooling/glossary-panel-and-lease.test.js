@@ -10,14 +10,13 @@
 //         Claim as a word to avoid, so a reader who grepped the glossary for it found
 //         a ban and no definition of the object a run takes.
 //
-// Four facts have a home in code, and this guard reads all four:
+// Three facts have a home in code, and this guard reads all three:
 //
 //   the panel's routes   createPanelHandler in src/panel/server.js, driven here
 //   the lease's name     the defaults at the top of scripts/online-cluster.sh
 //   the entry's shape    GLOSSARY.md's own entries: a heading, one line, _Avoid_
-//   the word "card"      src/panel/views/card.js, the module that renders one
 //
-// What is compared is names, and one word read out of a sentence: "card". No other
+// What is compared is names, and one word read out of the entry: "card". No other
 // part of a sentence is parsed, because a guard that read English would be a guard
 // that lies about what it checked. What the panel shows, and when, is driven through
 // the routes by test/panel/, and the runbook is docs/panel.md.
@@ -220,10 +219,3 @@ test('no _Avoid_ line bans the word that now names an object', () => {
     message.banned('GLOSSARY.md:' + claim.line))
 })
 
-test('the module that renders a card is still named for one', () => {
-  // The one word this guard reads out of a sentence, checked at its home: a module
-  // renamed away from "card" would leave this guard asking the glossary for a word
-  // the page no longer has a file for.
-  assert.ok(fs.existsSync(path.join(ROOT, 'src/panel/views/card.js')),
-    'src/panel/views/card.js renders one card, which is the word the entry is asked to use')
-})

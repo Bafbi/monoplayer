@@ -197,6 +197,7 @@ test('a patch is one authorized request on the object the registry names', async
   assert.equal(call.ca, 'test-ca', 'the cluster CA is read from its mounted file')
   assert.equal(call.contentType, 'application/merge-patch+json')
   assert.equal(call.body, mergePatchBody({ key: 'allowed-servers.json', text: '{ "version": 1 }' }))
+  assert.ok(!JSON.stringify(outcome).includes('test-token'), 'the token is not in a return value')
 })
 
 test('a write with no token says so, and sends nothing', async () => {
@@ -243,17 +244,6 @@ test('a write the API server refuses carries the reason it gave', async () => {
       assert.match(error.message, /ECONNREFUSED/)
       return true
     })
-})
-
-test('a write that succeeded says what it wrote, and the token reaches nothing', async () => {
-  const { kube } = patcher()
-  const outcome = await kube.patchConfigMapKey({
-    namespace: 'monoplayer',
-    name: 'monoplayer-control',
-    key: 'allowed-servers.json',
-    text: '{}'
-  })
-  assert.ok(!JSON.stringify(outcome).includes('test-token'), 'the token is not in a return value')
 })
 
 // --- #232: the read-modify-write ----------------------------------------------

@@ -48,11 +48,11 @@ test('the unit rung runs every test directory except the spike', () => {
   )
 })
 
-test('the lint rung syntax-checks the tools as well as src and test', () => {
+test('the lint rung syntax-checks src, test, and tools in one process', () => {
   const lint = tasks.get('lint')
 
-  assert.match(lint.body, /find src test tools/, 'lint walks the tools directory')
-  assert.match(lint.body, /-name '\*\.mjs'/, 'lint checks the .mjs tools')
+  assert.match(lint.body, /node .*tools\/check-syntax\.mjs\s+&&/, 'lint runs the checker with its default roots')
+  assert.doesNotMatch(lint.body, /node --check/, 'syntax parsing is one Node process')
 })
 
 // #215. The gate used to be a bare `depends`, and mise sends SIGTERM to every
