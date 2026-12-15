@@ -492,6 +492,26 @@ test('#1242 a mutation helper checks every possible target origin', () => {
   }
 })
 
+test('#1242 an owned origin does not hide a later matching origin in a mutation helper', () => {
+  const file = FIXTURES + '/multi-origin-owner.js'
+  const text = fs.readFileSync(path.join(ROOT, file), 'utf8')
+  const findings = lintText('src/service/monoplayer.js', text)
+  assert.ok(findings.length >= 1, 'the claim-board mutation is reported despite the move owner: ' + JSON.stringify(findings))
+  assert.ok(findings.some(finding =>
+    /recording or releasing a claim/.test(finding.message) &&
+    /mutates/.test(finding.message)), JSON.stringify(findings))
+})
+
+test('#1242 re-exporting a guarded factory is refused even from an owner file', () => {
+  const file = FIXTURES + '/reexport-from-owner.js'
+  const text = fs.readFileSync(path.join(ROOT, file), 'utf8')
+  const findings = lintText('src/legs/live-front.js', text)
+  assert.ok(findings.length >= 1, 'the forwarded factory is refused from the owner file: ' + JSON.stringify(findings))
+  assert.ok(findings.some(finding =>
+    /recording or releasing a claim/.test(finding.message) &&
+    /re-exports/.test(finding.message)), JSON.stringify(findings))
+})
+
 test('#1242 re-exporting guarded symbols and factories is refused', () => {
   const file = FIXTURES + '/reexport.js'
   const findings = lintText(file)

@@ -158,8 +158,8 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
 
       const sourceCode = context.sourceCode
       const lineOf = node => sourceCode.getLocFromIndex(node.range[0]).line
-      const report = (node, entry, symbol, verb) => {
-        if (file === entry.owner) return
+      const report = (node, entry, symbol, verb, force = false) => {
+        if (file === entry.owner && !force) return
         context.report({
           node,
           message: 'ownership: ' + file + ':' + lineOf(node) + ' ' + verb + ' the privileged operation "' +
@@ -467,37 +467,42 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
         }
         return keys
       }
-      const directMutationEntry = (callee, args) => {
-        if (callee?.type !== 'MemberExpression' || callee.computed) return null
-        if (callee.object?.type !== 'Identifier' || callee.property?.type !== 'Identifier') return null
+      const directMutationEntries = (callee, args) => {
+        const entries = new Map()
+        if (callee?.type !== 'MemberExpression' || callee.computed) return []
+        if (callee.object?.type !== 'Identifier' || callee.property?.type !== 'Identifier') return []
         const objectName = callee.object.name
-        if (objectName !== 'Object' && objectName !== 'Reflect') return null
-        if (!isDirectGlobalBuiltin(callee.object, objectName)) return null
+        if (objectName !== 'Object' && objectName !== 'Reflect') return []
+        if (!isDirectGlobalBuiltin(callee.object, objectName)) return []
         const method = callee.property.name
         const objectCall = objectName === 'Object' &&
           (method === 'assign' || method === 'defineProperty' || method === 'defineProperties')
         const reflectCall = objectName === 'Reflect' &&
           (method === 'set' || method === 'defineProperty')
-        if (!objectCall && !reflectCall) return null
-        if (args.some(arg => arg.type === 'SpreadElement')) return null
+        if (!objectCall && !reflectCall) return []
+        if (args.some(arg => arg.type === 'SpreadElement')) return []
         for (const origin of originAll(args[0])) {
           const def = originDefs.get(origin)
           if (def === undefined) continue
           const methods = def.methods ?? {}
+          let matches = false
           if (reflectCall || (objectCall && method === 'defineProperty')) {
             const key = expressionKey(args[1])
-            if (key === null || Object.hasOwn(methods, key)) return def
-            continue
-          }
-          if (objectCall) {
+            matches = key === null || Object.hasOwn(methods, key)
+          } else if (objectCall) {
             for (const source of args.slice(1)) {
               const keys = objectKeys(source)
-              if (keys === null) return def
-              if (keys.some(key => Object.hasOwn(methods, key))) return def
+              if (keys === null || keys.some(key => Object.hasOwn(methods, key))) {
+                matches = true
+                break
+              }
             }
           }
+          if (matches) {
+            entries.set(def.entry.operation + '|' + def.label, def)
+          }
         }
-        return null
+        return [...entries.values()]
       }
       const receiverEntries = expression => {
         const entries = new Map()
@@ -619,8 +624,9 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
                 parent.left.type === 'MemberExpression'))
             if (stored) report(node, def.entry, def.label, 'stores')
           }
-          const mutation = directMutationEntry(node.callee, node.arguments)
-          if (mutation !== null) report(node, mutation.entry, mutation.label, 'mutates')
+          for (const mutation of directMutationEntries(node.callee, node.arguments)) {
+            report(node, mutation.entry, mutation.label, 'mutates')
+          }
           reportOrigin(node.callee, 'calls')
         },
         AssignmentExpression (node) {
@@ -650,14 +656,14 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
             const target = plainTargets.find(item =>
               item.entry.owner === module && item.symbol === imported)
             if (target !== undefined) {
-              report(specifier, target.entry, target.symbol, 're-exports')
+              report(specifier, target.entry, target.symbol, 're-exports', true)
               continue
             }
             const factory = factoryIndex.find(item =>
               item.module === module && item.name === imported)
             if (factory !== undefined) {
               const def = originDefs.get(factory.label)
-              if (def !== undefined) report(specifier, def.entry, def.label, 're-exports')
+              if (def !== undefined) report(specifier, def.entry, def.label, 're-exports', true)
             }
           }
         },
@@ -665,7 +671,7 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
           if (node.source === null || node.source === undefined) return
           const module = resolveModule(node.source.value)
           if (module === null) return
-          for (const entry of moduleEntries(module)) report(node, entry, entry.owner, 're-exports')
+          for (const entry of moduleEntries(module)) report(node, entry, entry.owner, 're-exports', true)
         },
         'Program:exit' (node) {
           const rootScope = sourceCode.getScope(node)
