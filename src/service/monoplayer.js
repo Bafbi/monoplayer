@@ -1529,10 +1529,23 @@ export function createMonoplayer ({
       log('controlDialogNotRelayed', { state, name, attached: isAttached() })
       return { relayed: false }
     }
-    writeFrontRaw(buffer, { state, name })
-    metrics.controlDialogsRelayed++
-    log('controlDialogRelayed', { state, name })
-    emit('control_dialog', { state, name })
+    const result = writeFrontRawCounted(buffer, { state, name }, {}, () => {
+      metrics.controlDialogsRelayed++
+      log('controlDialogRelayed', { state, name })
+      emit('control_dialog', { state, name })
+    })
+    if (!result.written) {
+      const refused = result.outcomes.find(outcome => outcome.outcome === WRITE_OUTCOMES.REFUSED)
+      if (refused) {
+        log('controlDialogRelayFailed', {
+          state,
+          name,
+          reason: refused.reason ?? null,
+          ...(refused.error === undefined ? {} : { error: refused.error })
+        })
+      }
+      return { relayed: false }
+    }
     return { relayed: true }
   }
 
@@ -1562,13 +1575,24 @@ export function createMonoplayer ({
       return { sent: false }
     }
     try {
-      writeFrontRaw(frame.buffer, { state: frame.state, name: frame.name })
+      const result = writeFrontRawCounted(frame.buffer, { state: frame.state, name: frame.name }, {}, () => {
+        metrics.controlDialogsResent++
+        log('controlDialogResent', { state: frame.state, name: frame.name })
+      })
+      if (!result.written) {
+        const refused = result.outcomes.find(outcome => outcome.outcome === WRITE_OUTCOMES.REFUSED)
+        if (refused) {
+          log('controlDialogResendFailed', {
+            reason: refused.reason ?? null,
+            ...(refused.error === undefined ? {} : { error: refused.error })
+          })
+        }
+        return { sent: false }
+      }
     } catch (error) {
       log('controlDialogResendFailed', { error: String(error?.message ?? error).slice(0, 200) })
       return { sent: false }
     }
-    metrics.controlDialogsResent++
-    log('controlDialogResent', { state: frame.state, name: frame.name })
     return { sent: true }
   }
 
@@ -1610,25 +1634,39 @@ export function createMonoplayer ({
     }
     const [add, removal] = noticeFrames({ text, id })
     let failed = null
+    // The add may have landed before the removal failed. A removal is idempotent,
+    // because it deletes an id the client may never have held, so a retry is the
+    // only way back to a clean advancement state.
+    const retryRemoval = () => {
+      try {
+        const retried = writeFrontPacket(removal.name, removal.packet, { synth: true })
+        if (!writtenOutcome(retried)) {
+          // Both writes failed after the add landed, so the client keeps this one
+          // advancement until its state is rebuilt. The id is never reused, so no
+          // later notice names it.
+          metrics.noticeGhosts++
+          log('proxyNoticeGhost', { reason, id, error: 'write_refused' })
+        }
+      } catch (cleanupError) {
+        metrics.noticeGhosts++
+        log('proxyNoticeGhost', { reason, id, error: String(cleanupError?.message ?? cleanupError) })
+      }
+    }
     try {
-      writeFrontPacket(add.name, add.packet, { synth: true })
-      writeFrontPacket(removal.name, removal.packet, { synth: true })
+      const added = writeFrontPacket(add.name, add.packet, { synth: true })
+      const removed = writeFrontPacket(removal.name, removal.packet, { synth: true })
+      if (!writtenOutcome(added) || !writtenOutcome(removed)) {
+        const refused = [...added, ...removed].find(outcome => outcome?.outcome !== WRITE_OUTCOMES.WRITTEN)
+        failed = new Error(refused?.error ?? refused?.reason ?? 'write_refused')
+        metrics.noticeFallbacks++
+        log('proxyNoticeFailed', { reason, id, error: failed.message })
+        if (!writtenOutcome(removed)) retryRemoval()
+      }
     } catch (error) {
       failed = error
       metrics.noticeFallbacks++
       log('proxyNoticeFailed', { reason, id, error: String(error?.message ?? error) })
-      // The add may have landed before the removal failed. A removal is
-      // idempotent, because it deletes an id the client may never have held, so
-      // a retry is the only way back to a clean advancement state.
-      try {
-        writeFrontPacket(removal.name, removal.packet, { synth: true })
-      } catch (cleanupError) {
-        // Both writes failed after the add landed, so the client keeps this one
-        // advancement until its state is rebuilt. The id is never reused, so no
-        // later notice names it.
-        metrics.noticeGhosts++
-        log('proxyNoticeGhost', { reason, id, error: String(cleanupError?.message ?? cleanupError) })
-      }
+      retryRemoval()
     }
     if (failed === null) {
       metrics.noticesSent++
@@ -1637,7 +1675,11 @@ export function createMonoplayer ({
     }
     try {
       const fallback = systemChatFrame(text)
-      writeFrontPacket(fallback.name, fallback.packet, { synth: true })
+      const delivered = writeFrontPacket(fallback.name, fallback.packet, { synth: true })
+      if (!writtenOutcome(delivered)) {
+        log('proxyNoticeLost', { reason, id, error: 'write_refused' })
+        return { sent: false, kind: null, id }
+      }
       metrics.noticesSent++
       log('proxyNotice', { reason, kind: 'chat', id })
       return { sent: true, kind: 'chat', id }
@@ -1987,9 +2029,11 @@ export function createMonoplayer ({
       // #1143: this round writes the cache's copy of a phase the client already had, so the
       // record says `replay` and keeps its body — the `s2c` record that filled the cache is
       // not the frame this client is being handed now.
-      if (writtenOutcome(writeFrontRaw(frame.buffer, { state: 'configuration', name: frame.name }, { path: 'replay' }))) replayed++
+      writeFrontRawCounted(frame.buffer, { state: 'configuration', name: frame.name }, { path: 'replay' }, () => {
+        replayed++
+        metrics.configFramesReconfigured++
+      })
     }
-    metrics.configFramesReconfigured += replayed
     move.startRestoreReplay()
     // The restore round is a configuration round too. If the client never
     // answers its finish, the deadline ends it.
@@ -2238,9 +2282,9 @@ export function createMonoplayer ({
       //
       // #1143: the cache's copy of frames the backend already sent, written into a client
       // that arrived mid-phase, so the record says `replay`.
-      if (writtenOutcome(writeFrontRaw(frame.buffer, { state: 'configuration', name: frame.name }, { path: 'replay' }))) {
+      writeFrontRawCounted(frame.buffer, { state: 'configuration', name: frame.name }, { path: 'replay' }, () => {
         metrics.configFramesRelayed++
-      }
+      })
     }
     // #16: a held configuration gate is not sent here. This call-in runs during
     // the client's login phase, before the library writes Login Success, so a
@@ -2503,6 +2547,29 @@ export function createMonoplayer ({
     return outcomes.some(outcome => outcome.outcome === WRITE_OUTCOMES.WRITTEN)
   }
 
+  // #1244: a write that may settle later from the front leg's reconfiguration queue.
+  // `onWritten` runs exactly once, now for an immediate written outcome or on the
+  // flush that settles a queued attempt. `written` says whether it had written by
+  // the time this call returned.
+  function writeFrontRawCounted (buffer, meta, options = {}, onWritten = null) {
+    let counted = false
+    const settle = outcome => {
+      if (counted || outcome?.outcome !== WRITE_OUTCOMES.WRITTEN) return false
+      counted = true
+      onWritten?.()
+      return true
+    }
+    const outcomes = writeFrontRaw(buffer, meta, onWritten === null ? options : { ...options, onSettle: settle })
+    let written = false
+    for (const outcome of outcomes) {
+      if (outcome?.outcome === WRITE_OUTCOMES.WRITTEN) {
+        written = true
+        settle(outcome)
+      }
+    }
+    return { outcomes, written }
+  }
+
   // #1244: one replay frame's per-channel outcomes, tallied and logged in one place.
   // Every outcome is counted; a frame written to one channel and withheld from another
   // contributes to both counts rather than hiding one behind the other.
@@ -2535,7 +2602,8 @@ export function createMonoplayer ({
         reason,
         frame,
         channel: targetChannel,
-        ...(outcome.reason === null || outcome.reason === undefined ? {} : { outcomeReason: outcome.reason })
+        ...(outcome.reason === null || outcome.reason === undefined ? {} : { outcomeReason: outcome.reason }),
+        ...(outcome.error === null || outcome.error === undefined ? {} : { error: outcome.error })
       })
     }
     return tally
@@ -3989,10 +4057,11 @@ export function createMonoplayer ({
       const pushed = cache.push('configuration', name, buffer, data)
       const clientInConfiguration = session.state === STATES.CONFIGURING || move.clientReconfiguring
       if (pushed.cached && policy.relay && clientInConfiguration) {
-        if (writtenOutcome(writeFrontRaw(buffer, { state: 'configuration', name }))) {
+        const reconfiguring = move.clientReconfiguring
+        writeFrontRawCounted(buffer, { state: 'configuration', name }, {}, () => {
           metrics.configFramesRelayed++
-          if (move.clientReconfiguring) metrics.configFramesReconfigured++
-        }
+          if (reconfiguring) metrics.configFramesReconfigured++
+        })
       }
       // #87: the round now covers the dial as well, so a target that is
       // configuring is not a target that stalled. Each frame the target sends

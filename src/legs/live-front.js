@@ -1597,9 +1597,9 @@ function createFrontLeg ({
   // #1244: one outcome per selected channel. The answer is written, queued,
   // withheld or refused, with the reason where it applies; a caller that counts
   // deliveries reads the outcomes rather than a single boolean that collapsed them.
-  function writeResult (client, outcome, reason = null) {
+  function writeResult (client, outcome, reason = null, error = null) {
     const held = channelFor(client)
-    return writeOutcome(held === null ? null : held.id, outcome, reason)
+    return writeOutcome(held === null ? null : held.id, outcome, reason, error)
   }
 
   function writeWritten (result) {
@@ -1655,7 +1655,17 @@ function createFrontLeg ({
         outcomes.push(writeOutcome(target.id, WRITE_OUTCOMES.WITHHELD, withheld))
         continue
       }
-      const result = deliver(target.client)
+      let result
+      try {
+        result = deliver(target.client)
+      } catch (thrown) {
+        result = writeOutcome(
+          target.id,
+          WRITE_OUTCOMES.REFUSED,
+          'write_threw',
+          String(thrown?.message ?? thrown).slice(0, 200)
+        )
+      }
       if (result.outcome === WRITE_OUTCOMES.WRITTEN) noteSquare(target.id, header)
       outcomes.push(result)
     }
@@ -3238,13 +3248,24 @@ function createFrontLeg ({
   // #1244: one queued attempt, settled exactly once when it is written, dropped by
   // the queue bound, or disposed with the connection. The receipt the write returned
   // is the same object, so a caller holding it sees the settlement.
-  function settleQueuedReconfiguration (entry, outcome, reason = null) {
+  function settleQueuedReconfiguration (entry, outcome, reason = null, error = null) {
     if (entry === null || entry.settled === true) return false
     entry.settled = true
     entry.receipt.outcome = outcome
     entry.receipt.reason = reason
+    if (error !== null) entry.receipt.error = error
     if (outcome === WRITE_OUTCOMES.WRITTEN) metrics.reconfigurationFramesFlushed++
     else metrics.reconfigurationFramesDropped++
+    if (typeof entry.onSettle === 'function') {
+      try {
+        entry.onSettle(entry.receipt)
+      } catch (thrown) {
+        record(entry.client, 'frontReconfigurationSettleFailed', {
+          name: entry.meta?.name ?? null,
+          error: String(thrown?.message ?? thrown).slice(0, 200)
+        })
+      }
+    }
     return true
   }
 
@@ -3330,13 +3351,15 @@ function createFrontLeg ({
     let flushed = 0
     for (const entry of pending.frames) {
       let result
+      let error = null
       try {
-        result = writeRawTo(client, entry.buffer, entry.meta)
-      } catch (error) {
-        result = writeResult(client, WRITE_OUTCOMES.REFUSED, 'write_threw')
+        result = writeRawTo(client, entry.buffer, entry.meta, entry.path)
+      } catch (thrown) {
+        error = String(thrown?.message ?? thrown).slice(0, 200)
+        result = writeResult(client, WRITE_OUTCOMES.REFUSED, 'write_threw', error)
         record(client, 'frontReconfigurationFlushFailed', {
           name: entry.meta?.name ?? null,
-          error: String(error?.message ?? error).slice(0, 200)
+          error
         })
       }
       if (result.outcome === WRITE_OUTCOMES.WRITTEN) {
@@ -3345,7 +3368,7 @@ function createFrontLeg ({
       }
       settleQueuedReconfiguration(entry, result.outcome === WRITE_OUTCOMES.WRITTEN
         ? WRITE_OUTCOMES.WRITTEN
-        : WRITE_OUTCOMES.REFUSED, result.reason ?? null)
+        : WRITE_OUTCOMES.REFUSED, result.reason ?? null, result.error ?? error)
     }
     record(client, 'frontReconfigurationAcknowledged', {
       username: client.username ?? null,
@@ -3483,7 +3506,7 @@ function createFrontLeg ({
   // where the bytes came from, for the journal's record of the write, and the gate answers from
   // the meta alone (`meta.replay`, #1138). A caller that names no path is relaying the backend's
   // frame, which is the ordinary case and the one `deliveryPath` answers by default.
-  function writeRawTo (client, buffer, meta, path = null) {
+  function writeRawTo (client, buffer, meta, path = null, onSettle = null) {
     if (!client) return writeOutcome(null, WRITE_OUTCOMES.REFUSED, 'no_client')
     // #1151: the meta is required, and it is the first question the funnel asks. It sits above
     // the policy gate because that gate is the first check the meta feeds, and a write refused
@@ -3520,7 +3543,7 @@ function createFrontLeg ({
     const pending = clients.get(client)?.pendingReconfiguration
     if (pending && client.state === 'play' && meta?.state === 'configuration') {
       const receipt = writeResult(client, WRITE_OUTCOMES.QUEUED)
-      const entry = { buffer, meta, receipt, settled: false }
+      const entry = { client, buffer, meta, path, receipt, onSettle, settled: false }
       pending.frames.push(entry)
       metrics.reconfigurationFramesQueued++
       while (pending.frames.length > MAX_PENDING_RECONFIGURATION_FRAMES) {
@@ -3665,8 +3688,8 @@ function createFrontLeg ({
       })
       return outcomes ? answer : answer.some(writeWritten)
     },
-    writeRaw (buffer, meta, { channel = null, path = null, outcomes = false } = {}) {
-      const answer = deliverEach(channel, client => writeRawTo(client, buffer, meta, path), {
+    writeRaw (buffer, meta, { channel = null, path = null, outcomes = false, onSettle = null } = {}) {
+      const answer = deliverEach(channel, client => writeRawTo(client, buffer, meta, path, onSettle), {
         name: meta?.name ?? null,
         buffer,
         state: meta?.state ?? null

@@ -85,6 +85,68 @@ test('#1244 one written, queued, withheld and refused frame through the same att
   assert.equal(event.refused, 1)
 })
 
+test('#1244 a queued configuration frame counts its relay once when it settles written', () => {
+  const rig = makeCore()
+  const queued = []
+  rig.frontLeg.writeRaw = (buffer, meta, options = {}) => {
+    const receipt = { channel: 'driver', outcome: 'queued', reason: null }
+    queued.push({ receipt, onSettle: options.onSettle })
+    return [receipt]
+  }
+  rig.backendLeg.deliver({ state: 'configuration', name: 'registry_data', data: {} })
+  rig.frontLeg.loginStart({ name: 'Bafbi', uuid: PLAYER })
+  rig.core.attachConfiguringPlayer({ name: 'Bafbi', uuid: PLAYER })
+  rig.backendLeg.deliver({ state: 'configuration', name: 'select_known_packs', data: {} })
+  assert.ok(queued.length >= 2, 'the cached and live configuration frames were queued')
+  assert.equal(rig.core.metrics.configFramesRelayed, 0, 'nothing written yet counts nothing')
+  for (const item of queued) {
+    item.receipt.outcome = 'written'
+    item.receipt.reason = null
+    item.onSettle(item.receipt)
+    item.onSettle(item.receipt)
+  }
+  assert.equal(rig.core.metrics.configFramesRelayed, queued.length,
+    'each queued frame counted once when its receipt settled written')
+
+  const refusedRig = makeCore()
+  refusedRig.frontLeg.writeRaw = () => [{ channel: 'driver', outcome: 'refused', reason: 'state_mismatch' }]
+  refusedRig.backendLeg.deliver({ state: 'configuration', name: 'registry_data', data: {} })
+  refusedRig.frontLeg.loginStart({ name: 'Bafbi', uuid: PLAYER })
+  refusedRig.core.attachConfiguringPlayer({ name: 'Bafbi', uuid: PLAYER })
+  refusedRig.backendLeg.deliver({ state: 'configuration', name: 'select_known_packs', data: {} })
+  assert.equal(refusedRig.core.metrics.configFramesRelayed, 0,
+    'a refused configuration frame does not count as relayed')
+})
+
+test('#1244 a refused dialog write counts neither a relay nor a re-send', () => {
+  const rig = makeCore()
+  warmACore(rig)
+  rig.frontLeg.loginStart({ name: 'Bafbi', uuid: PLAYER })
+  rig.core.attachPlayer({ name: 'Bafbi', uuid: PLAYER, includeConfig: false })
+  const originalWriteRaw = rig.frontLeg.writeRaw
+  rig.frontLeg.writeRaw = (buffer, meta, options = {}) =>
+    meta?.name === 'show_dialog'
+      ? [{ channel: 'driver', outcome: 'refused', reason: 'socket_ended' }]
+      : originalWriteRaw(buffer, meta, options)
+  rig.backendLeg.deliver({ state: 'play', name: 'show_dialog', buffer: Buffer.from('dialog') })
+  assert.equal(rig.core.metrics.controlDialogsRelayed, 0,
+    'a refused live dialog is not counted as relayed')
+  assert.equal(rig.core.pendingDialog.held, true, 'the dialog stays held for a later client')
+
+  const resend = makeCore()
+  resend.backendLeg.deliver({ state: 'play', name: 'show_dialog', buffer: Buffer.from('held') })
+  resend.frontLeg.loginStart({ name: 'Bafbi', uuid: PLAYER })
+  const originalResendWrite = resend.frontLeg.writeRaw
+  resend.frontLeg.writeRaw = (buffer, meta, options = {}) =>
+    meta?.name === 'show_dialog'
+      ? [{ channel: 'driver', outcome: 'refused', reason: 'socket_ended' }]
+      : originalResendWrite(buffer, meta, options)
+  resend.core.attachPlayer({ name: 'Bafbi', uuid: PLAYER })
+  assert.equal(resend.core.metrics.controlDialogsResent, 0,
+    'a refused re-sent dialog is not counted as sent')
+  assert.equal(resend.core.pendingDialog.held, true, 'the held dialog stays held')
+})
+
 test('#1244 a frame written on one channel and withheld from another counts both outcomes', () => {
   const control = warmRig()
   control.rig.core.attachPlayer({ name: 'Bafbi', uuid: PLAYER })

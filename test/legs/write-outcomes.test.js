@@ -5,7 +5,9 @@
 // The four outcomes go through the same attached channel: one written play frame, one
 // withheld chunk, one refused state mismatch and one configuration frame queued during a
 // round opening. The second case overflows the queue and disposes the connection, proving
-// each queued attempt settles exactly once.
+// each queued attempt settles exactly once. The third gives three channels one throwing
+// writer: every channel still gets a receipt, and the throwing one keeps its channel and
+// error.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import mc from 'minecraft-protocol'
@@ -16,6 +18,7 @@ import { settleUntil } from '../support/settle.js'
 
 const VERSION = '26.1'
 const NAME = 'Probe'
+const WATCHERS = ['WatchOne', 'WatchTwo']
 
 const configWriter = mc.createSerializer({ state: 'configuration', isServer: true, version: VERSION })
 const playWriter = mc.createSerializer({ state: 'play', isServer: true, version: VERSION })
@@ -43,6 +46,7 @@ const LIGHT = {
 async function withDrivingClient (run) {
   const lines = []
   const clientErrors = []
+  const journaled = []
   const leg = createOfflineFrontLeg({
     host: '127.0.0.1',
     port: 0,
@@ -50,7 +54,8 @@ async function withDrivingClient (run) {
     offlineWhitelist: [offlineUuid(NAME)],
     getSnapshotConfig: () => ONE_CONFIG_FRAME,
     wireMode: 'off',
-    log: (event, fields) => lines.push({ event, fields })
+    log: (event, fields) => lines.push({ event, fields }),
+    journal: { frame: record => journaled.push(record) }
   })
   let bot = null
   try {
@@ -67,7 +72,7 @@ async function withDrivingClient (run) {
       () => leg.metrics.attaches === 1 && states.includes('play'),
       'the driver attach'
     )
-    return await run({ leg, bot, lines, clientErrors })
+    return await run({ leg, bot, lines, clientErrors, journaled })
   } finally {
     try { bot?.socket?.destroy() } catch { /* the client was already gone */ }
     await leg.close()
@@ -145,12 +150,110 @@ test('#1244 one attached channel answers written, withheld, refused and queued o
 })
 
 test('#1244 the legacy boolean answer counts only a written outcome', async () => {
-  await withDrivingClient(async ({ leg }) => {
+  await withDrivingClient(async ({ leg, journaled }) => {
+    const journalBefore = journaled.length
     assert.equal(leg.startReconfiguration({ reason: 'test' }).started, true)
-    const answer = leg.writeRaw(FEATURE_FLAGS, { state: 'configuration', name: 'feature_flags' })
-    assert.equal(answer, false, 'a queued frame is not written, so the boolean answer is false')
-    assert.equal(leg.metrics.reconfigurationFramesQueued, 1)
+    const queued = leg.writeRaw(
+      FEATURE_FLAGS,
+      { state: 'configuration', name: 'feature_flags' },
+      { path: 'replay', outcomes: true }
+    )
+    assert.deepEqual(queued, [{ channel: leg.channels[0].id, outcome: 'queued', reason: null }])
+    assert.equal(leg.writeRaw(FEATURE_FLAGS, { state: 'configuration', name: 'feature_flags' }), false,
+      'a queued frame is not written, so the boolean answer is false')
+    assert.equal(leg.metrics.reconfigurationFramesQueued, 2)
+    await settleUntil(() => queued[0].outcome === 'written', 'the queued replay to flush')
+    const replayJournal = journaled.slice(journalBefore)
+      .filter(record => record.name === 'feature_flags' && record.path === 'replay')
+    assert.equal(replayJournal.length, 1, 'the flushed queued frame keeps its delivery path')
   })
+})
+
+test('#1244 one throwing writer keeps its channel and error and every other channel its receipt', async () => {
+  const leg = createOfflineFrontLeg({
+    host: '127.0.0.1',
+    port: 0,
+    version: VERSION,
+    offlineWhitelist: [NAME, ...WATCHERS].map(offlineUuid),
+    configurationBaseline: { version: VERSION, replayFrames: ONE_CONFIG_FRAME },
+    pickerServers: () => ({ source: 'allowed', reason: null, rows: [{ name: 'sky:25565' }] }),
+    getSnapshotConfig: () => ONE_CONFIG_FRAME,
+    wireMode: 'off',
+    log: () => {}
+  })
+  const bots = []
+  try {
+    const { port } = await leg.listen()
+    leg.setLoginStartHandler(({ name }) => ({ allowed: true, picker: name !== NAME }))
+    leg.setCoreAttach(() => ({ attached: true, replayed: 0 }))
+    leg.setSpectateBody(() => ({ watching: true, body: null }))
+    leg.setSpectatorAttach(() => ({ watching: true, frames: 0, replayed: 0 }))
+
+    const driver = mc.createClient({
+      host: '127.0.0.1', port, username: NAME, version: VERSION, auth: 'offline', keepAlive: false
+    })
+    bots.push(driver)
+    const driverStates = []
+    driver.on('state', state => driverStates.push(state))
+    await settleUntil(() => leg.metrics.attaches === 1 && driverStates.includes('play'), 'the driver attach')
+
+    for (const username of WATCHERS) {
+      const watcher = mc.createClient({
+        host: '127.0.0.1', port, username, version: VERSION, auth: 'offline', keepAlive: false
+      })
+      bots.push(watcher)
+      const states = []
+      let dialogs = 0
+      watcher.on('show_dialog', () => { dialogs++ })
+      watcher.on('state', state => states.push(state))
+      await settleUntil(() => dialogs > 0, 'the picker dialog for ' + username)
+      const joinsBefore = leg.metrics.spectatorJoins
+      const landed = leg.spectate({ username, body: null, server: 'sky:25565' })
+      assert.equal(landed.watching, true, 'the spectator lands: ' + String(landed.reason))
+      await settleUntil(
+        () => states.includes('play') && leg.metrics.spectatorJoins === joinsBefore + 1,
+        'the spectator ' + username
+      )
+    }
+    assert.equal(leg.channels.length, 3, 'the driver and two spectators hold three channels')
+    const driverChannel = leg.channels.find(channel => channel.role === 'driver')
+    const spectatorChannels = leg.channels.filter(channel => channel.role === 'spectator')
+    assert.notEqual(driverChannel, undefined)
+    assert.equal(spectatorChannels.length, 2)
+
+    const driverClient = leg.driver
+    assert.equal(typeof driverClient.writeRaw, 'function')
+    driverClient.writeRaw = () => { throw new Error('writer exploded') }
+
+    const outcomes = leg.writeRaw(
+      playFrame('keep_alive', { keepAliveId: 9n }),
+      { state: 'play', name: 'keep_alive' },
+      { outcomes: true }
+    )
+    assert.equal(outcomes.length, 3, 'every selected channel answered a receipt')
+    assert.deepEqual(outcomes[0], {
+      channel: driverChannel.id,
+      outcome: 'refused',
+      reason: 'write_threw',
+      error: 'writer exploded'
+    })
+    assert.deepEqual(
+      outcomes.slice(1).map(outcome => ({
+        channel: outcome.channel,
+        outcome: outcome.outcome,
+        reason: outcome.reason
+      })),
+      spectatorChannels
+        .map(channel => channel.id)
+        .map(channel => ({ channel, outcome: 'written', reason: null })),
+      'the two channels after the throw still got their written receipts'
+    )
+  } finally {
+    for (const bot of bots) {
+      try { bot.socket?.destroy() } catch { /* the client was already gone */ }
+    }
+    await leg.close()
+  }
 })
 
 test('#1244 every queued attempt settles once on overflow and on disposal', async () => {

@@ -45,8 +45,10 @@ export const WRITE_OUTCOMES = Object.freeze({
 
 // #1244: the one shape of one selected channel's receipt: the channel id, the
 // outcome word, and the reason where one applies.
-export function writeOutcome (channel, outcome, reason = null) {
-  return { channel: channel ?? null, outcome, reason: reason ?? null }
+export function writeOutcome (channel, outcome, reason = null, error = null) {
+  const record = { channel: channel ?? null, outcome, reason: reason ?? null }
+  if (error !== null) record.error = error
+  return record
 }
 
 const ROLES = new Set(Object.values(CHANNEL_ROLES))
