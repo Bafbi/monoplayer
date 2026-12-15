@@ -2,7 +2,7 @@
 // One-process syntax check for the lint rung (#1280). The old stage spawned one
 // `node --check` per file. Passing several files to one `node --check` invocation
 // checks only the first, so this tool walks the same `src`, `test` and `tools`
-// trees and parses every .js, .mjs and .cjs file in one Node process.
+// trees and parses every .js, .mjs and .cjs entry in one Node process.
 //
 // ESM uses vm.SourceTextModule and CJS uses vm.compileFunction, so both module
 // systems keep the parse behaviour Node gives them: a .mjs file is a module, a
@@ -45,13 +45,18 @@ function moduleTypeOf (file) {
 
 function filesUnder (root) {
   const found = []
-  if (!fs.existsSync(root)) return found
+  if (!fs.existsSync(root)) throw new Error('path does not exist: ' + root)
   const stat = fs.statSync(root)
   if (stat.isFile()) return SOURCE.test(root) ? [root] : found
   for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
     const name = path.join(root, entry.name)
     if (entry.isDirectory()) found.push(...filesUnder(name))
-    else if (entry.isFile() && SOURCE.test(entry.name)) found.push(name)
+    else if (SOURCE.test(entry.name)) {
+      // find listed a symlinked .js entry too; follow it to a file, but keep
+      // find's rule of not descending a symlinked directory.
+      const target = fs.statSync(name, { throwIfNoEntry: false })
+      if (target?.isFile()) found.push(name)
+    }
   }
   return found
 }
@@ -86,7 +91,13 @@ function checkSyntax (roots) {
 
 function main (argv = []) {
   const roots = argv.length > 0 ? argv : DEFAULT_ROOTS
-  const { errors } = checkSyntax(roots)
+  let errors
+  try {
+    errors = checkSyntax(roots).errors
+  } catch (error) {
+    process.stderr.write(String(error?.message ?? error) + '\n')
+    return 1
+  }
   for (const { file, message } of errors) process.stderr.write(file + ': ' + message + '\n')
   return errors.length === 0 ? 0 : 1
 }

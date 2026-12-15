@@ -75,10 +75,6 @@ const MAIN_VIEW_CENTRE = Object.freeze({ chunkX: 0, chunkZ: 0 })
 // clock, so the assertion waits one window plus a margin rather than racing a bound it cannot
 // see. The margin is for the platform's timer, not for the product.
 const MOVE_WINDOW_WAIT_MS = MOVE_INTERVAL_MS + 40
-// #1280: a rig waits for the warm marker by polling the cache. The production
-// default is 1000 ms and stays pinned by test/service/readiness.test.js; the
-// rung only waits for its own fake backend, so it polls every 25 ms.
-const READY_POLL_MS = 25
 const DEFAULT_REPORT = '.reports/loopback-report.json'
 // #618: two accounts' own skins, distinct in every field, for the one assertion that reads
 // a spectator's socket for both. The puppet's is what a backend's own `player_info` says
@@ -558,7 +554,6 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     const wire = createWireChecker({ version: VERSION })
     const main = await createRig({
       name: 'core',
-      readyPollMs: READY_POLL_MS,
       log,
       logs,
       // A cap the protocol library never sends by default (10), so O26 proves the
@@ -1262,7 +1257,6 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     let commandsReconnecting = false
     const commands = await createRig({
       name: 'commandsCore',
-      readyPollMs: READY_POLL_MS,
       log,
       logs,
       config: loadConfig({ ...config, chat: 'commands' }),
@@ -1964,7 +1958,6 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     let seamlessReconnecting = false
     const seamless = await createRig({
       name: 'seamlessCore',
-      readyPollMs: READY_POLL_MS,
       log,
       logs,
       config: loadConfig({
@@ -2659,7 +2652,6 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     // spawn, because both leave a metadata entry with no spawn beside it.
     const attach = await createRig({
       name: 'attachCore',
-      readyPollMs: READY_POLL_MS,
       log,
       logs,
       config: ({ base }) => loadConfig({
@@ -2784,7 +2776,6 @@ export async function runLoopback (argv = process.argv.slice(2)) {
       const entityAttaches = []
       entityRig = await createRig({
         name: 'core',
-        readyPollMs: READY_POLL_MS,
         log,
         logs,
           config: ({ base }) => loadConfig({
@@ -3123,7 +3114,6 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     })
     const control = await createRig({
       name: 'controlCore',
-      readyPollMs: READY_POLL_MS,
       log,
       logs,
       // A fresh document, not a spread of `config`: this rig's whitelist is the

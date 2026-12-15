@@ -16,7 +16,7 @@
 //   the lease's name     the defaults at the top of scripts/online-cluster.sh
 //   the entry's shape    GLOSSARY.md's own entries: a heading, one line, _Avoid_
 //
-// What is compared is names, and one word read out of a sentence: "card". No other
+// What is compared is names, and one word read out of the entry: "card". No other
 // part of a sentence is parsed, because a guard that read English would be a guard
 // that lies about what it checked. What the panel shows, and when, is driven through
 // the routes by test/panel/, and the runbook is docs/panel.md.

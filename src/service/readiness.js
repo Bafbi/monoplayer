@@ -57,8 +57,8 @@ export function forceWarm ({ cache, session, marker = WARM_FALLBACK_MARKER } = {
 
 // The wait between two reads of the cache. A caller may inject the sleep, so a
 // test can take the loop's second pass, and the branch that re-polls, with no
-// timer (#110), or pass a shorter pollMs for a test rig (#1280). The production
-// default is a real 1 s, pinned by test/service/readiness.test.js.
+// timer (#110), or pass a shorter pollMs for a test rig (#1280). The default is
+// the production 1 s, pinned by test/service/readiness.test.js.
 const defaultPollSleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 export async function waitForReady ({
