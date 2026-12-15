@@ -106,7 +106,7 @@ import { bumpBounded } from '../core/bounded-counter.js'
 import { viewSquareHolds } from '../core/client-settings.js'
 import { frameHeader } from '../core/frame-header.js'
 import { CLAIM_REFUSAL, createClaims } from '../core/claims.js'
-import { CHANNEL_ROLES, channelIdentity, createChannels, stampIdentity } from '../core/channels.js'
+import { CHANNEL_ROLES, WRITE_OUTCOMES, channelIdentity, createChannels, stampIdentity } from '../core/channels.js'
 import { CHAT_MODES, clientboundPolicy, mayCrossToFront } from '../core/clientbound-policy.js'
 import { isPoseFrame } from '../core/relay.js'
 import { createPreAuthWindow } from '../core/preauth-window.js'
@@ -1037,7 +1037,7 @@ function createFrontLeg ({
   // cannot disagree about how many refusals there were. #616: the disconnect's own
   // number is written by that same helper, so a refusing branch has one place to
   // count and not two numbers it must remember.
-  const metrics = { denied: 0, libraryLoginRefused: 0, libraryLoginRefusedByReason: {}, sessionVerificationRefused: 0, allowed: 0, attaches: 0, pickers: 0, pickerPicks: 0, pickerServerDialogs: 0, pickerVerbs: 0, pickerClaims: 0, pickerRefusals: 0, pickerRefusalsByReason: {}, pickerDisconnects: 0, pickerDisconnectsRefused: 0, claimLandings: 0, claimLanded: 0, claimRestored: 0, policyRefused: 0, stateRefused: 0, configFramesAfterFinish: 0, playFramesDuringRoundOpening: 0, clientboundSocketClosed: 0, clientboundMetaMissing: 0, reconfigurations: 0, reconfigured: 0, reconfigurationFramesFlushed: 0, reconfigurationFramesDropped: 0, pickerKeepAlives: 0, preAuthRefused: 0, channelRefused: 0, spectateLandings: 0, spectatorJoins: 0, spectatorFramesUsed: 0, spectatorFramesDropped: 0, spectatorSettings: 0, spectatorModeWithheld: 0, spectatorScreenWithheld: 0, clientViewWithheld: 0, clientWithheldByName: {}, spectatorDroppedByName: {} }
+  const metrics = { denied: 0, libraryLoginRefused: 0, libraryLoginRefusedByReason: {}, sessionVerificationRefused: 0, allowed: 0, attaches: 0, pickers: 0, pickerPicks: 0, pickerServerDialogs: 0, pickerVerbs: 0, pickerClaims: 0, pickerRefusals: 0, pickerRefusalsByReason: {}, pickerDisconnects: 0, pickerDisconnectsRefused: 0, claimLandings: 0, claimLanded: 0, claimRestored: 0, policyRefused: 0, stateRefused: 0, configFramesAfterFinish: 0, playFramesDuringRoundOpening: 0, clientboundSocketClosed: 0, clientboundMetaMissing: 0, reconfigurations: 0, reconfigured: 0, reconfigurationFramesQueued: 0, reconfigurationFramesFlushed: 0, reconfigurationFramesDropped: 0, pickerKeepAlives: 0, preAuthRefused: 0, channelRefused: 0, spectateLandings: 0, spectatorJoins: 0, spectatorFramesUsed: 0, spectatorFramesDropped: 0, spectatorSettings: 0, spectatorModeWithheld: 0, spectatorScreenWithheld: 0, clientViewWithheld: 0, clientWithheldByName: {}, spectatorDroppedByName: {} }
   const clients = new Map() // Client -> { interceptor, channel, picker, loginAt, endRequested, pendingReconfiguration, reconfiguring }
   // #269: the channels this leg delivers through (src/core/channels.js). A channel
   // is one connection's delivery of one body: its role, what it has been sent, and
@@ -1594,14 +1594,22 @@ function createFrontLeg ({
     return typeof id === 'string' ? clientByChannel.get(id) ?? null : null
   }
 
+  // #1244: one outcome per selected channel. The answer is written, queued,
+  // withheld or refused, with the reason where it applies; a caller that counts
+  // deliveries reads the outcomes rather than a single boolean that collapsed them.
+  function writeResult (client, outcome, reason = null) {
+    const held = channelFor(client)
+    return { channel: held === null ? null : held.id, outcome, reason }
+  }
+
+  function writeAccepted (result) {
+    return result?.outcome === WRITE_OUTCOMES.WRITTEN || result?.outcome === WRITE_OUTCOMES.QUEUED
+  }
+
   // One clientbound write, to every channel on the body or to one of them. The two
-  // callers differ only in what they hand a client, so the addressing, the count of
-  // deliveries, and the one decision about what a channel may be shown live here
+  // callers differ only in what they hand a client, so the addressing, the outcome of
+  // each delivery, and the one decision about what a channel may be shown live here
   // (#269, #1014).
-  //
-  // The answer is how many sockets the frame reached, so a frame this leg withheld and
-  // a frame a writer refused both answer zero: neither reached one, and a caller that
-  // counted them apart would be counting the leg's reasons in two places.
   //
   // #1143: `state` rides along so a frame the leg withholds is journaled with the protocol
   // state it belonged to. The two funnels know it — the raw path from the meta, the packet
@@ -1610,25 +1618,26 @@ function createFrontLeg ({
   // written with the channel it fell on.
   function deliverEach (channel, deliver, { name = null, buffer = null, state = null } = {}) {
     // #1040: the header is read once for every channel this frame goes to, and the square
-    // is recorded only for a channel whose socket took the frame. A statement a client
-    // never read is not one it keeps, and a leg that recorded it would judge the next
-    // chunk by a square its client does not hold, which withholds a frame the client would
-    // have kept.
+    // is recorded only for a channel whose outcome is written. A statement a client never
+    // read is not one it keeps, and a leg that recorded it would judge the next chunk by a
+    // square its client does not hold, which withholds a frame the client would have kept.
     const header = frameHeader(name, buffer)
+    const outcomes = []
     if (channel !== null) {
       const client = clientOfChannel(channel)
-      if (client === null) return 0
+      if (client === null) return outcomes
       const held = channels.of(channel)
       const withheld = bodyFrameWithheld({ role: held?.role ?? null, view: held?.view ?? null, name, header, single: true })
       if (withheld !== null) {
         journalWrite(client, { state, name, buffer, withheld })
-        return 0
+        outcomes.push({ channel, outcome: WRITE_OUTCOMES.WITHHELD, reason: withheld })
+        return outcomes
       }
-      if (!deliver(client)) return 0
-      noteSquare(channel, header)
-      return 1
+      const result = deliver(client)
+      if (result.outcome === WRITE_OUTCOMES.WRITTEN) noteSquare(channel, header)
+      outcomes.push(result)
+      return outcomes
     }
-    let sent = 0
     for (const target of deliveryTargets()) {
       // #1127: the square the decision reads is the one on the channel view this loop
       // already holds, so a chunk frame costs no second read of the registry. A frame that
@@ -1637,13 +1646,14 @@ function createFrontLeg ({
       const withheld = bodyFrameWithheld({ role: target.channel.role, view: target.channel.view, name, header })
       if (withheld !== null) {
         journalWrite(target.client, { state, name, buffer, withheld })
+        outcomes.push({ channel: target.channel.id, outcome: WRITE_OUTCOMES.WITHHELD, reason: withheld })
         continue
       }
-      if (!deliver(target.client)) continue
-      noteSquare(target.channel.id, header)
-      sent++
+      const result = deliver(target.client)
+      if (result.outcome === WRITE_OUTCOMES.WRITTEN) noteSquare(target.channel.id, header)
+      outcomes.push(result)
     }
-    return sent
+    return outcomes
   }
 
   // #1014, #1040: what a channel may be shown, in one table, one reason each.
@@ -1906,7 +1916,7 @@ function createFrontLeg ({
       // #1143: the third argument is the addressing bag, and the path rides in it: the
       // replay the interceptor writes is the cache's, and the picker's recording is the
       // proxy's own, so the journal knows which of the two it is recording.
-      writeRaw: (buffer, meta, options) => writeRawTo(client, buffer, meta, options?.path ?? null),
+      writeRaw: (buffer, meta, options) => writeAccepted(writeRawTo(client, buffer, meta, options?.path ?? null)),
       isConfigurationState: () => client.state === 'configuration',
       cachedConfigFrames,
       // #16: the client can parse a configuration frame from here on. The core
@@ -2090,7 +2100,7 @@ function createFrontLeg ({
     // for the caller they have. This one has to guard it for the caller it does not.
     let written = false
     try {
-      written = writeRawTo(client, encoded.buffer, { state: 'configuration', name: 'keep_alive' }, 'synth')
+      written = writeAccepted(writeRawTo(client, encoded.buffer, { state: 'configuration', name: 'keep_alive' }, 'synth'))
     } catch (error) {
       record(client, 'pickerKeepAliveFailed', { state: 'configuration', error: String(error?.message ?? error).slice(0, 200) })
       clearPickerKeepAlive(client)
@@ -2168,7 +2178,7 @@ function createFrontLeg ({
       // reader that no backend sent this dialog, which is the difference between a lane
       // serving its own picker and a lane relaying a server's.
       try {
-        written = writeRawTo(client, encoded.buffer, { state: 'configuration', name: 'show_dialog' }, 'synth')
+        written = writeAccepted(writeRawTo(client, encoded.buffer, { state: 'configuration', name: 'show_dialog' }, 'synth'))
       } catch (thrown) {
         error = String(thrown?.message ?? thrown).slice(0, 200)
       }
@@ -2282,7 +2292,7 @@ function createFrontLeg ({
     } else {
       try {
         // #1143: the leg's own dialog, as the picker's is.
-        written = writeRawTo(client, encoded.buffer, { state: 'configuration', name: 'show_dialog' }, 'synth')
+        written = writeAccepted(writeRawTo(client, encoded.buffer, { state: 'configuration', name: 'show_dialog' }, 'synth'))
       } catch (thrown) {
         error = String(thrown?.message ?? thrown).slice(0, 200)
       }
@@ -2724,7 +2734,7 @@ function createFrontLeg ({
     for (const frame of frames) {
       // #1143: a body's cached configuration, written into a client mid-phase: the cache
       // held the bytes, so it is a replay and keeps its body.
-      if (writeRawTo(client, frame.buffer, { state: 'configuration', name: frame.name }, 'replay')) written++
+      if (writeAccepted(writeRawTo(client, frame.buffer, { state: 'configuration', name: frame.name }, 'replay'))) written++
     }
     return { frames: frames.length, written }
   }
@@ -3125,6 +3135,8 @@ function createFrontLeg ({
     client.on('end', reason => {
       // #1205: the picker's keep-alive ends with the connection it was written to.
       clearPickerKeepAlive(client)
+      // #1244: a queued attempt on a connection that ends settles once as disposed.
+      disposePendingReconfiguration(client, 'disposed')
       // #267: the claim is held by the connection that made it, so it ends with the
       // connection. A client that never claimed releases nothing.
       const released = claims.release(holderIds.get(client))
@@ -3214,6 +3226,32 @@ function createFrontLeg ({
     })
   }
 
+  // #1244: one queued attempt, settled exactly once when it is written, dropped by
+  // the queue bound, or disposed with the connection. The receipt the write returned
+  // is the same object, so a caller holding it sees the settlement.
+  function settleQueuedReconfiguration (entry, outcome, reason = null) {
+    if (entry === null || entry.settled === true) return false
+    entry.settled = true
+    entry.receipt.outcome = outcome
+    entry.receipt.reason = reason
+    if (outcome === WRITE_OUTCOMES.WRITTEN) metrics.reconfigurationFramesFlushed++
+    else metrics.reconfigurationFramesDropped++
+    return true
+  }
+
+  function disposePendingReconfiguration (client, reason = 'disposed') {
+    const held = clients.get(client)
+    const pending = held?.pendingReconfiguration
+    if (!pending) return 0
+    held.pendingReconfiguration = null
+    let settled = 0
+    for (const entry of pending.frames) {
+      if (settleQueuedReconfiguration(entry, WRITE_OUTCOMES.REFUSED, reason)) settled++
+    }
+    pending.frames.length = 0
+    return settled
+  }
+
   // #22: ask the attached client to re-enter configuration on the connection
   // it already holds. The proxy writes its own start_configuration (the backend
   // frame of the same name never crosses: it would move the human as their own
@@ -3269,22 +3307,43 @@ function createFrontLeg ({
       client.state = 'configuration'
     } catch (error) {
       record(client, 'frontReconfigureStateFailed', { error: String(error?.message ?? error).slice(0, 200) })
+      for (const entry of pending.frames) {
+        settleQueuedReconfiguration(entry, WRITE_OUTCOMES.REFUSED, 'state_failed')
+      }
+      pending.frames.length = 0
       return { acknowledged: false }
     }
     ctx.reconfiguring = true
     // #602: the flush is the same write the hold took, so it is the same funnel. A held
     // finish closes the phase where it is written, which is #541's fact and not this
-    // function's to restate.
-    for (const frame of pending.frames) {
-      writeRawTo(client, frame.buffer, frame.meta)
+    // function's to restate. #1244: each queued attempt settles once from the flush's
+    // outcome, and only a written outcome advances the channel record and its square.
+    let flushed = 0
+    for (const entry of pending.frames) {
+      let result
+      try {
+        result = writeRawTo(client, entry.buffer, entry.meta)
+      } catch (error) {
+        result = writeResult(client, WRITE_OUTCOMES.REFUSED, 'write_threw')
+        record(client, 'frontReconfigurationFlushFailed', {
+          name: entry.meta?.name ?? null,
+          error: String(error?.message ?? error).slice(0, 200)
+        })
+      }
+      if (result.outcome === WRITE_OUTCOMES.WRITTEN) {
+        noteSquare(channelFor(client)?.id ?? null, frameHeader(entry.meta?.name ?? null, entry.buffer))
+        flushed++
+      }
+      settleQueuedReconfiguration(entry, result.outcome === WRITE_OUTCOMES.WRITTEN
+        ? WRITE_OUTCOMES.WRITTEN
+        : WRITE_OUTCOMES.REFUSED, result.reason ?? null)
     }
-    metrics.reconfigurationFramesFlushed += pending.frames.length
     record(client, 'frontReconfigurationAcknowledged', {
       username: client.username ?? null,
-      flushedFrames: pending.frames.length,
+      flushedFrames: flushed,
       droppedFrames: pending.dropped
     })
-    return { acknowledged: true, flushed: pending.frames.length }
+    return { acknowledged: true, flushed }
   }
 
   // --- #269: delivery, one channel at a time ---
@@ -3330,10 +3389,10 @@ function createFrontLeg ({
   // refused the frame and cannot say a fourth.
   function refuseClosedSocket (client, { path = 'raw', name = null, state = null } = {}) {
     const reason = closedSocketReason(client, path)
-    if (reason === null) return false
+    if (reason === null) return null
     metrics.clientboundSocketClosed++
     record(client, 'clientboundSocketClosed', { name, state, path, reason })
-    return true
+    return reason
   }
 
   // #1151: a raw write says what it wrote. Every per-frame check on this path reads the meta,
@@ -3368,17 +3427,24 @@ function createFrontLeg ({
   // belongs to a configuration phase is encoded and written through writeRawTo, where the
   // wire check sees it (sendServerDialog, and sendPickerDialog before it).
   function writePacketTo (client, name, packet) {
-    if (!client || typeof client.write !== 'function') return false
+    if (!client || typeof client.write !== 'function') {
+      return { channel: null, outcome: WRITE_OUTCOMES.REFUSED, reason: 'no_client' }
+    }
     // The state the client would read this frame in, before the library picks a table for
     // it. A refusal here is a frame that never reaches the wire, counted and named.
-    if (refuseStateMismatch(client, { state: PACKET_PATH_STATE, name })) return false
+    if (refuseStateMismatch(client, { state: PACKET_PATH_STATE, name })) {
+      return writeResult(client, WRITE_OUTCOMES.REFUSED, 'state_mismatch')
+    }
     // #820: and the socket it would go to. The library answers nothing when it drops the
     // frame, so this is the only moment the leg can learn that it did. The synthesized
     // position is the replay frame this path carries, and #717's `refused` counts it.
-    if (refuseClosedSocket(client, { path: 'packet', name, state: PACKET_PATH_STATE })) return false
+    const closed = refuseClosedSocket(client, { path: 'packet', name, state: PACKET_PATH_STATE })
+    if (closed !== null) return writeResult(client, WRITE_OUTCOMES.REFUSED, closed)
     // #541: the interceptor answers false for a frame it dropped, and a frame
     // that never reached the wire is not a frame the channel was delivered.
-    if (client.write(name, packet) === false) return false
+    if (client.write(name, packet) === false) {
+      return writeResult(client, WRITE_OUTCOMES.REFUSED, 'writer_refused')
+    }
     // #417: no length, because this path holds a packet object and the library
     // serializes it. The frames it carries are the synthesized position, the skin
     // and a notice: a fixed handful per connection, and the one gap in a channel's
@@ -3388,7 +3454,7 @@ function createFrontLeg ({
     // record says `synth` without asking the meta. The state is the one this path writes in,
     // and there is no buffer to record: the library serializes it.
     noteDelivered(client, { state: PACKET_PATH_STATE, name }, { path: 'synth' })
-    return true
+    return writeResult(client, WRITE_OUTCOMES.WRITTEN)
   }
 
   // One frame, to one client. Everything on this path is per socket: the clientbound
@@ -3409,11 +3475,13 @@ function createFrontLeg ({
   // the meta alone (`meta.replay`, #1138). A caller that names no path is relaying the backend's
   // frame, which is the ordinary case and the one `deliveryPath` answers by default.
   function writeRawTo (client, buffer, meta, path = null) {
-    if (!client) return false
+    if (!client) return { channel: null, outcome: WRITE_OUTCOMES.REFUSED, reason: 'no_client' }
     // #1151: the meta is required, and it is the first question the funnel asks. It sits above
     // the policy gate because that gate is the first check the meta feeds, and a write refused
     // here must not be answered by a check reading a state it never had.
-    if (refuseMissingMeta(client, meta ?? {})) return false
+    if (refuseMissingMeta(client, meta ?? {})) {
+      return writeResult(client, WRITE_OUTCOMES.REFUSED, 'missing_meta')
+    }
     // Last-write check: even if the core router regresses, a frame the
     // clientbound policy blocks never reaches the client. The cache and
     // router already drop these; this is the independent backstop. It takes
@@ -3434,7 +3502,7 @@ function createFrontLeg ({
           decision: policy.decision,
           unknown: policy.unknown === true
         })
-        return false
+        return writeResult(client, WRITE_OUTCOMES.REFUSED, 'policy_' + policy.decision)
       }
     }
     // #22: the reconfiguration is waiting for the client's play-state
@@ -3442,25 +3510,30 @@ function createFrontLeg ({
     // frame before that, so hold them in order and flush them on the ack.
     const pending = clients.get(client)?.pendingReconfiguration
     if (pending && client.state === 'play' && meta?.state === 'configuration') {
-      pending.frames.push({ buffer, meta })
+      const receipt = writeResult(client, WRITE_OUTCOMES.QUEUED)
+      const entry = { buffer, meta, receipt, settled: false }
+      pending.frames.push(entry)
+      metrics.reconfigurationFramesQueued++
       while (pending.frames.length > MAX_PENDING_RECONFIGURATION_FRAMES) {
         // Drop the newest: the earliest frames carry the registries the rest
         // of the round depends on. A queue this deep means the client never
         // acknowledged, and the core's configuration deadline ends the round.
-        pending.frames.pop()
+        const dropped = pending.frames.pop()
         pending.dropped++
-        metrics.reconfigurationFramesDropped++
+        settleQueuedReconfiguration(dropped, WRITE_OUTCOMES.REFUSED, 'queue_overflow')
       }
       if (pending.dropped > 0 && !pending.overflowLogged) {
         pending.overflowLogged = true
         record(client, 'frontReconfigurationOverflow', { dropped: pending.dropped })
       }
-      return true
+      return receipt
     }
     // #16: a relayed frame must reach the client in a state it can parse. A
     // configuration frame written while the client is still in login is read
     // as a login packet, which kills the connection. Refuse and log instead.
-    if (refuseStateMismatch(client, meta ?? {})) return false
+    if (refuseStateMismatch(client, meta ?? {})) {
+      return writeResult(client, WRITE_OUTCOMES.REFUSED, 'state_mismatch')
+    }
     // #599: this phase's finish is on the wire, so the client reads play from here and
     // a configuration frame arriving now is another packet's id with the rest of its
     // bytes left over (#541 read 9 bytes as `acknowledge_player_digging`). The leg's own
@@ -3469,7 +3542,7 @@ function createFrontLeg ({
     // this way; this is the same rule for every writer that comes here.
     if (clients.get(client)?.interceptor?.refusesAfterFinish?.({ state: meta?.state ?? null }) === true) {
       recordAfterFinishDrop(client, { name: meta?.name ?? null, state: meta?.state ?? null })
-      return false
+      return writeResult(client, WRITE_OUTCOMES.REFUSED, 'config_after_finish')
     }
     // #969: and the same rule for the round's other half, asked here rather than stated
     // again. A play frame offered while the round is opening is one the client reads in
@@ -3478,12 +3551,13 @@ function createFrontLeg ({
     // relay through the round (canRelayPlay), so this is the backstop and not the path.
     if (clients.get(client)?.interceptor?.refusesWhileRoundOpening?.({ state: meta?.state ?? null }) === true) {
       recordRoundOpeningDrop(client, { name: meta?.name ?? null })
-      return false
+      return writeResult(client, WRITE_OUTCOMES.REFUSED, 'play_during_round_opening')
     }
     // #820: the socket itself, before the frame is handed to a writer that answers nothing
     // when it drops one. A closed socket is not a question the wire check has an opinion
     // about, so it is asked here with the leg's other per-socket rules.
-    if (refuseClosedSocket(client, { path: 'raw', name: meta?.name ?? null, state: meta?.state ?? null })) return false
+    const closed = refuseClosedSocket(client, { path: 'raw', name: meta?.name ?? null, state: meta?.state ?? null })
+    if (closed !== null) return writeResult(client, WRITE_OUTCOMES.REFUSED, closed)
     // #16: the core's own finish_configuration ends the client's
     // configuration phase. The interceptor must drop the library's deferred
     // finish so the client never sees two of them.
@@ -3496,16 +3570,16 @@ function createFrontLeg ({
     const sent = emitCheckedRaw({ client, buffer, meta, wireCheck, wireMode, stats: wireStats, log: recordFor(client) })
     if (sent) {
       noteDelivered(client, meta, { bytes: buffer.length, buffer, path })
-    } else {
-      // #749: the check's own rule ended this client, with `wire_reject` and before
-      // anything else on this path could speak. That end goes on the connection's own
-      // record, because the caller that wrote the frame is about to end the same client
-      // for its own reason and has no other way to know. `endConfiguration` is that
-      // caller, and it is where the second end was.
-      const ctx = clients.get(client)
-      if (ctx) ctx.endRequested = true
+      return writeResult(client, WRITE_OUTCOMES.WRITTEN)
     }
-    return sent
+    // #749: the check's own rule ended this client, with `wire_reject` and before
+    // anything else on this path could speak. That end goes on the connection's own
+    // record, because the caller that wrote the frame is about to end the same client
+    // for its own reason and has no other way to know. `endConfiguration` is that
+    // caller, and it is where the second end was.
+    const ctx = clients.get(client)
+    if (ctx) ctx.endRequested = true
+    return writeResult(client, WRITE_OUTCOMES.REFUSED, 'wire_rejected')
   }
 
   // #918: sealed at the one return that hands a front leg out, real or offline (both build
@@ -3571,26 +3645,31 @@ function createFrontLeg ({
     // #269: a clientbound write goes to the body's channels: its driver, and every
     // spectator watching that body. `channel` addresses one of them, which is what a
     // spectator's own replay uses so the driver is never handed it twice.
-    write (name, packet, { channel = null } = {}) {
+    write (name, packet, { channel = null, outcomes = false } = {}) {
       // #1143: no path option, because there is nothing to declare: every packet object this
       // path carries is the proxy's own, and `writePacketTo` says `synth` at the record.
-      return deliverEach(channel, client => writePacketTo(client, name, packet), {
+      // #1244: `outcomes` asks for one receipt per selected channel; the default keeps the
+      // boolean answer the rung and old callers read.
+      const answer = deliverEach(channel, client => writePacketTo(client, name, packet), {
         name,
         state: PACKET_PATH_STATE
-      }) > 0
+      })
+      return outcomes ? answer : answer.some(writeAccepted)
     },
-    writeRaw (buffer, meta, { channel = null, path = null } = {}) {
-      return deliverEach(channel, client => writeRawTo(client, buffer, meta, path), {
+    writeRaw (buffer, meta, { channel = null, path = null, outcomes = false } = {}) {
+      const answer = deliverEach(channel, client => writeRawTo(client, buffer, meta, path), {
         name: meta?.name ?? null,
         buffer,
         state: meta?.state ?? null
-      }) > 0
+      })
+      return outcomes ? answer : answer.some(writeAccepted)
     },
     end (reason) {
       // A body that ends ends every channel watching it: the driver and its
       // spectators hold connections to a body that is gone.
       for (const channel of channels.snapshot()) {
         const client = clientOfChannel(channel.id)
+        disposePendingReconfiguration(client, 'disposed')
         try { client?.end(reason) } catch { /* client already gone */ }
       }
     },
@@ -3649,6 +3728,7 @@ function createFrontLeg ({
         for (const timer of pickerKeepAliveTimers.values()) clearInterval(timer)
         pickerKeepAliveTimers.clear()
         if (!current) { resolve(); return }
+        for (const client of clients.keys()) disposePendingReconfiguration(client, 'disposed')
         for (const client of Object.values(current.clients ?? {})) {
           try { client.socket?.destroy() } catch { /* already gone */ }
         }
