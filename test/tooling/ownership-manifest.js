@@ -4,12 +4,13 @@
 // Each row names an operation, its sole owner module, and the handles the owner
 // performs it through today. A later seam tightens the table as ownership moves.
 //
-// The boundary rule reads the AST and the scope graph ESLint builds. Named and
-// aliased imports resolve back to the owner module. Local aliases resolve to
-// their imported binding. Variables created by a manifest factory carry that
-// factory's origin, so a renamed factory or receiver still resolves. The rule
-// reports a call, write or mutation outside the owner. The message names the
-// file and the operation.
+// The boundary rule reads the AST and the scope graph ESLint builds. It reports
+// calls, writes and mutations outside the owner, and it defaults to refusing
+// references to guarded operation symbols, guarded factories and guarded
+// Reflect/Object helpers. A direct call or a direct property of an approved
+// handle is the narrow allowance; aliases, wrappers, spreads, .call/.apply/.bind,
+// computed access and multi-valued expressions are findings by construction.
+// The message names the file and the operation.
 //
 // Plain symbols are exports of the owner module that another module can import.
 // An origin names an object a factory exports. Methods of that origin reach the
@@ -21,9 +22,9 @@
 // the exclusions listed below.
 //
 // The limit is intra-file. The rule cannot know the origin of an object handed
-// in as a parameter without interprocedural analysis. Computed property access
-// and computed destructuring resolve when the key is static and fail closed on
-// a known origin or namespace otherwise.
+// in as a parameter without interprocedural analysis. Computed access and
+// destructuring still resolve when the key is static; an unresolved key fails
+// closed on a known origin, namespace or guarded built-in.
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -725,10 +726,7 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
         if (expression.type === 'ChainExpression') return originsInValue(expression.expression, seen)
         if (expression.type === 'Identifier') {
           const origin = originOfExpression(expression)
-          if (origin !== null) {
-            origins.add(origin)
-            return origins
-          }
+          if (origin !== null) origins.add(origin)
           const variable = variableFor(expression)
           if (variable === null || seen.has(variable)) return origins
           const nextSeen = new Set(seen)
@@ -800,11 +798,11 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
 
       const originMember = node => {
         if (node?.type !== 'MemberExpression' || node.computed || node.property.type !== 'Identifier') return null
-        const origin = originOfExpression(node.object)
-        if (origin === null) return null
-        const def = originDefFor(origin, node.property.name)
-        if (def === null) return null
-        return { def, method: node.property.name }
+        for (const origin of originsInValue(node.object)) {
+          const def = originDefFor(origin, node.property.name)
+          if (def !== null) return { def, method: node.property.name }
+        }
+        return null
       }
 
       const originMethodOfVariable = (variable, seen = new Set()) => {
@@ -1221,6 +1219,35 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
         return guardedEntriesFromExpressions(args)
       }
 
+      const guardedHelperKeys = new Map([
+        ['Object', new Set(['assign', 'defineProperty', 'defineProperties'])],
+        ['Reflect', new Set(['set', 'defineProperty'])]
+      ])
+
+      const isDirectGlobalBuiltinIdentifier = (node, name) => {
+        if (node?.type !== 'Identifier' || node.name !== name) return false
+        const variable = variableFor(node)
+        return variable === null || variable.defs.length === 0
+      }
+
+      const isDirectCallCallee = node =>
+        node?.parent?.type === 'CallExpression' && node.parent.callee === node
+
+      const isDirectFactoryCall = node =>
+        isDirectCallCallee(node) &&
+        !node.parent.arguments.some(arg => arg.type === 'SpreadElement')
+
+      const helperReferenceEntries = node => {
+        let current = node
+        while (current.parent && current.parent.type !== 'CallExpression') {
+          current = current.parent
+        }
+        const expressions = current.parent?.type === 'CallExpression'
+          ? current.parent.arguments
+          : []
+        return guardedEntriesFromExpressions(expressions)
+      }
+
       const reportOrigin = (node, verb) => {
         const member = originMember(node)
         if (member === null || file === member.def.entry.owner) return
@@ -1235,13 +1262,54 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
       return {
         MemberExpression (node) {
           const key = memberKey(node)
+          const objectNames = builtinObjectNamesOfExpression(node.object)
+          if (objectNames.size > 0) {
+            let isHelper = node.computed
+            let directName = null
+            if (!node.computed && key !== null) {
+              for (const objectName of objectNames) {
+                if (guardedHelperKeys.get(objectName)?.has(key) === true) {
+                  isHelper = true
+                  if (isDirectGlobalBuiltinIdentifier(node.object, objectName)) {
+                    directName = objectName
+                  }
+                }
+              }
+            }
+            if (isHelper) {
+              const directAllowed = !node.computed && directName !== null &&
+                isDirectFactoryCall(node) &&
+                guardedHelperKeys.get(directName)?.has(key) === true
+              if (!directAllowed) {
+                const verb = useVerb(node) ?? 'references'
+                for (const item of helperReferenceEntries(node)) {
+                  if (file !== item.entry.owner) {
+                    report(node, item.entry, item.symbol, verb)
+                  }
+                }
+              }
+            }
+          }
           const namespace = namespaceMember(node.object)
           if (namespace !== null) {
             const verb = useVerb(node)
             if (!node.computed) {
-              if (verb === null || key === null) return
+              if (key === null) return
               const target = targetFor(namespace.module, key)
-              if (target !== null) report(node, target.entry, target.symbol, verb)
+              if (target !== null) {
+                report(node, target.entry, target.symbol, verb ?? 'references')
+                return
+              }
+              const factory = factoryIndex.find(item =>
+                item.module === namespace.module && item.name === key)
+              if (factory !== undefined) {
+                const def = originDefs.get(factory.label)
+                if (def !== undefined && file !== def.entry.owner) {
+                  if (isDirectFactoryCall(node)) return
+                  report(node, def.entry, def.label, verb ?? 'references')
+                }
+                return
+              }
               return
             }
             const computedVerb = verb ?? 'references'
@@ -1266,29 +1334,28 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
             return
           }
           if (!node.computed) {
+            if (!isDirectCallCallee(node) && parentVerb(node) === null) {
+              const member = originMember(node)
+              if (member !== null && file !== member.def.entry.owner) {
+                report(node, member.def.entry, member.def.label + '.' + member.method, 'references')
+              }
+            }
             const verb = useVerb(node)
-            if (verb === null) return
             const target = literalProjectionTarget(node)
             if (target !== null && file !== target.entry.owner) {
-              report(node, target.entry, target.symbol, verb)
+              report(node, target.entry, target.symbol, verb ?? 'references')
             }
             return
           }
-          const origin = originOfExpression(node.object)
-          if (origin === null) {
-            if (originOfExpression(node) !== null) return
-            for (const contained of originsInValue(node.object)) {
-              const def = originDefs.get(contained)
-              if (def === undefined || file === def.entry.owner) continue
-              const verb = useVerb(node) ?? 'references'
-              report(node, def.entry, def.label + '.' + (key ?? '[...]'), verb)
-            }
-            return
-          }
-          const def = originDefs.get(origin)
-          if (def === undefined || file === def.entry.owner) return
+          if (originOfExpression(node) !== null) return
+          const origins = originsInValue(node.object)
+          if (origins.size === 0) return
           const verb = useVerb(node) ?? 'references'
-          report(node, def.entry, def.label + '.' + (key ?? '[...]'), verb)
+          for (const origin of origins) {
+            const def = originDefs.get(origin)
+            if (def === undefined || file === def.entry.owner) continue
+            report(node, def.entry, def.label + '.' + (key ?? '[...]'), verb)
+          }
         },
         Property (node) {
           if (node.parent?.type !== 'ObjectExpression' || !isStoredWrapper(node.parent)) return
@@ -1365,12 +1432,23 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
           walkScopes(rootScope, scope => {
             for (const variable of scope.variables) {
               const target = aliasTarget(variable)
-              if (target !== null) {
+              if (target !== null && file !== target.entry.owner) {
                 for (const reference of variable.references) {
                   if (writesBindingDirectly(reference.identifier)) continue
-                  const verb = useVerb(reference.identifier)
-                  if (verb === null) continue
+                  const verb = useVerb(reference.identifier) ?? 'references'
                   report(reference.identifier, target.entry, target.symbol, verb)
+                }
+              }
+              const factoryLabel = factoryOfVariable(variable)
+              if (factoryLabel !== null) {
+                const factoryDef = originDefs.get(factoryLabel)
+                if (factoryDef !== undefined && file !== factoryDef.entry.owner) {
+                  for (const reference of variable.references) {
+                    if (writesBindingDirectly(reference.identifier)) continue
+                    if (isDirectFactoryCall(reference.identifier)) continue
+                    const verb = useVerb(reference.identifier) ?? 'references'
+                    report(reference.identifier, factoryDef.entry, factoryDef.label, verb)
+                  }
                 }
               }
               const method = originMethodOfVariable(variable)

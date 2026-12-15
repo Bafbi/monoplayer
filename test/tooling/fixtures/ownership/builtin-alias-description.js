@@ -1,4 +1,4 @@
-// Clean fixture for #1242: an aliased built-in mutation with an unlisted key is not a finding.
+// Negative fixture for #1242: default-deny refuses a guarded built-in alias even for an unlisted key.
 import { createClaims as makeBoard } from '../../../../src/core/claims.js'
 
 export function describe (handler) {
