@@ -541,7 +541,7 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
         if (directAllowed) return
         const verb = useVerb(node) ?? 'references'
         for (const item of entriesFromExpressions(enclosingCallArguments(node))) {
-          report(node, item.entry, item.symbol, verb)
+          report(node, item.entry, item.symbol, verb, true)
         }
       }
       const useVerb = start => {
@@ -709,8 +709,10 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
               if (info === null) continue
               if (info.kind === 'operation') {
                 for (const reference of variable.references) {
+                  if (file === info.target.entry.owner &&
+                    isDirectCallNoSpread(reference.identifier)) continue
                   report(reference.identifier, info.target.entry, info.target.symbol,
-                    useVerb(reference.identifier) ?? 'references')
+                    useVerb(reference.identifier) ?? 'references', true)
                 }
                 continue
               }
@@ -718,7 +720,7 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
                 for (const reference of variable.references) {
                   if (isDirectCallNoSpread(reference.identifier)) continue
                   report(reference.identifier, info.def.entry, info.def.label,
-                    useVerb(reference.identifier) ?? 'references')
+                    useVerb(reference.identifier) ?? 'references', true)
                 }
                 continue
               }
