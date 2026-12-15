@@ -3027,8 +3027,8 @@ export function createMonoplayer ({
     log('attach', {
       name,
       reason,
-      // #717, #1125, #1244: the cached frames with a written outcome, and every frame
-      // that did not: queued, withheld, refused or thrown on (#739). The outcomes are
+      // #717, #1125, #1244: the cached frames with a written outcome, and every outcome
+      // that was not written: queued, withheld, refused or thrown on (#739). Outcomes are
       // disjoint per selected channel, and `synthesizedPositions` says what was invented
       // either way.
       replayed,
