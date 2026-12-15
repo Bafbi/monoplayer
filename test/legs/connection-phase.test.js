@@ -453,6 +453,7 @@ test('#1245 disposal from the acknowledgment callback settles both queued writes
   let secondFinal = null
   let firstReceipt = null
   let secondReceipt = null
+  let settledAtClose = null
   await withDriverLane(async ({ leg }) => {
     lane = leg
     assert.equal(leg.startReconfiguration({ reason: 'dispose_callback' }).started, true)
@@ -471,7 +472,9 @@ test('#1245 disposal from the acknowledgment callback settles both queued writes
       { outcome: 'queued', reason: null })
     await settleUntil(() => closeCalled && closing !== null, 'the callback close')
     await closing
-    await settleUntil(() => firstSettled === 1 && secondSettled === 1, 'both receipts to settle once')
+    assert.deepEqual(settledAtClose, { first: 1, second: 1 },
+      'both receipts settled before lane.close() returned inside the callback')
+    await settleUntil(() => firstSettled === 1 && secondSettled === 1, 'both receipts to remain settled once')
     assert.deepEqual(firstFinal, { outcome: 'refused', reason: 'disposed' })
     assert.deepEqual(secondFinal, { outcome: 'refused', reason: 'disposed' })
     assert.deepEqual({ outcome: firstReceipt.outcome, reason: firstReceipt.reason },
@@ -495,6 +498,41 @@ test('#1245 disposal from the acknowledgment callback settles both queued writes
           }
         }
       )[0]
+      closeCalled = true
+      closing = lane.close()
+      settledAtClose = { first: firstSettled, second: secondSettled }
+    }
+  })
+})
+
+test('#1245 closing from the play callback reports no reconfigured call-in', async () => {
+  const phases = []
+  const reconfigured = []
+  const clientWriter = mc.createSerializer({ state: 'configuration', isServer: false, version: VERSION })
+  const finishServerbound = clientWriter.createPacketBuffer({ name: 'finish_configuration', params: {} })
+  let lane = null
+  let closing = null
+  let closeCalled = false
+  await withDriverLane(async ({ leg, lines, bot }) => {
+    lane = leg
+    leg.setReconfiguredHandler(payload => reconfigured.push(payload))
+    assert.equal(leg.startReconfiguration({ reason: 'close_on_play' }).started, true)
+    await settleUntil(() => phases.some(change => change.event === 'acknowledge'), 'the acknowledgment')
+    assert.equal(leg.writeRaw(
+      FINISH_CONFIGURATION,
+      { state: 'configuration', name: 'finish_configuration' }
+    ), true)
+    bot.writeRaw(finishServerbound)
+    await settleUntil(() => closeCalled && closing !== null, 'the play callback close')
+    await closing
+    assert.deepEqual(reconfigured, [], 'the closed connection invoked no reconfigured call-in')
+    assert.equal(records(lines, 'frontReconfigured').length, 0)
+    assert.equal(leg.metrics.reconfigured, 0)
+    assert.equal(phases.filter(change => change.event === 'close').length, 1)
+  }, {
+    onPhase: change => {
+      phases.push(change)
+      if (change.event !== 'play' || lane === null) return
       closeCalled = true
       closing = lane.close()
     }

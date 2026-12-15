@@ -3214,7 +3214,7 @@ function createFrontLeg ({
       }
       return { reconfigured: false }
     }
-    ctx.phase.enterPlay()
+    if (!ctx.phase.enterPlay() || ctx.phase.closed) return { reconfigured: false }
     metrics.reconfigured++
     record(client, 'frontReconfigured', { username: client.username ?? null, uuid: client.uuid ?? null })
     try {
