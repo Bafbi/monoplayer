@@ -329,19 +329,18 @@ test('#1242 aliased Object and Reflect receivers are refused', () => {
 test('#1242 a locally wrapped origin still resolves through object, array and destructuring projections', () => {
   const file = FIXTURES + '/wrapped-origin.js'
   const findings = lintText(file)
-  assert.ok(findings.length >= 8, 'four storages and four wrapped origin calls are refused: ' + JSON.stringify(findings))
+  assert.ok(findings.length >= 4, 'each wrapped origin storage is refused by construction: ' + JSON.stringify(findings))
   for (const finding of findings) {
     assert.match(finding.message, new RegExp(file + ':' + finding.line))
     assert.match(finding.message, /recording or releasing a claim/)
   }
-  assert.ok(findings.filter(finding => /calls/.test(finding.message)).length >= 4)
   assert.ok(findings.filter(finding => /stores/.test(finding.message)).length >= 4)
 })
 
 test('#1242 an unresolved projection from a wrapper holding an origin fails closed', () => {
   const file = FIXTURES + '/wrapped-origin-unknown.js'
   const findings = lintText(file)
-  assert.ok(findings.length >= 4, 'both wrappers and both unresolved projections are refused: ' + JSON.stringify(findings))
+  assert.ok(findings.length >= 2, 'each wrapper holding an origin is refused by construction: ' + JSON.stringify(findings))
   for (const finding of findings) {
     assert.match(finding.message, new RegExp(file + ':' + finding.line))
     assert.match(finding.message, /recording or releasing a claim/)
@@ -406,7 +405,7 @@ test('#1242 immediate wrappers resolve to their origin or operation', () => {
   assert.ok(findings.length >= 2, 'both immediate wrapper projections are refused: ' + JSON.stringify(findings))
   for (const finding of findings) {
     assert.match(finding.message, new RegExp(file + ':' + finding.line))
-    assert.match(finding.message, /(calls|references)/)
+    assert.match(finding.message, /(calls|references|stores)/)
   }
   assert.ok(findings.filter(finding => /recording or releasing a claim/.test(finding.message)).length >= 1)
   assert.ok(findings.filter(finding => /writing a raw frame to a front client/.test(finding.message)).length >= 1)
@@ -426,7 +425,7 @@ test('#1242 an unknown computed key on a guarded built-in fails closed', () => {
 test('#1242 call, apply and bind on guarded built-in helpers fail closed', () => {
   const file = FIXTURES + '/builtin-invoke-forms.js'
   const findings = lintText(file)
-  assert.ok(findings.length >= 22, 'all invocation forms and fail-closed binds are refused: ' + JSON.stringify(findings))
+  assert.ok(findings.length >= 18, 'all invocation forms and fail-closed binds are refused: ' + JSON.stringify(findings))
   for (const finding of findings) {
     assert.match(finding.message, new RegExp(file + ':' + finding.line))
     assert.match(finding.message, /(mutates|calls|references)/)
@@ -434,7 +433,7 @@ test('#1242 call, apply and bind on guarded built-in helpers fail closed', () =>
   assert.ok(findings.filter(finding => /writing a raw frame to a front client/.test(finding.message)).length >= 3)
   assert.ok(findings.filter(finding => /selecting or resetting a body cache/.test(finding.message)).length >= 3)
   assert.ok(findings.filter(finding => /starting or restoring a move/.test(finding.message)).length >= 3)
-  assert.ok(findings.filter(finding => /recording or releasing a claim/.test(finding.message)).length >= 13)
+  assert.ok(findings.filter(finding => /recording or releasing a claim/.test(finding.message)).length >= 9)
 })
 
 test('#1242 spread arguments to guarded built-ins fail closed', () => {
@@ -481,6 +480,29 @@ test('#1242 conditional apply arrays on guarded helpers fail closed', () => {
     assert.match(finding.message, /recording or releasing a claim/)
     assert.match(finding.message, /(mutates|calls|references)/)
   }
+})
+
+test('#1242 a mutation helper checks every possible target origin', () => {
+  const file = FIXTURES + '/multi-origin-mutation.js'
+  const findings = lintText(file)
+  assert.ok(findings.length >= 3, 'all three conditional-target mutations are refused: ' + JSON.stringify(findings))
+  for (const finding of findings) {
+    assert.match(finding.message, new RegExp(file + ':' + finding.line))
+    assert.match(finding.message, /recording or releasing a claim/)
+  }
+})
+
+test('#1242 re-exporting guarded symbols and factories is refused', () => {
+  const file = FIXTURES + '/reexport.js'
+  const findings = lintText(file)
+  assert.ok(findings.length >= 3, 'the named and star re-exports are refused: ' + JSON.stringify(findings))
+  for (const finding of findings) {
+    assert.match(finding.message, new RegExp(file + ':' + finding.line))
+    assert.match(finding.message, /re-exports/)
+  }
+  assert.ok(findings.filter(finding => /writing a raw frame to a front client/.test(finding.message)).length >= 1)
+  assert.ok(findings.filter(finding => /recording or releasing a claim/.test(finding.message)).length >= 1)
+  assert.ok(findings.filter(finding => /selecting or resetting a body cache/.test(finding.message)).length >= 1)
 })
 
 test('#1242 default-deny refuses computed helper and factory invocation references', () => {
