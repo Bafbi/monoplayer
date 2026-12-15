@@ -45,6 +45,7 @@ const PLAYER = '0d8ea4d6-0b44-472b-b0d3-bb3db38c2a44'
 export function fakeClock () {
   let now = 0
   let timers = []
+  let intervals = []
   return {
     now: () => now,
     setTimeout (fn, ms) {
@@ -53,13 +54,25 @@ export function fakeClock () {
       return timer
     },
     clearTimeout (timer) { timers = timers.filter(t => t !== timer) },
+    setInterval (fn, ms) {
+      const timer = { fn, every: ms, fires: now + ms }
+      intervals.push(timer)
+      return timer
+    },
+    clearInterval (timer) { intervals = intervals.filter(t => t !== timer) },
     tick (ms) {
       now += ms
       const due = timers.filter(t => t.fires <= now)
       timers = timers.filter(t => t.fires > now)
       for (const t of due) t.fn()
+      for (const timer of intervals) {
+        while (timer.fires <= now) {
+          timer.fires += timer.every
+          timer.fn()
+        }
+      }
     },
-    get pending () { return timers.length }
+    get pending () { return timers.length + intervals.length }
   }
 }
 
