@@ -12,10 +12,9 @@
 //                  half; this file pins the order on one socket).
 //   the exemption  a channel is never told about the player it speaks for, so the body's
 //                  own stream carries no spawn and the parity rung's premise survives.
-//   the honesty    a frame the leg could not deliver is not counted, and the leg's two
-//                  refusals are two events: a throw leaves a channel that is owed the frame on
-//                  the next pass, and a false says nothing is owed, and both are refusals
-//                  (#736).
+//   the honesty    a frame no channel wrote is not counted, and a refused write is its own
+//                  event: a thrown writer owes the entity again on the next pass, and a
+//                  legacy false is a refusal that does not (#736, #1244).
 //
 // Seam: the fake-integration rig (test/support/harness.js). What a socket hides is exactly
 // which channel a frame went to and in what order, and the fake front leg records both
@@ -191,9 +190,9 @@ test('#736 a spawn the leg answers false for is a refusal, not a frame the clien
   const rig = makeCore({ config: config(), logLines })
   await landABody(rig, CLAIMED)
   const write = rig.frontLeg.write.bind(rig.frontLeg)
-  // The leg's own answer for a frame it did not take: `false`, and the frame is dropped. The
-  // fake answers `undefined`, which the core reads as taken, so a refusal is this one patched
-  // method — the shape test/service/replay-refused.test.js uses.
+  // A legacy leg's answer for a frame it did not take: `false`, and the frame is dropped.
+  // The fake answers `undefined`, which the core reads as taken, so a refusal is this one
+  // patched method — the shape test/service/replay-refused.test.js uses.
   rig.frontLeg.write = (name, packet, options = {}) =>
     name === 'spawn_entity' ? false : write(name, packet, options)
 
@@ -236,7 +235,7 @@ test('#736 a move the leg answers false for moves the refusal counter, not the m
   rig.clock.tick(50)
   rig.frontLeg.serverbound({ name: 'position', data: { x: 5, y: 64, z: 5 } })
 
-  // The frame the leg answered false for is the same event on this path as on the landing:
+  // The frame the legacy leg answered false for is the same event on this path as on the landing:
   // the move counter counts the moves a socket took, and this socket took none of them.
   assert.equal(rig.core.metrics.virtualPlayersMoved, 0, 'a move no socket took is not a frame a client was told')
   assert.equal(rig.core.metrics.virtualPlayersRefused, 1, 'it is the refusal')

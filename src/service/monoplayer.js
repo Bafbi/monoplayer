@@ -672,10 +672,10 @@ export function createMonoplayer ({
     framesCached: 0,
     framesReplayed: 0,
     // #1244, #1125: the replay frames the front leg queued, withheld or refused.
-    // `framesReplayed` counts the written outcomes, so a frame in one of these three is one
-    // no client received yet. All four are the attach's: a spectator's landing counts its
-    // own set on its record and moves none here (#737), because one sum over two paths would
-    // answer neither question.
+    // `framesReplayed` counts written outcomes, so a frame in one of these three has no
+    // written outcome on that selected channel. All four are the attach's: a spectator's
+    // landing counts its own set on its record and moves none here (#737), because one sum
+    // over two paths would answer neither question.
     replayFramesQueued: 0,
     replayFramesWithheld: 0,
     replayFramesRefused: 0,
@@ -1688,7 +1688,7 @@ export function createMonoplayer ({
       failedChannels.push(null)
     }
     if (failed === null && failure !== null) {
-      failed = new Error(failure)
+      failed = failure
       metrics.noticeFallbacks++
       log('proxyNoticeFailed', { reason, id, error: failure })
     }
@@ -2442,9 +2442,8 @@ export function createMonoplayer ({
         })
         continue
       }
-      // The leg answers false when it found no channel of the body to write to, so the
-      // frame reached nobody. It is not marked sent, because the body is still owed it,
-      // and the next pass is what writes it.
+      // No selected channel wrote the frame, so it reached nobody. It is not marked sent,
+      // because the body is still owed it, and the next pass is what writes it.
       if (delivered === false) {
         metrics.skinFramesRefused++
         log('puppetSkinRefused', { reason: 'write_failed', puppet: entry.puppet })
@@ -2521,8 +2520,8 @@ export function createMonoplayer ({
       })
       return false
     }
-    // The leg answers false when the channel is gone: the client that landed is not one
-    // this leg holds any more, and there is nothing left to repair.
+    // No written outcome reached the channel: the client that landed is gone or the write
+    // was refused, and there is nothing left to repair.
     if (delivered === false) {
       metrics.skinFramesRefused++
       log('spectatorSkinRefused', { channel, name, reason: 'write_failed' })
@@ -2542,24 +2541,6 @@ export function createMonoplayer ({
     skinSent = false
   }
 
-  // One frame of a synthesized replay, on the body's channels or on one of them
-  // (#269): a position is a library packet the leg writes, everything else is the
-  // cached bytes. The attach replay and the spectator's take the same shape, so the
-  // two cannot disagree about which frames are packets.
-  //
-  // #1138: `replay: true` is what tells the front leg's last-write gate that this write is
-  // a replay, because a `cache_only` frame may not cross to a client any other way. This
-  // function is the only writer of a replayed play frame, so this line covers every replay
-  // origin at once:
-  //
-  //   - the warm attach, the spectator landing, and the restore the front reports
-  //     (`completeRestoreReplay`), which the leg starts from its own call-ins.
-  //   - `replayPendingEarly`, `maybeCompleteReconfiguration` and `failTransfer`'s own
-  //     replay, which a backend frame, a backend login or the reconfiguration timer
-  //     starts, so the leg never sees them.
-  //
-  // A new origin writes through here, and a writer that bypassed it would be a second
-  // funnel write, which test/legs/raw-funnel.test.js refuses (#602).
   // #1244: the leg answers one outcome per selected channel when asked; a legacy leg
   // (the fake, or a test double) still answers a boolean or nothing, which is read as a
   // written frame or a refusal as it always was.
@@ -2589,27 +2570,24 @@ export function createMonoplayer ({
   function writeFrontRawCounted (buffer, meta, options = {}, onWritten = null, onRefused = null) {
     let writtenCounted = false
     let refusedCounted = false
-    let seenWritten = false
     let pendingQueued = 0
     let firstRefused = null
     const maybeRefused = () => {
-      if (seenWritten || refusedCounted || pendingQueued > 0 || firstRefused === null) return
+      if (writtenCounted || refusedCounted || pendingQueued > 0 || firstRefused === null) return
       refusedCounted = true
       onRefused?.(firstRefused)
     }
     const settle = outcome => {
       if (outcome?.outcome === WRITE_OUTCOMES.WRITTEN) {
-        seenWritten = true
         if (!writtenCounted) {
           writtenCounted = true
           onWritten?.()
         }
-        return true
+        return
       }
       if (outcome?.outcome === WRITE_OUTCOMES.REFUSED && firstRefused === null) {
         firstRefused = outcome
       }
-      return false
     }
     const onSettle = outcome => {
       if (outcome?.outcome === WRITE_OUTCOMES.WRITTEN || outcome?.outcome === WRITE_OUTCOMES.REFUSED) {
@@ -2618,8 +2596,7 @@ export function createMonoplayer ({
       settle(outcome)
       maybeRefused()
     }
-    const listens = typeof onWritten === 'function' || typeof onRefused === 'function'
-    const outcomes = writeFrontRaw(buffer, meta, listens ? { ...options, onSettle } : options)
+    const outcomes = writeFrontRaw(buffer, meta, { ...options, onSettle })
     pendingQueued = outcomes.filter(outcome => outcome?.outcome === WRITE_OUTCOMES.QUEUED).length
     let written = false
     for (const outcome of outcomes) {
@@ -2679,6 +2656,24 @@ export function createMonoplayer ({
     return tally
   }
 
+  // One frame of a synthesized replay, on the body's channels or on one of them
+  // (#269): a position is a library packet the leg writes, everything else is the
+  // cached bytes. The attach replay and the spectator's take the same shape, so the
+  // two cannot disagree about which frames are packets.
+  //
+  // #1138: `replay: true` is what tells the front leg's last-write gate that this write is
+  // a replay, because a `cache_only` frame may not cross to a client any other way. This
+  // function is the only writer of a replayed play frame, so this line covers every replay
+  // origin at once:
+  //
+  //   - the warm attach, the spectator landing, and the restore the front reports
+  //     (`completeRestoreReplay`), which the leg starts from its own call-ins.
+  //   - `replayPendingEarly`, `maybeCompleteReconfiguration` and `failTransfer`'s own
+  //     replay, which a backend frame, a backend login or the reconfiguration timer
+  //     starts, so the leg never sees them.
+  //
+  // A new origin writes through here, and test/legs/cache-only-gate.test.js holds this
+  // function to the one raw write and the replay marker (#602, #1138).
   function writeSynthFrame (frame, { channel = null } = {}) {
     if (frame.synth === 'position') {
       return normalizeWriteOutcomes(frontLeg.write(frame.name, frame.packet, { synth: true, channel, outcomes: true }))
@@ -2913,15 +2908,14 @@ export function createMonoplayer ({
           virtualPlayers.forget({ channel: update.channel })
           continue
         }
-        // The leg answers false when it did not take the frame (#736), and one boolean is all
-        // it answers: no socket holds that channel, or the client is in a state this frame
-        // does not parse in (`refuseStateMismatch`, which the leg counts as
-        // `front.stateRefused`), or the #541 interceptor dropped it. This branch cannot see
-        // which, and none of the three is a frame a client was told, so it lands where the
-        // throw above lands: the same counter, the same line, and `error` as the separator
-        // (docs/telemetry.md, #739). #1244: the real leg now answers a thrown writer as a
-        // refused/write_threw receipt, so the receipt carries that error and still owes the
-        // entity again.
+        // #736: the leg answers one outcome per selected channel. A frame no channel wrote
+        // is counted here, and the receipt names why; `write_threw` carries the thrown error
+        // and lands where a throw does, on the same counter and line (#739, docs/telemetry.md).
+        // A plain refusal does not forget the entity: re-owing would climb this counter once
+        // per sweep on a channel the front no longer reports, which `owed()` already drops.
+        // The two causes where the client is still there are the cost of that, and they are
+        // #800. A throw is different: the channel still has a client, so the next pass destroys
+        // the id it never received a body for, and spawns it again.
         if (!writtenOutcome(outcomes)) {
           const refused = outcomes.find(outcome => outcome?.outcome === WRITE_OUTCOMES.REFUSED)
           const threw = refused?.reason === 'write_threw'
@@ -2932,11 +2926,6 @@ export function createMonoplayer ({
             frame: frame.name,
             ...(threw ? { error: String(refused.error ?? 'write_threw').slice(0, 200) } : {})
           })
-          // No `forget` for a plain false: re-owing would climb this counter once per sweep on
-          // a channel the front no longer reports, which `owed()` already drops. The two causes
-          // where the client is still there are the cost of that, and they are #800. A throw
-          // is different: the channel still has a client, so the next pass destroys the id it
-          // never received a body for, and spawns it again.
           if (threw) virtualPlayers.forget({ channel: update.channel })
           continue
         }
@@ -2979,18 +2968,11 @@ export function createMonoplayer ({
     })
     frontTeleportSeq = synthesized.teleportId
 
-    // #717: `writeSynthFrame` answers whether the front leg took the frame, and the
-    // count follows the answer. A frame it refused is not a replay: it is the refusal,
-    // counted on its own and named on one line, because a client missing a frame
-    // mid-replay holds a hole and nothing else in the record says so. #737: the
-    // spectator's landing carries this same pair, so `replayed` is one count in both
-    // records and `refused` is the other.
-    //
-    // #739: a write that throws is the same event for the client, because the frame did
-    // not leave. So it lands in the same counter and on the same line, with the leg's own
-    // message beside it. A second counter for one outcome is a pair of numbers somebody
-    // has to add up, and the presence of `error` already says which way the frame was
-    // lost (`docs/telemetry.md`).
+    // #717, #739, #1125, #1244: `replayOutcomesFor` tallies one outcome per selected
+    // channel for each frame. Only a written outcome is a replayed frame; queued, withheld,
+    // refused and thrown writes are counted apart and named on their own lines. A write that
+    // throws is the same event for the client as a refusal, because the frame did not leave
+    // (`docs/telemetry.md`).
     //
     // Attempting the rest of the stream is the decision, and this is where it lives. A
     // dead socket does not throw on this path: the library returns and the frame is
@@ -3049,9 +3031,10 @@ export function createMonoplayer ({
     log('attach', {
       name,
       reason,
-      // #717, #1125, #1244: the cached frames a socket wrote, and every frame that did
-      // not: queued, withheld, refused or thrown on (#739). The outcomes are disjoint per
-      // frame, and `positionsSynthesized` says what was invented either way.
+      // #717, #1125, #1244: the cached frames with a written outcome, and every frame
+      // that did not: queued, withheld, refused or thrown on (#739). The outcomes are
+      // disjoint per selected channel, and `positionsSynthesized` says what was invented
+      // either way.
       replayed,
       queued,
       withheld,
@@ -3081,8 +3064,8 @@ export function createMonoplayer ({
     // rather than a copy a caller took around the call. `frames` stays the replay this
     // attach was built from, refusals included (#717): a parity rung derives what the
     // client should have decoded from it, so filtering it would make a client with a
-    // hole match every rung that compares the two. `replayed` and `refused` say which
-    // of those frames left.
+    // hole match every rung that compares the two. `replayed`, `queued`, `withheld` and
+    // `refused` say what each selected channel got.
     // `snapshot` is a value and not a view of the cache: it stays the state this
     // replay was built from as later traffic arrives (#597 keeps the cache's own
     // reading on `laneState`).
@@ -3696,14 +3679,14 @@ export function createMonoplayer ({
       includeConfig: false
     })
     frontTeleportSeq = synthesized.teleportId
-    // #737: the pair the attach record carries (#717, #739), read on this path too, so a
-    // reader comparing the two records does not have to know which meaning each one's
-    // `replayed` holds. `replayed` is the cached frames this socket took, the synthesized
-    // position excluded; `refused` is every frame it did not, the position included; and
-    // `frames` is what it took in all, which is `replayed` plus the position when the
-    // position landed. The count the replay built is neither of these and this record no
-    // longer publishes it: what a client is missing is the refusal, and a frame nobody
-    // received is not a fact about this socket.
+    // #737, #1125, #1244: the counts the attach record carries (#717, #739), read on this
+    // path too, so a reader comparing the two records does not have to know which meaning
+    // each name holds. Each count is one selected-channel outcome: `replayed` is the
+    // cached frames written, the synthesized position excluded; `frames` is every written
+    // outcome, the position included; `queued`, `withheld` and `refused` are the
+    // non-written outcomes, with the position included in `refused`. The count the replay
+    // built is neither of these and this record no longer publishes it: what a client is
+    // missing is the outcome, and a frame nobody received is not a fact about this socket.
     const { frames, replayed, queued, withheld, refused } = replayOutcomesFor(synthesized.frames, {
       name,
       channel,

@@ -101,16 +101,10 @@ test('a mixed toast outcome sends the chat fallback only to the channel whose to
   const fallbackWrites = []
   rig.frontLeg.write = (name, packet, options = {}) => {
     if (name === 'advancements') {
-      const removal = Array.isArray(packet?.identifiers) && packet.identifiers.length > 0
-      return removal
-        ? [
-            { channel: 'driver', outcome: 'written', reason: null },
-            { channel: 'spectator', outcome: 'refused', reason: 'state_mismatch' }
-          ]
-        : [
-            { channel: 'driver', outcome: 'written', reason: null },
-            { channel: 'spectator', outcome: 'refused', reason: 'state_mismatch' }
-          ]
+      return [
+        { channel: 'driver', outcome: 'written', reason: null },
+        { channel: 'spectator', outcome: 'refused', reason: 'state_mismatch' }
+      ]
     }
     if (name === 'system_chat') {
       const channel = options.channel ?? null

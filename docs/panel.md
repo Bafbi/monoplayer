@@ -192,9 +192,10 @@ admitted itself names no body. Those rows say so in words instead of printing a 
 or a blank (#263 D2).
 
 **The `Last attach` card draws the attach stream's delivery, then the counts the record
-carries beside it.** `replayed` is the frames a socket took. `refused` is the frames the
-front leg refused or threw on. `synthesizedPositions` is the count of join positions the
-replay invented: `replayed` never counts one, and `refused` counts one the leg refused.
+carries beside it.** `replayed` is the cached frames written. `refused` is the
+selected-channel writes the front leg refused or threw on. `synthesizedPositions` is the
+count of join positions the replay invented: `replayed` never counts one, and `refused`
+counts one the leg refused.
 [telemetry.md](telemetry.md) defines all three (#717, #735, #834). None of them is the
 total, and the card never adds or divides them. A refusal is not a fault, so the card says
 what the gap is rather than letting a reader take it for a lane to repair
