@@ -276,6 +276,15 @@ test('#1242 destructuring from an origin or namespace resolves and unresolved pr
   }
 })
 
+test('#1242 extracting a guarded origin method on an assignment right-hand side is refused', () => {
+  const file = FIXTURES + '/assigned-method-extract.js'
+  const findings = lintText(file)
+  assert.ok(findings.length >= 1, 'the assigned method reference is refused: ' + JSON.stringify(findings))
+  assert.ok(findings.some(finding =>
+    /recording or releasing a claim/.test(finding.message) &&
+    new RegExp(file + ':' + finding.line).test(finding.message)), JSON.stringify(findings))
+})
+
 test('#1242 a key reassigned by destructuring fails closed', () => {
   const file = FIXTURES + '/dynamic-key-reassigned.js'
   const findings = lintText(file)

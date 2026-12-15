@@ -604,7 +604,9 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
             }
             return
           }
-          if (!isDirectCallCallee(node) && node.parent?.type !== 'AssignmentExpression') {
+          const isAssignmentTarget = node.parent?.type === 'AssignmentExpression' &&
+            node.parent.left === node
+          if (!isDirectCallCallee(node) && !isAssignmentTarget) {
             const member = originMember(node)
             if (member !== null) {
               report(node, member.def.entry, member.def.label + '.' + member.method, 'references')
