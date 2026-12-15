@@ -113,7 +113,7 @@ test('#969 the round-opening rule is one predicate, and the raw path asks it', (
 
   // The wiring is a one-line predicate over the leg's own flag, so a typo in it would
   // leave every interceptor-level case green while the rule never fired on a connection.
-  assert.equal(count(source, 'isRoundOpen: () => clients.get(client)?.pendingReconfiguration != null'), 1,
+  assert.equal(count(source, 'isRoundOpen: () => phase.opening === true'), 1,
     'the leg arms the rule from the window the funnel already holds configuration frames in')
 
   assert.equal(count(source, 'metrics.playFramesDuringRoundOpening++'), 1,
@@ -212,7 +212,7 @@ test('#1151 the missing-meta refusal is one predicate, one count and one line, a
   // would leave a nameless write to whichever of them happened to tolerate a null, which is
   // the hole this ticket found.
   const refusedAt = funnel.indexOf('refuseMissingMeta(client')
-  for (const check of ['mayCrossToFront(', 'refuseStateMismatch(client', 'pendingReconfiguration']) {
+  for (const check of ['mayCrossToFront(', 'refuseStateMismatch(client', 'ctx?.phase?.opening']) {
     const at = funnel.indexOf(check)
     assert.notEqual(at, -1, 'the funnel still asks ' + check + ', which is one of the checks the meta feeds')
     assert.ok(refusedAt < at,
