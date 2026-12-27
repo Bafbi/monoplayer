@@ -1491,6 +1491,9 @@ function createFrontLeg ({
       check,
       coreDecision: coreDecisionFor(client)
     })
+    // #1245: a decision callback that closed the leg stops before any count,
+    // picker round, interceptor or channel touches the disposed connection.
+    if (isConnectionDisposed(client)) return
     if (!decision.ok) {
       metrics.denied++
       log('attachDenied', { username, uuid: uuid ?? null, reason: decision.reason, text: decision.text ?? null })
@@ -1541,6 +1544,7 @@ function createFrontLeg ({
     // no backend configuration is open, and a refusal denies the client.
     if (interceptor.live) {
       const outcome = coreAttachConfiguring({ name: client.username, uuid: client.uuid })
+      if (isConnectionDisposed(client)) return
       if (!outcome || outcome.attached !== true) {
         metrics.denied++
         record(client, 'attachConfiguringFailed', {
@@ -2108,12 +2112,15 @@ function createFrontLeg ({
     // reads, and nothing else answers the client's read timeout. Armed here, on the
     // connection the leg owns, and never on a client that has a body (see the function).
     armPickerKeepAlive(client)
+    const offered = pickerOffer()
+    // #1245: a body offer callback that closed the connection reports no picker.
+    if (isConnectionDisposed(client)) return
     metrics.pickers++
     log('pickerServed', {
       username: client.username ?? null,
       uuid: client.uuid ?? null,
       frames: pickerFrames.length,
-      servers: pickerOffer().rows.length
+      servers: offered.rows.length
     })
   }
 
@@ -2214,6 +2221,8 @@ function createFrontLeg ({
   // is the phase: no finish_configuration follows it.
   function sendPickerDialog (client, { title = 'Choose a server' } = {}) {
     const offer = pickerOffer()
+    // #1245: a body offer callback that closed the connection sends no dialog.
+    if (isConnectionDisposed(client)) return
     const rows = offer.rows
     if (rows.length === 0) {
       // #315: the lane offers nothing, and the client hears that. It never picked a
@@ -2451,6 +2460,7 @@ function createFrontLeg ({
     } catch (error) {
       log('pickerVerbHandlerError', { error: String(error?.message ?? error).slice(0, 200) })
     }
+    if (isConnectionDisposed(client)) return
     if (answer.verb === 'disconnect') {
       // #261: this verb names a body, not a seat. A claim is what keeps a body
       // alive, so a claimed body is refused in a sentence naming the player who
@@ -2492,6 +2502,7 @@ function createFrontLeg ({
       } catch (error) {
         log('pickerDisconnectHandlerError', { error: String(error?.message ?? error).slice(0, 200) })
       }
+      if (isConnectionDisposed(client)) return
       if (asked.ended === true) metrics.pickerDisconnects++
       log('pickerDisconnect', {
         ...fields,
@@ -2771,6 +2782,8 @@ function createFrontLeg ({
     const answer = spectateBodyHandler === null
       ? { watching: false, reason: 'no_spectator_sink' }
       : spectateBodyHandler({ body, server: named, name: client.username ?? null })
+    // #1245: a body callback that closed the connection opens no spectator channel.
+    if (isConnectionDisposed(client)) return refused('finish_failed')
     if (answer?.watching !== true) return refused(answer?.reason ?? 'unwatchable')
     const channel = openChannel(client, {
       role: CHANNEL_ROLES.SPECTATOR,
@@ -2951,6 +2964,7 @@ function createFrontLeg ({
     } catch (error) {
       log('pickerPickHandlerError', { error: String(error?.message ?? error).slice(0, 200) })
     }
+    if (isConnectionDisposed(client)) return
     if (picked === null) {
       // The dialog on screen is older than the list it came from, which is the same
       // refusal a verb on an unknown server gets: the frame named a server this lane
@@ -3032,6 +3046,7 @@ function createFrontLeg ({
           channel: channel.id,
           skin
         })
+      if (isConnectionDisposed(client)) return
       if (watched?.watching !== true) {
         record(client, 'spectateFailed', {
           username: client.username ?? null,
@@ -3072,6 +3087,7 @@ function createFrontLeg ({
     // channel here, or its replay would be written to no socket at all.
     const held = channelFor(client) ?? openChannel(client, { role: CHANNEL_ROLES.DRIVER })
     const outcome = coreAttach({ name: client.username, uuid: client.uuid })
+    if (isConnectionDisposed(client)) return
 
     if (!outcome.attached) {
       record(client, 'attachFailed', { username: client.username, uuid: client.uuid, reason: outcome.reason })
@@ -3161,6 +3177,7 @@ function createFrontLeg ({
           decoded.byName[meta.name] = undefined
           if (used) {
             spectatorPoseHandler({ channel: channel.id, name: meta.name, data })
+            if (isConnectionDisposed(client)) return
             metrics.spectatorFramesUsed++
           }
         }
@@ -3196,6 +3213,7 @@ function createFrontLeg ({
       const finishesReconfiguration = clients.get(client)?.phase?.awaitingReconfigurationFinish === true &&
         meta.state === 'configuration' && meta.name === 'finish_configuration'
       serverboundHandler?.({ state: meta.state, name: meta.name, buffer, data })
+      if (isConnectionDisposed(client)) return
       if (acknowledgesReconfiguration) acknowledgeReconfiguration(client)
       if (finishesReconfiguration) finishReconfiguration(client)
     })

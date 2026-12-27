@@ -50,7 +50,8 @@ async function withPickerLane (run, {
   onPhase = null,
   getSnapshotConfig = () => BASELINE.replayFrames,
   wireMode = 'off',
-  wireCheck = null
+  wireCheck = null,
+  loginDecision = null
 } = {}) {
   assert.notEqual(BASELINE, null, 'src/legs/configuration-baseline/26.2.json is committed')
   const lines = []
@@ -74,7 +75,9 @@ async function withPickerLane (run, {
   })
   try {
     const { port } = await leg.listen()
-    leg.setLoginStartHandler(() => ({ allowed: true, picker: true }))
+    leg.setLoginStartHandler(() => loginDecision === null
+      ? { allowed: true, picker: true }
+      : loginDecision(leg))
     leg.setConnectClaimedBody(connectClaimedBody)
     const connect = () => {
       const bot = mc.createClient({
@@ -724,6 +727,54 @@ test('#1245 spectate after close invokes no body callback or channel', async () 
     assert.equal(records(lines, 'channelOpen').length, 0, 'and opened no channel')
     assert.deepEqual(leg.channels, [])
     await closing
+  })
+})
+
+test('#1245 a login decision callback that closes the leg stops before picker or channel setup', async () => {
+  for (const picker of [true, false]) {
+    let closing = null
+    await withPickerLane(async ({ leg, lines, connect }) => {
+      const bot = connect()
+      await settleUntil(() => closing !== null, 'the login callback close')
+      await closing
+      assert.equal(records(lines, 'pickerServed').length, 0,
+        'no picker served for a disposed decision')
+      assert.equal(records(lines, 'attachAllowed').length, 0,
+        'no attach allowed for a disposed decision')
+      assert.equal(records(lines, 'channelOpen').length, 0,
+        'no channel opened for a disposed decision')
+      assert.equal(leg.metrics.allowed, 0)
+      assert.equal(leg.metrics.pickers, 0)
+      assert.deepEqual(leg.channels, [])
+      bot.socket?.destroy()
+    }, {
+      loginDecision: leg => {
+        closing = leg.close()
+        return { allowed: true, picker }
+      }
+    })
+  }
+})
+
+test('#1245 closing inside spectateBodyHandler opens no spectator channel', async () => {
+  let bodyCalls = 0
+  let closing = null
+  await withPickerLane(async ({ leg, lines, connect }) => {
+    leg.setSpectateBody(() => {
+      bodyCalls++
+      closing = leg.close()
+      return { watching: true, body: SERVER }
+    })
+    const bot = connect()
+    await settleUntil(() => records(lines, 'pickerDialog').length === 1, 'the picker dialog')
+    bot.writeRaw(buildCustomClickAction({ state: 'configuration', id: verbIdFor('spectate', SERVER) }))
+    await settleUntil(() => closing !== null, 'the spectate callback close')
+    await closing
+    assert.equal(bodyCalls, 1)
+    assert.equal(records(lines, 'channelOpen').length, 0, 'the disposed landing opened no channel')
+    assert.equal(records(lines, 'spectateLanded').length, 0)
+    assert.equal(leg.metrics.spectateLandings, 0)
+    assert.deepEqual(leg.channels, [])
   })
 })
 
