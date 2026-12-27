@@ -67,9 +67,16 @@ test('the human chat text is spoken as the puppet in full mode', () => {
   }
 })
 
-test('the read-only and off modes drop the chat text and count it as chat', () => {
+test('chat text drops in read-only and off, and the session key and ack drop in every mode', () => {
   for (const mode of ['read-only', 'off']) {
-    for (const name of ['chat_message', 'chat_command', 'chat_command_signed', 'chat_session_update', 'chat_ack']) {
+    for (const name of ['chat_message', 'chat_command', 'chat_command_signed']) {
+      const d = classifyServerbound(name, null, { mode })
+      assert.equal(d.action, 'drop', `${mode} ${name}`)
+      assert.equal(d.chat, true, `${mode} ${name}`)
+    }
+  }
+  for (const mode of ['full', 'commands', 'read-only', 'off']) {
+    for (const name of ['chat_session_update', 'chat_ack']) {
       const d = classifyServerbound(name, null, { mode })
       assert.equal(d.action, 'drop', `${mode} ${name}`)
       assert.equal(d.chat, true, `${mode} ${name}`)
@@ -108,16 +115,6 @@ test('#97 speaks answers by mode and fails closed on a mode it does not know', (
     assert.equal(speaks('chat_command', mode), false, mode)
   }
   assert.equal(speaks('keep_alive', 'full'), false, 'only chat frames speak')
-})
-
-test('the session key and the chat ack drop in every mode', () => {
-  for (const mode of ['full', 'commands', 'read-only', 'off']) {
-    for (const name of ['chat_session_update', 'chat_ack']) {
-      const d = classifyServerbound(name, null, { mode })
-      assert.equal(d.action, 'drop', `${mode} ${name}`)
-      assert.equal(d.chat, true, `${mode} ${name}`)
-    }
-  }
 })
 
 test('chatText returns the message, or the command with its slash', () => {

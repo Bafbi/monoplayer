@@ -12,8 +12,8 @@ import assert from 'node:assert/strict'
 import mc from 'minecraft-protocol'
 
 import {
-  ADD_PLAYER_ONLY, TEXTURES_PROPERTY,
-  carriesTextures, pickTextures, playerInfoEntry, skinEntryOf, skinPlayerInfoPacket, withoutSignature
+  TEXTURES_PROPERTY,
+  carriesTextures, playerInfoEntry, skinEntryOf, skinPlayerInfoPacket, withoutSignature
 } from '../../src/core/skin.js'
 
 const HUMAN = '6eb73524-ff88-4a62-a8d0-c63905e7afba'
@@ -63,6 +63,8 @@ test('a property without a signature is picked up without one', () => {
 test('a frame with no textures property yields nothing to inject', () => {
   assert.equal(skinEntryOf(relayed([]), { uuid: PUPPET }), null)
   assert.equal(skinEntryOf(relayed([{ name: 'other', value: 'v' }]), { uuid: PUPPET }), null)
+  assert.equal(skinEntryOf(relayed([{ name: TEXTURES_PROPERTY, value: '' }]), { uuid: PUPPET }), null,
+    'an empty value is not a skin')
   assert.equal(skinEntryOf({}, { uuid: PUPPET }), null)
   assert.equal(skinEntryOf(null, { uuid: PUPPET }), null)
 })
@@ -112,10 +114,6 @@ test('no UUID is no property: the frame never stands in for one', () => {
   assert.equal(skinEntryOf(relayed([PROPERTY]), { uuid: '' }), null)
 })
 
-test('an empty value is not a skin: it is reported as no property at all', () => {
-  assert.equal(pickTextures([{ name: TEXTURES_PROPERTY, value: '' }]), null)
-})
-
 test('the frame is one add_player entry for the human, with no tab list action', () => {
   const packet = skinPlayerInfoPacket({ uuid: HUMAN, name: 'Bafbi', property: { value: 'v', signature: 's' } })
   assert.equal(packet.action.add_player, true)
@@ -138,11 +136,6 @@ test('the frame refuses an incomplete request instead of building a skinless ent
   assert.throws(() => skinPlayerInfoPacket({ uuid: HUMAN, name: 'Bafbi' }), TypeError)
   assert.throws(() => skinPlayerInfoPacket({ uuid: HUMAN, name: 'Bafbi', property: {} }), TypeError)
   assert.throws(() => withoutSignature(null), TypeError)
-})
-
-test('the action flags are the byte the protocol carries for add_player', () => {
-  assert.equal(ADD_PLAYER_ONLY.add_player, true)
-  assert.equal(ADD_PLAYER_ONLY._value, 1)
 })
 
 // The wire half: the object above must serialize to a frame the 26.2 client

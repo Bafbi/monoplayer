@@ -214,7 +214,8 @@ runbook only guarantees the instruments are live and shape-correct.
 ## Unit tests (no cluster, no network)
 
 ```bash
-node --check src/driver/backends.js src/driver/toxiproxy.js src/driver/logins.js
+node --experimental-vm-modules --disable-warning=ExperimentalWarning tools/check-syntax.mjs \
+  src/driver/backends.js src/driver/toxiproxy.js src/driver/logins.js
 node --test test/driver/backends.test.js \
            test/driver/toxiproxy.test.js \
            test/driver/logins.test.js

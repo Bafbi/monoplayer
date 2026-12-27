@@ -97,14 +97,14 @@ test('withTimeout arms a timer that does not hold the process open', async () =>
   real(() => {}, 0)
 })
 
-test('waitFor resolves at once when the predicate already holds', async () => {
-  await waitFor(() => true, 'already there')
-})
-
-test('waitFor polls until the predicate holds', async () => {
+test('waitFor resolves at once when the predicate already holds, and polls until it does', async () => {
   let calls = 0
+  await waitFor(() => { calls += 1; return true }, 'already there')
+  assert.equal(calls, 1, 'a predicate that already holds is read once')
+
+  calls = 0
   await waitFor(() => ++calls >= 3, 'the third poll')
-  assert.equal(calls, 3)
+  assert.equal(calls, 3, 'and a cold predicate is polled until it holds')
 })
 
 test('waitFor treats a throwing predicate as not ready, and keeps waiting', async () => {

@@ -90,4 +90,17 @@ test('the poll loop re-reads the cache until the cache turns warm', async () => 
   assert.equal(outcome.warm, true)
   assert.equal(outcome.chunkFrames, 4, 'the second read is what the outcome reports')
   assert.equal(events.filter(name => name === 'cacheStats').length, 2, 'both reads are logged')
+
+  // #1280: a rig may ask for a shorter interval without changing the default above.
+  let shortPolls = 0
+  const shortCore = { cache: { stats: () => stats({ warm: shortPolls++ > 0, chunkFrames: 4, deliverableChunks: 4 }) } }
+  const shortSleeps = []
+  await waitForReady({
+    core: shortCore,
+    log: () => {},
+    maxWarmMs: 5000,
+    pollMs: 25,
+    sleep: async ms => { shortSleeps.push(ms) }
+  })
+  assert.deepEqual(shortSleeps, [25], 'the injected interval reaches the wait')
 })

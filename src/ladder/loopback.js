@@ -2545,7 +2545,9 @@ export async function runLoopback (argv = process.argv.slice(2)) {
     // sockets that never speak. This rig is the cap's with a millisecond deadline
     // instead of a cap of one: the same silent socket, and a real attach beside
     // it that the deadline must not cut.
-    const deadlineMs = 1000
+    // #1280: 250 ms is a real expiry with room for a loaded host (the leg's own
+    // test uses 60 ms for this timer), and the survival wait below spans 2x it.
+    const deadlineMs = 250
     deadlineFront = createOfflineFrontLeg({
       host: '127.0.0.1',
       port: 0,
@@ -3660,6 +3662,13 @@ export async function runLoopback (argv = process.argv.slice(2)) {
       15_000
     )
     await waitFor(() => pickerVerbs.length === 2, 'the disconnect verb to reach the service', 10_000)
+    // The disconnect frame and the socket end are two observations of the same refusal;
+    // wait for the end the assertion below reads instead of racing the close event.
+    await waitFor(
+      () => pickerBot3.received.ended !== null,
+      'the refused client to end',
+      10_000
+    )
     const disconnectRefusals = logs
       .filter(entry => entry.event === 'pickerDisconnectRefused')
       .map(entry => entry.fields)

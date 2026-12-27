@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const BRANCH = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'image-branch.yaml'), 'utf8')
 const MAIN = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'image.yaml'), 'utf8')
+const CI = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'ci.yaml'), 'utf8')
 
 test('the branch workflow runs only when dispatched', () => {
   assert.match(BRANCH, /^on:\n  workflow_dispatch:/m, 'workflow_dispatch is the only trigger')
@@ -64,6 +65,13 @@ test('the dev lane can run the branch image', () => {
   assert.match(script, /IMAGE_REPO=ghcr\.io\/bafbi\/monoplayer/, 'the same repository main publishes to')
   const toml = fs.readFileSync(path.join(ROOT, 'mise.toml'), 'utf8')
   assert.match(toml, /\[tasks\."dev:image"\]/, 'mise run dev:image')
+})
+
+test('the gate workflow runs on pull requests and when called, never on a main push', () => {
+  assert.doesNotMatch(CI, /^ {2}push:/m,
+    'a main push is gated once, by image.yaml calling workflow_call')
+  assert.match(CI, /^on:\n  pull_request:\n  workflow_call:/m,
+    'pull requests and callers are its only triggers')
 })
 
 test('both workflows run the gate before they build', () => {
