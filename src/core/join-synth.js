@@ -236,6 +236,10 @@ function spawnKey (frame) {
 // each name is kept and every earlier copy is dropped: a body that moved stated the
 // square more than once, and a client keeps the last statement it reads.
 //
+// It reads the stream, so the domain that holds a frame does not matter here: the
+// centre lives in `latest` because it is a value the client keeps (#1238), and the
+// radius replays from `generic` (#1236).
+//
 // Nothing moves when no play state is open ahead of the chunks: a play frame written
 // before the `login` is one the client reads through the login table, which is the
 // connection-killing shape `writeRawTo` refuses elsewhere.
