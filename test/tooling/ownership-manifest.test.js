@@ -386,6 +386,15 @@ test('#1242 assigning an existing origin to a property after construction is ref
     new RegExp(file + ':' + finding.line).test(finding.message)), JSON.stringify(findings))
 })
 
+test('#1242 an unapproved helper cannot hold a carrier handle', () => {
+  const file = FIXTURES + '/carrier-unwrap-argument.js'
+  const findings = lintText(file)
+  assert.ok(findings.length >= 1, 'the unapproved carrier argument is refused: ' + JSON.stringify(findings))
+  assert.ok(findings.some(finding =>
+    /starting or restoring a move/.test(finding.message) &&
+    new RegExp(file + ':' + finding.line).test(finding.message)), JSON.stringify(findings))
+})
+
 test('#1242 hiding a carrier handle in a call argument is refused', () => {
   const file = FIXTURES + '/carrier-call-argument.js'
   const findings = lintText(file)

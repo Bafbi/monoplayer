@@ -140,6 +140,12 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
     ['Object', new Set(['assign', 'defineProperty', 'defineProperties'])],
     ['Reflect', new Set(['set', 'defineProperty'])]
   ])
+  const CARRIER_OPTION_HELPERS = Object.freeze([
+    Object.freeze({ module: 'src/service/readiness.js', name: 'waitForReady' }),
+    Object.freeze({ module: 'src/service/start-live.js', name: 'createReconnectHandler' }),
+    Object.freeze({ module: 'src/service/start-live.js', name: 'runTeardown' }),
+    Object.freeze({ module: 'src/service/start-live.js', name: 'runForever' })
+  ])
   const moduleEntries = module => manifest.filter(entry =>
     entry.owner === module ||
     (entry.origins ?? []).some(origin => origin.factory?.module === module))
@@ -741,6 +747,28 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
           report(node, item.entry, item.symbol, verb, true)
         }
       }
+      const isApprovedCarrierOptionCall = call => {
+        if (call?.type !== 'CallExpression' || call.callee.type !== 'Identifier') return false
+        const variable = variableFor(call.callee)
+        if (variable === null) return false
+        for (const def of variable.defs) {
+          if (def.type === 'ImportBinding') {
+            const spec = def.node
+            const module = resolveModule(def.parent?.source?.value)
+            const imported = spec.type === 'ImportDefaultSpecifier'
+              ? 'default'
+              : spec.imported?.name ?? spec.imported?.value ?? null
+            if (CARRIER_OPTION_HELPERS.some(item =>
+              item.module === module && item.name === imported)) return true
+            continue
+          }
+          if (def.type === 'FunctionName' && def.node?.id?.name) {
+            if (CARRIER_OPTION_HELPERS.some(item =>
+              item.module === file && item.name === def.node.id.name)) return true
+          }
+        }
+        return false
+      }
       const useVerb = start => {
         let node = start
         const parentVerb = target => {
@@ -795,9 +823,8 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
               const carrierOption = property?.type === 'Property' &&
                 property.parent?.type === 'ObjectExpression' &&
                 property.parent.parent?.type === 'CallExpression' &&
-                property.parent.parent.callee.type === 'Identifier' &&
                 property.parent.parent.arguments.includes(property.parent) &&
-                property.parent.properties.length > 1
+                isApprovedCarrierOptionCall(property.parent.parent)
               if (carrierOption) continue
             }
             report(node, def.entry, def.label, verb)
