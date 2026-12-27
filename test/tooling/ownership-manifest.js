@@ -747,6 +747,12 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
           report(node, item.entry, item.symbol, verb, true)
         }
       }
+      const isTopLevelDeclaration = node => {
+        const parent = node?.parent
+        if (parent?.type === 'Program') return true
+        return (parent?.type === 'ExportNamedDeclaration' || parent?.type === 'ExportDefaultDeclaration') &&
+          parent.parent?.type === 'Program'
+      }
       const isApprovedCarrierOptionCall = call => {
         if (call?.type !== 'CallExpression' || call.callee.type !== 'Identifier') return false
         const variable = variableFor(call.callee)
@@ -762,7 +768,7 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
               item.module === module && item.name === imported)) return true
             continue
           }
-          if (def.type === 'FunctionName' && def.node?.id?.name) {
+          if (def.type === 'FunctionName' && def.node?.id?.name && isTopLevelDeclaration(def.node)) {
             if (CARRIER_OPTION_HELPERS.some(item =>
               item.module === file && item.name === def.node.id.name)) return true
           }

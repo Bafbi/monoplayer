@@ -386,6 +386,16 @@ test('#1242 assigning an existing origin to a property after construction is ref
     new RegExp(file + ':' + finding.line).test(finding.message)), JSON.stringify(findings))
 })
 
+test('#1242 a nested shadow cannot stand in for an approved carrier helper', () => {
+  const file = FIXTURES + '/carrier-shadowed-helper.js'
+  const text = fs.readFileSync(path.join(ROOT, file), 'utf8')
+  const findings = lintText('src/service/readiness.js', text)
+  assert.ok(findings.length >= 1, 'the shadowed carrier helper argument is refused: ' + JSON.stringify(findings))
+  assert.ok(findings.some(finding =>
+    /starting or restoring a move/.test(finding.message) &&
+    /stores|references/.test(finding.message)), JSON.stringify(findings))
+})
+
 test('#1242 an unapproved helper cannot hold a carrier handle', () => {
   const file = FIXTURES + '/carrier-unwrap-argument.js'
   const findings = lintText(file)
