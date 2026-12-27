@@ -1180,6 +1180,14 @@ function createFrontLeg ({
     return createConnectionPhase({
       clock: connectionClock,
       onPhase: change => {
+        // Record the transition before notifying the body: a callback that
+        // closes the connection logs its close after this transition.
+        record(client, 'connectionPhase', {
+          from: change.from,
+          to: change.to,
+          transition: change.event,
+          generation: change.generation
+        })
         try {
           onPhase?.({
             ...change,
@@ -1191,12 +1199,6 @@ function createFrontLeg ({
             error: String(error?.message ?? error).slice(0, 200)
           })
         }
-        record(client, 'connectionPhase', {
-          from: change.from,
-          to: change.to,
-          transition: change.event,
-          generation: change.generation
-        })
       }
     })
   }
@@ -2095,6 +2097,9 @@ function createFrontLeg ({
     }
     // #1245: the connection stops configuring and enters its picker round.
     clients.get(client)?.phase?.servePicker()
+    // A picker callback that closed the connection stops before the interceptor,
+    // keep-alive, count or offer can touch the disposed connection or the body.
+    if (isConnectionDisposed(client)) return
     // Installed before any of the library's configuration writes, and before the
     // dialog: the frames go out from the library's finish hook, and the dialog
     // goes out right after them.
@@ -3430,7 +3435,15 @@ function createFrontLeg ({
       record(driver, 'frontReconfigureWriteFailed', { error: String(error?.message ?? error).slice(0, 200) })
       return { started: false, reason: 'write_failed' }
     }
-    if (ctx) ctx.phase.openRound()
+    if (ctx) {
+      ctx.phase.openRound()
+      // A callback that closed the connection during open_round cancels this
+      // round before the body starts one or arms a timer.
+      if (ctx.phase.closed || ctx.phase.ending || driver.ended === true) {
+        record(driver, 'frontReconfigureRefused', { reason: 'disposed' })
+        return { started: false, reason: 'disposed' }
+      }
+    }
     metrics.reconfigurations++
     record(driver, 'frontReconfiguration', { reason, username: driver.username ?? null })
     return { started: true, reason }

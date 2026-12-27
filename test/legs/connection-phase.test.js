@@ -505,6 +505,69 @@ test('#1245 disposal from the acknowledgment callback settles both queued writes
   })
 })
 
+test('#1245 closing from the opening callback leaves the round unstarted and recorded in order', async () => {
+  const phases = []
+  let lane = null
+  let closing = null
+  let closeCalled = false
+  await withDriverLane(async ({ leg, lines }) => {
+    lane = leg
+    const started = leg.startReconfiguration({ reason: 'close_on_open' })
+    assert.deepEqual({ started: started.started, reason: started.reason },
+      { started: false, reason: 'disposed' })
+    await settleUntil(() => closeCalled && closing !== null, 'the opening callback close')
+    await closing
+    assert.equal(leg.metrics.reconfigurations, 0)
+    assert.equal(records(lines, 'frontReconfiguration').length, 0)
+    assert.equal(records(lines, 'frontReconfigureRefused').at(-1)?.reason, 'disposed')
+    const transitions = records(lines, 'connectionPhase')
+      .filter(change => change.transition === 'open_round' || change.transition === 'close')
+    assert.deepEqual(transitions.map(change => change.transition), ['open_round', 'close'],
+      'the opening transition was recorded before the callback close')
+    assert.equal(phases.filter(change => change.event === 'close').length, 1)
+  }, {
+    onPhase: change => {
+      phases.push(change)
+      if (change.event !== 'open_round' || lane === null) return
+      closeCalled = true
+      closing = lane.close()
+    }
+  })
+})
+
+test('#1245 closing from the picker callback stops before the offer and picker record', async () => {
+  const phases = []
+  let bodyQueries = 0
+  let lane = null
+  let closing = null
+  let closeCalled = false
+  await withPickerLane(async ({ leg, lines, connect }) => {
+    lane = leg
+    leg.setBodyServed(() => {
+      bodyQueries++
+      return null
+    })
+    connect()
+    await settleUntil(() => closeCalled && closing !== null, 'the picker callback close')
+    await closing
+    assert.equal(bodyQueries, 0, 'the disposed picker asked the body nothing')
+    assert.equal(records(lines, 'pickerServed').length, 0)
+    assert.equal(leg.metrics.pickers, 0)
+    const transitions = records(lines, 'connectionPhase')
+      .filter(change => change.transition === 'serve_picker' || change.transition === 'close')
+    assert.deepEqual(transitions.map(change => change.transition), ['serve_picker', 'close'],
+      'the picker transition was recorded before the callback close')
+    assert.equal(phases.filter(change => change.event === 'close').length, 1)
+  }, {
+    onPhase: change => {
+      phases.push(change)
+      if (change.event !== 'serve_picker' || lane === null) return
+      closeCalled = true
+      closing = lane.close()
+    }
+  })
+})
+
 test('#1245 closing from the play callback reports no reconfigured call-in', async () => {
   const phases = []
   const reconfigured = []
