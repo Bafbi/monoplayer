@@ -4301,6 +4301,33 @@ export function createMonoplayer ({
     return { attached: true, sent: outcome.sent === true, packs: packs.sent }
   }
 
+  // #1245: the front leg reports every connection phase change here, so the
+  // deployed body receives the one record that owns the phase instead of
+  // reading copied flags.
+  function frontConnectionPhase (change = {}) {
+    const report = {
+      from: change.from ?? null,
+      to: change.to ?? null,
+      event: change.event ?? null,
+      generation: change.generation ?? null,
+      username: change.username ?? null,
+      uuid: change.uuid ?? null
+    }
+    // The `event` key is the phase transition's own name; the log record's
+    // event key is this method's name, so the log carries the transition as
+    // `transition` and the emitted report keeps the callback's shape.
+    log('frontConnectionPhase', {
+      from: report.from,
+      to: report.to,
+      transition: report.event,
+      generation: report.generation,
+      username: report.username,
+      uuid: report.uuid
+    })
+    emit('connection_phase', report)
+    return { received: true, phase: report.to }
+  }
+
   // The replay a pre-warm client still owes: sent once, when the join prefix
   // is warm, whether the warm came from the marker or the readiness fallback.
   function replayPendingEarly () {
@@ -4689,6 +4716,8 @@ export function createMonoplayer ({
     // #22: the front leg reports the client answered the reconfiguration's
     // finish frame and is back in play on its own connection.
     frontReconfigured,
+    // #1245: the front leg reports each connection's phase change here.
+    frontConnectionPhase,
     notice: sendProxyNotice,
     // lifecycle:
     start,
