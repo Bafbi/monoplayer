@@ -333,6 +333,9 @@ export function createConfigPathInterceptor ({
   function resolveConfigPath () {
     if (resolved) return
     notifyConfiguring()
+    // #1245: a configuring callback that closed the connection stops before
+    // resolving the path or writing a frame.
+    if (isClosed?.() === true) return
     // Live: the core owns every configuration frame, including the finish, so
     // the library's finish write is dropped and the phase stays open.
     if (live) return
@@ -610,10 +613,21 @@ export function emitCheckedRaw ({
   wireCheck = null,
   wireMode = 'warn',
   stats = { checked: 0, rejected: 0, lastFailure: null, byState: {} },
-  log = () => {}
+  log = () => {},
+  isDisposed = null,
+  onDisposed = null
 } = {}) {
   const state = meta?.state ?? null
   const name = meta?.name ?? null
+  const disposed = () => (typeof isDisposed === 'function' ? isDisposed() === true : client?.ended === true)
+  let reportedDisposed = false
+  const stopDisposed = () => {
+    if (!reportedDisposed) {
+      reportedDisposed = true
+      if (typeof onDisposed === 'function') onDisposed()
+    }
+    return false
+  }
 
   if (wireCheck && wireMode !== 'off') {
     stats.checked++
@@ -631,6 +645,9 @@ export function emitCheckedRaw ({
     } catch {
       result = { ok: false, code: 'wire_check_error' }
     }
+    // #1245: a wire check that closed the connection stops before rejection
+    // reporting, the socket write or a written outcome.
+    if (disposed()) return stopDisposed()
     if (!result || result.ok !== true) {
       stats.rejected++
       const failure = {
@@ -652,6 +669,7 @@ export function emitCheckedRaw ({
     }
   }
 
+  if (disposed()) return stopDisposed()
   client?.writeRaw(buffer)
   return true
 }
@@ -1530,6 +1548,7 @@ function createFrontLeg ({
     // Install the cached-config interceptor BEFORE loginClient's subsequent
     // writes/completion (we are inside the synchronous beforeLogin window).
     const interceptor = installConfigInterceptor(client)
+    if (interceptor === null || isConnectionDisposed(client)) return
 
     // #269: own the channel first, because the core's early attach streams the
     // cached configuration frames straight back through writeRaw and this client's
@@ -1996,6 +2015,9 @@ function createFrontLeg ({
     // frames, if the cache holds any, belong to a body nobody claimed, and
     // serving them would put the client in that body's world without a claim.
     const cachedConfigFrames = picker !== null ? [] : replayableConfigFrames()
+    // #1245: a snapshot callback that closed the connection stops before the
+    // interceptor, the driver channel or the configuring attach.
+    if (isConnectionDisposed(client)) return null
 
     const live = picker === null && cachedConfigFrames.length === 0
     const ctx = clients.get(client) ?? admitConnection(client)
@@ -2107,7 +2129,7 @@ function createFrontLeg ({
     // Installed before any of the library's configuration writes, and before the
     // dialog: the frames go out from the library's finish hook, and the dialog
     // goes out right after them.
-    installConfigInterceptor(client, { picker: pickerFrames })
+    if (installConfigInterceptor(client, { picker: pickerFrames }) === null) return
     // #1205: the phase this connection is now held in can last as long as the player
     // reads, and nothing else answers the client's read timeout. Armed here, on the
     // connection the leg owns, and never on a client that has a body (see the function).
@@ -2313,7 +2335,11 @@ function createFrontLeg ({
   function handlePickerClick (client, buffer) {
     // #595: which dialog this answers, and what the answer means, is
     // src/core/picker.js's. The leg routes on the level the click came from.
-    const answer = pickerBoard.click({ buffer, rows: pickerOffer().rows })
+    const offer = pickerOffer()
+    // #1245: a body offer callback that closed the connection stops before the
+    // click records a claim or invokes a picker callback.
+    if (isConnectionDisposed(client)) return
+    const answer = pickerBoard.click({ buffer, rows: offer.rows })
     if (answer.kind === 'ignore') {
       log('pickerPickIgnored', { username: client.username ?? null, reason: 'not_a_pick' })
       return
@@ -3776,7 +3802,18 @@ function createFrontLeg ({
         entry => ctx.phase.defer(entry, { max: MAX_PENDING_RECONFIGURATION_FRAMES }))
     }
     const finishFrame = meta?.state === 'configuration' && meta?.name === 'finish_configuration'
-    const sent = emitCheckedRaw({ client, buffer, meta, wireCheck, wireMode, stats: wireStats, log: recordFor(client) })
+    let wireDisposed = false
+    const sent = emitCheckedRaw({
+      client,
+      buffer,
+      meta,
+      wireCheck,
+      wireMode,
+      stats: wireStats,
+      log: recordFor(client),
+      isDisposed: () => isConnectionDisposed(client),
+      onDisposed: () => { wireDisposed = true }
+    })
     if (sent) {
       // #16: the core's own finish_configuration ends the client's configuration
       // phase. The notification follows the successful write, so a rejected or
@@ -3791,6 +3828,8 @@ function createFrontLeg ({
       noteDelivered(client, meta, { bytes: buffer.length, buffer, path })
       return writeResult(client, WRITE_OUTCOMES.WRITTEN)
     }
+    // #1245: a wire check that closed the connection left its refusal as disposed.
+    if (wireDisposed) return writeResult(client, WRITE_OUTCOMES.REFUSED, 'disposed')
     // #749: the check's own rule ended this client, with `wire_reject` and before
     // anything else on this path could speak. That end goes on the connection's own
     // record, because the caller that wrote the frame is about to end the same client

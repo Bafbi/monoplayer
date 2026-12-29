@@ -48,6 +48,8 @@ async function withPickerLane (run, {
   onLog = null,
   clock = null,
   onPhase = null,
+  onPickerVerb = null,
+  onPickerPick = null,
   getSnapshotConfig = () => BASELINE.replayFrames,
   wireMode = 'off',
   wireCheck = null,
@@ -68,6 +70,8 @@ async function withPickerLane (run, {
     wireCheck,
     clock,
     onPhase,
+    onPickerVerb,
+    onPickerPick,
     log: (event, fields) => {
       lines.push({ event, fields })
       onLog?.(event, fields)
@@ -775,6 +779,100 @@ test('#1245 closing inside spectateBodyHandler opens no spectator channel', asyn
     assert.equal(records(lines, 'spectateLanded').length, 0)
     assert.equal(leg.metrics.spectateLandings, 0)
     assert.deepEqual(leg.channels, [])
+  })
+})
+
+test('#1245 closing during a picker click creates no claim and invokes no picker callback', async () => {
+  let closeOnOffer = false
+  let closing = null
+  let verbCalls = 0
+  await withPickerLane(async ({ leg, lines, connect }) => {
+    leg.setBodyServed(() => {
+      if (closeOnOffer) closing = leg.close()
+      return null
+    })
+    const bot = connect()
+    await settleUntil(() => records(lines, 'pickerDialog').length === 1, 'the picker dialog')
+    closeOnOffer = true
+    bot.writeRaw(buildCustomClickAction({ state: 'configuration', id: verbIdFor('claim', SERVER) }))
+    await settleUntil(() => closing !== null, 'the click callback close')
+    await closing
+    assert.equal(verbCalls, 0, 'the disposed click invoked no picker callback')
+    assert.equal(records(lines, 'pickerClaim').length, 0, 'and recorded no claim')
+    assert.equal(records(lines, 'pickerVerb').length, 0, 'and reported no verb')
+    assert.deepEqual(leg.claims, [])
+  }, {
+    onPickerVerb: () => { verbCalls++ }
+  })
+})
+
+test('#1245 a snapshot callback that closes the leg stops login before channel or configuring attach', async () => {
+  for (const frames of [[], [FEATURE_FLAGS[0]]]) {
+    let lane = null
+    let closing = null
+    let snapshots = 0
+    let configuringCalls = 0
+    await withPickerLane(async ({ leg, lines, connect }) => {
+      lane = leg
+      leg.setCoreAttachConfiguring(() => {
+        configuringCalls++
+        return { attached: true }
+      })
+      const bot = connect()
+      await settleUntil(() => closing !== null, 'the snapshot callback close')
+      await closing
+      assert.equal(snapshots, 1)
+      assert.equal(configuringCalls, 0, 'no configuring attach call-in after disposal')
+      assert.equal(records(lines, 'channelOpen').length, 0, 'no driver channel opened')
+      assert.equal(records(lines, 'attachConfiguring').length, 0, 'no configuring attach recorded')
+      assert.deepEqual(leg.channels, [])
+      bot.socket?.destroy()
+    }, {
+      loginDecision: () => ({ allowed: true, picker: false }),
+      getSnapshotConfig: () => {
+        snapshots++
+        closing = lane.close()
+        return frames
+      }
+    })
+  }
+})
+
+test('#1245 a wire check that closes the leg writes nothing and refuses as disposed', async () => {
+  let lane = null
+  let closing = null
+  let checks = 0
+  await withDriverLane(async ({ leg, bot }) => {
+    lane = leg
+    const driver = leg.driver
+    let rawWrites = 0
+    const original = driver.writeRaw.bind(driver)
+    driver.writeRaw = (...args) => {
+      rawWrites++
+      return original(...args)
+    }
+    bot.on('packet', (_data, meta) => {
+      if (meta?.name === 'keep_alive') rawWrites++
+    })
+    const receipt = leg.writeRaw(
+      PLAY_KEEP_ALIVE,
+      { state: 'play', name: 'keep_alive' },
+      { outcomes: true }
+    )[0]
+    assert.equal(checks, 1)
+    assert.deepEqual({ outcome: receipt.outcome, reason: receipt.reason },
+      { outcome: 'refused', reason: 'disposed' })
+    assert.equal(rawWrites, 0, 'the underlying writer received nothing')
+    await closing
+  }, {
+    wireMode: 'throw',
+    wireCheck: payload => {
+      if (payload.state === 'play' && payload.name === 'keep_alive') {
+        checks++
+        closing = lane.close()
+      }
+      return { ok: true }
+    }
   })
 })
 
