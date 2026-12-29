@@ -386,6 +386,16 @@ test('#1242 assigning an existing origin to a property after construction is ref
     new RegExp(file + ':' + finding.line).test(finding.message)), JSON.stringify(findings))
 })
 
+test('#1242 a factory result passed as a call argument is refused', () => {
+  const file = FIXTURES + '/factory-result-argument.js'
+  const findings = lintText(file)
+  assert.ok(findings.length >= 1, 'the factory result argument is refused: ' + JSON.stringify(findings))
+  assert.ok(findings.some(finding =>
+    /recording or releasing a claim/.test(finding.message) &&
+    /stores/.test(finding.message) &&
+    new RegExp(file + ':' + finding.line).test(finding.message)), JSON.stringify(findings))
+})
+
 test('#1242 a nested shadow cannot stand in for an approved carrier helper', () => {
   const file = FIXTURES + '/carrier-shadowed-helper.js'
   const text = fs.readFileSync(path.join(ROOT, file), 'utf8')

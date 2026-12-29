@@ -905,7 +905,10 @@ export function createOwnershipRule ({ root = ROOT } = {}) {
               parent?.type === 'ArrayExpression' ||
               (parent?.type === 'AssignmentExpression' && parent.right === node &&
                 parent.left.type === 'MemberExpression'))
+            const passedAsArgument = def !== undefined &&
+              parent?.type === 'CallExpression' && parent.arguments.includes(node)
             if (stored) report(node, def.entry, def.label, 'stores')
+            else if (passedAsArgument) report(node, def.entry, def.label, 'stores')
           }
           for (const mutation of directMutationEntries(node.callee, node.arguments)) {
             report(node, mutation.entry, mutation.label, 'mutates')
